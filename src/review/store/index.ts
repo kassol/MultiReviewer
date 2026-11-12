@@ -1431,6 +1431,20 @@ type AgentSessionImageRecord = {
 };
 
 /**
+ * 一个落好盘的会话文本附件。库里只有路径、原文件名与两个数:全文在 data 目录下的文件里,
+ * 64KB 以内的那一份随用户消息进会话记录,超过的那一份只留路径。
+ */
+export type AgentSessionFileRecord = {
+  sessionId: number;
+  fileId: string;
+  name: string;
+  path: string;
+  bytes: number;
+  lines: number;
+  createdAt: string;
+};
+
+/**
  * 一条还没投递出去的排队消息(issue #335)。`mode` 的取值与 IPC 那一侧的
  * `AgentSessionMessageMode` 同一对字面量;这一层不认它的类型——领域类型定在 `reviewer/`,
  * 而那个目录依赖这里,反过来不成立。读回时由运行时收口。
@@ -1443,6 +1457,11 @@ export type AgentSessionPendingMessage = {
    * 它的形状——图片引用的领域类型同样定在 `reviewer/`,与 `mode` 同律。
    */
   images?: string;
+  /**
+   * 这一条带的那几个文本附件的引用,同样原样一段 JSON。与 `images` 同律:这一层不解释形状。
+   * 两样分开存,因为它们的张数各自计数、认领时认的也是两张表。
+   */
+  files?: string;
 };
 
 /**
@@ -1684,12 +1703,18 @@ type SyncStore = {
    * 工具落这一格;会话本身照旧读得到、续得了,拦的只是同一个产品的下一场梳理。
    */
   completeAgentSession(sessionId: number, at: string): void;
-  /** 删一个 Agent 会话,记录、受理过的客户端消息 id 与图片行一并删掉。没有这一条即 false。 */
+  /** 删一个 Agent 会话,记录、受理过的客户端消息 id 与图片、附件行一并删掉。没有这一条即 false。 */
   deleteAgentSession(sessionId: number): boolean;
   /** 记下一张落好盘的会话图片(issue #336)。发消息时按 `imageId` 认领它。 */
   addAgentSessionImage(record: AgentSessionImageRecord): void;
   /** 这个会话的这一张图。认不出这个 id 即 undefined——发消息时据它回绝。 */
   getAgentSessionImage(sessionId: number, imageId: string): AgentSessionImageRecord | undefined;
+  /** 记下一个落好盘的会话文本附件。发消息时按 `fileId` 认领它。 */
+  addAgentSessionFile(record: AgentSessionFileRecord): void;
+  /** 这个会话的这一个附件。认不出这个 id 即 undefined——发消息时据它回绝。 */
+  getAgentSessionFile(sessionId: number, fileId: string): AgentSessionFileRecord | undefined;
+  /** 这个会话落过的全部附件。重建会话根时据它把大文件铺回去。 */
+  listAgentSessionFiles(sessionId: number): AgentSessionFileRecord[];
   /**
    * 落一条会话记录(ADR 0031,issue #333)并把它的用量累加到会话上。seq 由这一步给,
    * 两件事在同一个事务里:会话上的累计用量就是它的记录行之和,不可能只做一半。

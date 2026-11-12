@@ -91,7 +91,12 @@ export async function storeAgentSessionImage(
   };
 }
 
-/** 这个会话的图片目录连里面的文件一起删。目录不存在不是错误。 */
+/**
+ * 这个会话的目录连里面的文件一起删——图片与文本附件都落在那里。目录不存在不是错误。
+ *
+ * 名字保留图片那一个:它是最早的调用方,而两样本来就是同一个目录,分成两个函数各删一遍
+ * 只会让人以为它们是分开的两处。
+ */
 export function removeAgentSessionImages(dataDir: string, sessionId: number): void {
   rmSync(agentSessionImageDir(dataDir, sessionId), { recursive: true, force: true });
 }

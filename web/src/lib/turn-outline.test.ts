@@ -14,6 +14,7 @@ const user = (seq: number, text: string, images: string[] = []): ConversationGro
   at: "",
   text,
   images,
+  files: [],
 });
 const reply = (seq: number, text: string): ConversationGroup => ({ kind: "assistant", seq, at: "", text });
 

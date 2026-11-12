@@ -243,6 +243,17 @@ import {
   type AgentSessionImageRef,
 } from "../reviewer/session-images.ts";
 import {
+  AGENT_SESSION_FILE_EXTENSIONS,
+  agentSessionFileExtension,
+  agentSessionFileName,
+  agentSessionFileRef,
+  decodeAgentSessionText,
+  MAX_AGENT_SESSION_FILE_BYTES,
+  MAX_AGENT_SESSION_FILES,
+  storeAgentSessionFile,
+  type AgentSessionFileRef,
+} from "../reviewer/session-files.ts";
+import {
   AGENT_STATEMENT_LIMIT,
   createPiRuleAgent,
   type ConsolidationProposal,
@@ -2570,6 +2581,28 @@ const AGENT_SESSION_IMAGES_SHAPE =
  */
 const MAX_IMAGE_UPLOAD_BYTES = 20 * 1024 * 1024;
 
+/** 上传的文本附件扩展名不在白名单里。 */
+const AGENT_SESSION_FILE_TYPE = `文本附件只收 ${AGENT_SESSION_FILE_EXTENSIONS}`;
+
+/**
+ * 扩展名对得上,内容却不是 UTF-8 文本(issue #336 的文本那一半)。准入按扩展名走,而扩展名
+ * 是文件名里写着的一句话;真能解成文字才收,解不开或含 NUL 字节的一律回绝。
+ */
+const AGENT_SESSION_FILE_NOT_TEXT = "这个文件不是 UTF-8 文本:解不开,或者含 NUL 字节";
+
+/** 上传的文件名缺失或形状不对:它要进消息正文与下载的文件名。 */
+const AGENT_SESSION_FILE_NAME_MISSING = "上传文本附件要在查询参数里带文件名:?name=文件名";
+
+/** 文件处理不了(落不了盘)。 */
+const AGENT_SESSION_FILE_UNREADABLE = "这个文件处理不了:落不了盘";
+
+/** 发消息带的附件不对:个数超限,或者某个 id 不是这个会话上传过的。 */
+const AGENT_SESSION_FILES_SHAPE =
+  `files 是这个会话上传过的附件 id,最多 ${MAX_AGENT_SESSION_FILES} 个`;
+
+/** 取一个不存在的附件。 */
+const NO_SUCH_AGENT_SESSION_FILE = "没有这个附件";
+
 /**
  * 这个会话此刻的辅助模型看不看得了图(issue #336)。
  *
@@ -3028,7 +3061,8 @@ async function handleDeleteAgentSession(
   // 常驻子进程先收掉(评审复核):只删库里的行会留下一个挂着工作树、还在计时的子进程。
   await reclaimAgentSession(sessionId);
   await deps.store.deleteAgentSession(sessionId);
-  // 记录、产出与图片一并消失(spec #329 的 US 25):库里的行在上一句,文件目录在这一句。
+  // 记录、产出、图片与文本附件一并消失(spec #329 的 US 25):库里的行在上一句,文件目录在
+  // 这一句——图片与附件落在同一个会话目录下,删目录即两样都清掉。
   removeAgentSessionImages(deps.dataDir, sessionId);
   return send(res, 204);
 }
@@ -3111,6 +3145,108 @@ async function handleAgentSessionImage(
   }
   res.writeHead(200, { "content-type": image.mimeType });
   res.end(content);
+}
+
+/**
+ * 上传一个文本附件(issue #336 的文本那一半)。body 就是文件本身,原文件名走查询参数
+ * `?name=<文件名>`:接口不收 multipart,与图片同律;扩展名要从文件名看,而 content-type 只
+ * 给得出 `text/plain` 这种大类。
+ *
+ * 门禁与发图完全一致:只有创建者传得了自己的会话,`agent:chat`。文本附件不受辅助模型的
+ * `imageInput` 限制——那是图片自己的事。
+ *
+ * 两道校验:扩展名在白名单里,内容解得成 UTF-8 文本。扩展名是文件名里写着的一句话,内容
+ * 才是这件事的真相。
+ */
+async function handleUploadAgentSessionFile(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: WebhookServerDeps,
+  sessionId: number,
+  caller: PanelCaller,
+): Promise<void> {
+  // 与发图同律:回绝要在读 body 之前,回完把剩下的请求体排掉。
+  const refuse = (status: number, error: string): void => {
+    sendJson(res, status, { error });
+    req.resume();
+  };
+  const session = await agentSessionForCreator(res, deps, sessionId, caller, { refuse });
+  if (session === undefined) return;
+  const raw = new URL(req.url ?? "/", "http://localhost").searchParams.get("name") ?? "";
+  const name = agentSessionFileName(raw);
+  if (name === undefined) return refuse(400, AGENT_SESSION_FILE_NAME_MISSING);
+  if (agentSessionFileExtension(name) === undefined) return refuse(415, AGENT_SESSION_FILE_TYPE);
+  const body = await readBody(req, res, MAX_AGENT_SESSION_FILE_BYTES);
+  if (body === undefined) return;
+  const decoded = decodeAgentSessionText(body);
+  if (decoded === undefined) return sendJson(res, 400, { error: AGENT_SESSION_FILE_NOT_TEXT });
+  const stored = storeAgentSessionFile(deps.dataDir, sessionId, name, decoded);
+  if (stored === undefined) return sendJson(res, 400, { error: AGENT_SESSION_FILE_UNREADABLE });
+  await deps.store.addAgentSessionFile({
+    sessionId,
+    fileId: stored.fileId,
+    name: stored.name,
+    path: stored.path,
+    bytes: stored.bytes,
+    lines: stored.lines,
+    createdAt: new Date((deps.now ?? Date.now)()).toISOString(),
+  });
+  return sendJson(res, 201, {
+    file: {
+      fileId: stored.fileId,
+      name: stored.name,
+      bytes: stored.bytes,
+      lines: stored.lines,
+    },
+  });
+}
+
+/**
+ * 取一个附件的文件。对话流里的文件卡与输入区的预览都走它;可见性与读会话同律。文件被手动
+ * 删掉时 404。内容类型按扩展名给——落盘时没有记它,文本附件也就那几种。
+ */
+async function handleAgentSessionFile(
+  res: ServerResponse,
+  deps: WebhookServerDeps,
+  sessionId: number,
+  fileId: string,
+  caller: PanelCaller,
+): Promise<void> {
+  const session = await visibleAgentSession(deps, sessionId, caller);
+  if (session === undefined) return sendJson(res, 404, { error: NO_SUCH_AGENT_SESSION });
+  const file = await deps.store.getAgentSessionFile(sessionId, fileId);
+  if (file === undefined) return sendJson(res, 404, { error: NO_SUCH_AGENT_SESSION_FILE });
+  let content: Buffer;
+  try {
+    content = await readFile(file.path);
+  } catch {
+    return sendJson(res, 404, { error: NO_SUCH_AGENT_SESSION_FILE });
+  }
+  res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+  res.end(content);
+}
+
+/**
+ * 发消息带的那几个文本附件:body 里是这个会话上传过的附件 id。超过四个、不是字符串数组、
+ * 认不出某个 id 都回 undefined,由调用处回 400——与图片那一条同一个口径。
+ *
+ * 与图片分开判:两样各自计数,一条消息可以带四张图与四个文件。
+ */
+async function agentSessionMessageFiles(
+  deps: WebhookServerDeps,
+  sessionId: number,
+  value: unknown,
+): Promise<readonly AgentSessionFileRef[] | undefined> {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > MAX_AGENT_SESSION_FILES) return undefined;
+  const refs: AgentSessionFileRef[] = [];
+  for (const fileId of value) {
+    if (typeof fileId !== "string") return undefined;
+    const file = await deps.store.getAgentSessionFile(sessionId, fileId);
+    if (file === undefined) return undefined;
+    refs.push(agentSessionFileRef(file));
+  }
+  return refs;
 }
 
 /**
@@ -3199,6 +3335,7 @@ async function handleAgentSessionMessage(
     text?: unknown;
     mode?: unknown;
     images?: unknown;
+    files?: unknown;
     answersRound?: unknown;
   } | null>(req, res);
   if (payload === undefined) return;
@@ -3214,6 +3351,9 @@ async function handleAgentSessionMessage(
   // 判一遍:图已经在库里,而这一条消息用的是此刻的辅助模型。
   const images = await agentSessionMessageImages(deps, sessionId, payload?.images);
   if (images === undefined) return sendJson(res, 400, { error: AGENT_SESSION_IMAGES_SHAPE });
+  // 文本附件另算一份(与图片各自计数),认领与张数在这里判。
+  const files = await agentSessionMessageFiles(deps, sessionId, payload?.files);
+  if (files === undefined) return sendJson(res, 400, { error: AGENT_SESSION_FILES_SHAPE });
 
   const at = () => new Date((deps.now ?? Date.now)()).toISOString();
   const accepted = (acceptedAt: string): void =>
@@ -3230,7 +3370,7 @@ async function handleAgentSessionMessage(
     const queued = await accept();
     // 并发两次同 id 的提交:主键只让一次插得进去,另一次回那一次的受理结果。
     if (queued.fresh) {
-      queueAgentSessionMessage(sessionId, text, mode, (deps.now ?? Date.now)(), images);
+      queueAgentSessionMessage(sessionId, text, mode, (deps.now ?? Date.now)(), images, files);
     }
     return accepted(queued.acceptedAt);
   }
@@ -3249,6 +3389,7 @@ async function handleAgentSessionMessage(
     plan.repos,
     images,
     await answersPendingQuestionRound(deps.store, sessionId, payload?.answersRound),
+    files,
   );
   return accepted(acceptance.acceptedAt);
 }
@@ -3601,6 +3742,10 @@ export const PANEL_ROUTES: readonly PanelRoute[] = [
   // 读会话同一判,登录即可——看得到这个会话的人就看得到它里面的图。
   { method: "POST", pattern: /^\/agent-sessions\/(\d+)\/images$/, access: "agent:chat", handler: ({ req, res, deps, caller }, match) => handleUploadAgentSessionImage(req, res, deps, Number(match![1]), caller!) },
   { method: "GET", pattern: /^\/agent-sessions\/(\d+)\/images\/([0-9a-f-]{36})$/, access: "authenticated-only", handler: ({ res, deps, caller }, match) => handleAgentSessionImage(res, deps, Number(match![1]), match![2]!, caller!) },
+  // 文本附件。门禁与图片逐条同律:传按 `agent:chat` 且只有创建者传得了,取与读会话同一判。
+  // 与图片分开两张表、两个端点:它们的准入、上限与交给模型的方式都不一样。
+  { method: "POST", pattern: /^\/agent-sessions\/(\d+)\/files$/, access: "agent:chat", handler: ({ req, res, deps, caller }, match) => handleUploadAgentSessionFile(req, res, deps, Number(match![1]), caller!) },
+  { method: "GET", pattern: /^\/agent-sessions\/(\d+)\/files\/([0-9a-f-]{36})$/, access: "authenticated-only", handler: ({ res, deps, caller }, match) => handleAgentSessionFile(res, deps, Number(match![1]), match![2]!, caller!) },
   // 记录与它的实时流(ADR 0031,issue #333)。读登录即可,可见性与读会话同一判。
   { method: "GET", pattern: /^\/agent-sessions\/(\d+)\/records$/, access: "authenticated-only", handler: ({ req, res, deps, caller }, match) => handleAgentSessionRecords(req, res, deps, Number(match![1]), caller!) },
   { method: "GET", pattern: /^\/agent-sessions\/(\d+)\/stream$/, access: "authenticated-only", handler: ({ req, res, deps, caller }, match) => handleAgentSessionStream(req, res, deps, Number(match![1]), caller!) },

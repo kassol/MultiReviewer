@@ -14,6 +14,7 @@ import type {
 import type { RepoFinding, RepoFindingQuery } from "../review/store/index.ts";
 import type { RuntimeModel } from "./model-service-runtime.ts";
 import type { AgentSessionImageRef } from "./session-images.ts";
+import type { AgentSessionFileRef } from "./session-files.ts";
 import type { SessionSubagentRun } from "./session-subagent.ts";
 
 /**
@@ -164,12 +165,16 @@ export type SessionCommand =
    *
    * `images` 是这条消息带的那几张图(issue #336),**只带路径与 mimeType**:base64 不过 IPC,
    * 子进程自己读文件填。空数组即没带图。
+   *
+   * `files` 是这条消息带的那几个文本附件,同样只带路径与几个数。小文件的全文由子进程读文件
+   * 之后接在 `text` 后面,大文件只在消息里留一条路径——主进程不经手这段文字。
    */
   | {
       kind: "prompt";
       text: string;
       mode: AgentSessionMessageMode;
       images?: readonly AgentSessionImageRef[];
+      files?: readonly AgentSessionFileRef[];
       /**
        * 这条 prompt 的序号(评审复核):同一个登记项上从 1 起递增。子进程回 `queue` 时带上它
        * 收到过的最后一个,主进程据此认出晚到的队列现状。

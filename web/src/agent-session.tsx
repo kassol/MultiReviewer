@@ -71,6 +71,7 @@ import {
   type ToolStep,
   type ConversationGroup,
 } from "@/lib/agent-session-records";
+import { attachmentCaption, fileSize, SESSION_FILE_ACCEPT } from "@/lib/agent-session-files";
 import { lastSeq, pendingView, type PendingMessage } from "@/lib/pending-message";
 import { readRetry, retryNotice, type LiveRetry } from "@/lib/retry-notice";
 import { agentSessionQuery } from "@/lib/product-queries";
@@ -101,6 +102,9 @@ const MAX_SESSION_IMAGES = 4;
 /** 上传接口收得下的图片类型。`accept` 与服务端的白名单同一份。 */
 const IMAGE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif";
 
+/** 一条消息最多带几个文本附件。与服务端同一个数,图片另算。 */
+const MAX_SESSION_FILES = 4;
+
 /** 当前辅助模型看不了图时按钮上的那句提示(spec #329 的 US 23)。 */
 const NO_IMAGE_INPUT_HINT = "当前辅助模型不支持图片，换一个支持图片的辅助模型";
 
@@ -121,6 +125,30 @@ async function uploadImage(sessionId: number, file: File): Promise<string> {
   });
   if (!response.ok) throw new Error(await errorText(response));
   return ((await response.json()) as { image: { imageId: string } }).image.imageId;
+}
+
+/** 一个文本附件的地址:对话流里那张文件卡按它下载原文件。 */
+function fileSrc(sessionId: number, fileId: string): string {
+  return apiUrl(`/agent-sessions/${sessionId}/files/${fileId}`);
+}
+
+/**
+ * 传一个文本附件。body 就是文件本身,原文件名经查询参数 `?name=` 交给服务端——接口收不了
+ * 表单,而人下载回来看的正是自己那一份名字。
+ */
+async function uploadTextFile(
+  sessionId: number,
+  file: File,
+): Promise<{ fileId: string; name: string; bytes: number; lines: number }> {
+  const response = await api(`/agent-sessions/${sessionId}/files?name=${encodeURIComponent(file.name)}`, {
+    method: "POST",
+    headers: { "content-type": "text/plain; charset=utf-8" },
+    body: file,
+  });
+  if (!response.ok) throw new Error(await errorText(response));
+  return (
+    (await response.json()) as { file: { fileId: string; name: string; bytes: number; lines: number } }
+  ).file;
 }
 
 /** 输入区里的一张附件。`uploading` 为真时 `src` 是本地预览,传完即换成已落库的那一张。 */
@@ -221,6 +249,118 @@ function ImageButton({
             onClick={() => picker.current?.click()}
           >
             <ImageIcon aria-hidden />
+          </IconButton>
+        </span>
+      </Tooltip>
+    </>
+  );
+}
+
+/** 输入区里的一条文本附件。`fileId` 落库之后才有,发消息时带的就是它。 */
+type SessionFile = {
+  /** React 的 key:在传时临时生成,传完沿用同一个,那一条因此不重挂。 */
+  key: string;
+  name: string;
+  bytes: number;
+  lines?: number;
+  fileId?: string;
+  uploading: boolean;
+};
+
+/**
+ * 输入框顶部那一排文件(issue #336 的文本附件)。一张卡是一个文件:名字、大小与行数,传完
+ * 才出现移除键——还没落库的那一条没有 id,移了只是让这一条不发它。
+ */
+function FileStrip({
+  files,
+  onRemove,
+}: {
+  files: readonly SessionFile[];
+  onRemove: (key: string) => void;
+}) {
+  if (files.length === 0) return null;
+  return (
+    <ul className="flex flex-wrap gap-2 px-3 pt-3" aria-label="待发送的附件">
+      {files.map((item) => (
+        <li
+          key={item.key}
+          className="flex max-w-full items-center gap-2 rounded-md border border-card-line bg-sunken py-1 pl-2.5 pr-1"
+          aria-busy={item.uploading}
+        >
+          <FileTextIcon aria-hidden className="shrink-0 text-text-muted" />
+          <span className="min-w-0 truncate text-base font-medium">{item.name}</span>
+          <span className="shrink-0 text-sm text-text-muted tabular-nums">
+            {item.lines === undefined
+              ? fileSize(item.bytes)
+              : attachmentCaption({ bytes: item.bytes, lines: item.lines })}
+          </span>
+          {item.uploading ? (
+            <span className="grid size-5 shrink-0 place-items-center" role="status" aria-label="上传中">
+              <Spinner size="1" />
+            </span>
+          ) : (
+            <IconButton
+              type="button"
+              variant="ghost"
+              color="gray"
+              size="1"
+              aria-label={`移除 ${item.name}`}
+              onClick={() => onRemove(item.key)}
+            >
+              <Cross2Icon aria-hidden />
+            </IconButton>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * 输入区下沿的文件按钮。收的是 UTF-8 文本(md / txt / json / csv / yaml),`accept` 与服务端
+ * 的白名单是同一份;满四个(含在传的)时置灰。
+ */
+function FileButton({
+  count,
+  busy,
+  onPick,
+}: {
+  count: number;
+  busy: boolean;
+  onPick: (files: readonly File[]) => void;
+}) {
+  const picker = useRef<HTMLInputElement>(null);
+  const full = count >= MAX_SESSION_FILES;
+  const hint = full
+    ? `一条消息最多带 ${MAX_SESSION_FILES} 个附件`
+    : `加文本文件（md、txt、json、csv、yaml，最多 ${MAX_SESSION_FILES} 个）`;
+  return (
+    <>
+      <input
+        ref={picker}
+        type="file"
+        accept={SESSION_FILE_ACCEPT}
+        multiple
+        hidden
+        onChange={(event) => {
+          const picked = [...(event.target.files ?? [])].slice(0, MAX_SESSION_FILES - count);
+          // 同一个文件再选一次也要触发 change(与图片那一颗同一条理由)。
+          event.target.value = "";
+          if (picked.length > 0) onPick(picked);
+        }}
+      />
+      <Tooltip content={hint}>
+        <span className="inline-flex">
+          <IconButton
+            type="button"
+            variant="ghost"
+            color="gray"
+            size="2"
+            disabled={full || busy}
+            aria-label={hint}
+            onClick={() => picker.current?.click()}
+          >
+            <FileTextIcon aria-hidden />
           </IconButton>
         </span>
       </Tooltip>
@@ -487,7 +627,14 @@ function Conversation({
         {pending === null || pendingState === "hidden" ? null : (
           <div className={groups.length > 0 ? "mt-3 min-w-0" : "min-w-0"}>
             <UserMessage
-              item={{ kind: "user", seq: 0, at: "", text: pending.text, images: pending.images }}
+              item={{
+                kind: "user",
+                seq: 0,
+                at: "",
+                text: pending.text,
+                images: pending.images,
+                files: [],
+              }}
               sessionId={sessionId}
               pendingLabel={pending.accepted ? "已发出" : "发送中…"}
             />
@@ -1017,6 +1164,26 @@ function UserMessage({
             ))}
           </ul>
         )}
+        {/* 带过来的文本附件只画文件卡:全文已经进了模型请求,气泡里再铺一遍就是一篇文档。 */}
+        {item.files.length === 0 ? null : (
+          <ul className="mt-2 flex flex-col gap-1.5" aria-label="这条消息带的附件">
+            {item.files.map((file) => (
+              <li key={file.fileId} className="min-w-0">
+                <a
+                  href={fileSrc(sessionId, file.fileId)}
+                  download={file.name}
+                  className="flex max-w-full items-center gap-2 rounded-lg bg-surface px-2.5 py-1.5 text-text no-underline shadow-control hover:bg-fill"
+                >
+                  <FileTextIcon aria-hidden className="shrink-0 text-text-muted" />
+                  <span className="min-w-0 truncate text-base font-medium">{file.name}</span>
+                  <span className="shrink-0 text-sm text-text-muted tabular-nums">
+                    {attachmentCaption(file)}
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
       <div className="flex min-h-6 shrink-0 items-center gap-4">
         {long ? (
@@ -1442,6 +1609,7 @@ function Composer({
   draft,
   onDraft,
   attachments,
+  files,
   imageInput,
   sending,
   stopping,
@@ -1449,6 +1617,8 @@ function Composer({
   onStop,
   onPick,
   onRemove,
+  onPickFiles,
+  onRemoveFile,
   onPasteImages,
 }: {
   running: boolean;
@@ -1457,6 +1627,7 @@ function Composer({
   draft: string;
   onDraft: (draft: string) => void;
   attachments: readonly Attachment[];
+  files: readonly SessionFile[];
   imageInput: boolean;
   sending: boolean;
   stopping: boolean;
@@ -1464,6 +1635,8 @@ function Composer({
   onStop: () => void;
   onPick: (files: readonly File[]) => void;
   onRemove: (key: string) => void;
+  onPickFiles: (files: readonly File[]) => void;
+  onRemoveFile: (key: string) => void;
   /** 粘贴进输入框的图片。文字照常落进输入框,这里只收图片那一份;收不下时回一句原因。 */
   onPasteImages: (files: readonly File[]) => string | null;
 }) {
@@ -1476,16 +1649,19 @@ function Composer({
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }, [draft]);
-  // 图还在传时不让发:发出去的那条会悄悄少掉这张图。
-  const uploading = attachments.some((item) => item.uploading);
-  const canSend = !sending && !uploading && draft.trim() !== "";
+  // 图或附件还在传时不让发:发出去的那条会悄悄少掉一样东西。
+  const uploadingImages = attachments.some((item) => item.uploading);
+  const uploadingFiles = files.some((item) => item.uploading);
+  const canSend = !sending && !uploadingImages && !uploadingFiles && draft.trim() !== "";
   const sendLabel = sending
     ? "发送中"
-    : uploading
+    : uploadingImages
       ? "图片上传中"
-      : running
-        ? MODE_LABEL[mode]
-        : "发送";
+      : uploadingFiles
+        ? "附件上传中"
+        : running
+          ? MODE_LABEL[mode]
+          : "发送";
 
   return (
     <form
@@ -1497,6 +1673,7 @@ function Composer({
     >
       <div className="flex flex-col rounded-lg border border-input bg-surface shadow-control transition-shadow focus-within:[box-shadow:var(--v8-shadow-focus)]">
         <AttachmentStrip attachments={attachments} onRemove={onRemove} />
+        <FileStrip files={files} onRemove={onRemoveFile} />
         <textarea
           ref={area}
           aria-label="发消息"
@@ -1528,6 +1705,7 @@ function Composer({
             busy={sending}
             onPick={onPick}
           />
+          <FileButton count={files.length} busy={sending} onPick={onPickFiles} />
           {running ? (
             <SegmentedControl.Root
               size="1"
@@ -1830,6 +2008,8 @@ export function AgentSessionPage({
     if (url !== undefined) URL.revokeObjectURL(url);
     previews.current.delete(imageId);
   };
+  /** 这一条消息带的文本附件(issue #336 的文本那一半)。发出去就清空;移除只是不带它。 */
+  const [files, setFiles] = useState<SessionFile[]>([]);
   /** `xl` 以下中栏放对话还是这个会话写下的 spec 与票。 */
   const [pane, setPane] = useState<"chat" | "wrote">("chat");
   /** `sm` 以下头部那几行元信息是否摊开(issue #384)。`sm` 起这一位不起作用,元信息常显。 */
@@ -1900,13 +2080,14 @@ export function AgentSessionPage({
    * 两样放回输入区。执行中发的照旧等 202 再清,那一条由排队块接住。
    */
   const post = useMutation({
-    mutationFn: ({ text, images }: { text: string; images: string[]; optimistic: boolean }) =>
+    mutationFn: ({ text, images, files }: { text: string; images: string[]; files: SessionFile[]; optimistic: boolean }) =>
       send(`/agent-sessions/${sessionId}/messages`, "POST", {
         // 一次发送一个 id:同一个 id 重发服务端不会再入队,回的是第一次的受理结果。
         clientMessageId: crypto.randomUUID(),
         text,
         mode,
         images,
+        files: files.flatMap((one) => (one.fileId === undefined ? [] : [one.fileId])),
       }),
     onMutate: ({ text, images, optimistic }) => {
       if (!optimistic) return;
@@ -1920,16 +2101,18 @@ export function AgentSessionPage({
         setDraft("");
         setImages([]);
       }
+      setFiles([]);
       sent.forEach(dropPreview);
       setFeedback(null);
       await refresh();
       if (optimistic) acceptPending();
     },
-    onError: (error: Error, { text, images: sent, optimistic }) => {
+    onError: (error: Error, { text, images: sent, files: sentFiles, optimistic }) => {
       if (optimistic) {
         setPendingMessage(null);
         setDraft(text);
         setImages(sent);
+        setFiles(sentFiles);
       }
       setFeedback({ text: error.message, error: true });
     },
@@ -1995,6 +2178,40 @@ export function AgentSessionPage({
     })),
     ...pending.map((item) => ({ ...item, uploading: true })),
   ];
+  /**
+   * 选中的文本附件逐个上传(issue #336 的文本那一半)。与图片同一条路子:先占位、传完换成
+   * 已落库的那一条;一张失败就停,还没传的一并撤掉,由人再选一次。
+   */
+  const attachFiles = async (picked: readonly File[]): Promise<void> => {
+    const items = picked.map((file) => ({
+      key: crypto.randomUUID(),
+      name: file.name,
+      bytes: file.size,
+      file,
+    }));
+    setFiles((current) => [
+      ...current,
+      ...items.map(({ key, name, bytes }) => ({ key, name, bytes, uploading: true })),
+    ]);
+    for (const [index, item] of items.entries()) {
+      try {
+        const uploaded = await uploadTextFile(sessionId, item.file);
+        setFiles((current) =>
+          current.map((one) =>
+            one.key === item.key ? { ...uploaded, key: item.key, uploading: false } : one,
+          ),
+        );
+        setFeedback(null);
+      } catch (error) {
+        const rest = new Set<string>(items.slice(index).map((one) => one.key));
+        setFiles((current) => current.filter((one) => !rest.has(one.key)));
+        setFeedback({ text: (error as Error).message, error: true });
+        return;
+      }
+    }
+  };
+  const removeFile = (key: string): void =>
+    setFiles((current) => current.filter((one) => one.key !== key));
   const stop = useMutation({
     mutationFn: () => send(`/agent-sessions/${sessionId}/stop`, "POST"),
     onSuccess: async () => {
@@ -2289,14 +2506,17 @@ export function AgentSessionPage({
                     draft={draft}
                     onDraft={setDraft}
                     attachments={attachments}
+                    files={files}
                     imageInput={imageInput}
                     sending={post.isPending}
                     stopping={stop.isPending}
                     onSend={() =>
-                      post.mutate({ text: draft.trim(), images, optimistic: !running })
+                      post.mutate({ text: draft.trim(), images, files, optimistic: !running })
                     }
                     onStop={() => stop.mutate()}
                     onPick={(files) => void attach(files)}
+                    onPickFiles={(picked) => void attachFiles(picked)}
+                    onRemoveFile={removeFile}
                     onPasteImages={(files) => {
                       if (!imageInput) return NO_IMAGE_INPUT_HINT;
                       if (attachments.length >= MAX_SESSION_IMAGES)

@@ -89,6 +89,26 @@ export const agentSessionImage = pgTable(
 );
 
 /**
+ * 会话的文本文件附件(issue #336 的文本那一半)。文件在 data 目录下这个会话自己的目录里,
+ * 库里只存路径、原文件名与两个数;全文与字节都不进库。
+ */
+export const agentSessionFile = pgTable(
+  "agent_session_file",
+  {
+    sessionId: integer("session_id")
+      .notNull()
+      .references(() => agentSession.id),
+    fileId: text("file_id").notNull(),
+    name: text().notNull(),
+    path: text().notNull(),
+    bytes: integer().notNull(),
+    lines: integer().notNull(),
+    createdAt: isoTimestamp("created_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.sessionId, t.fileId] })],
+);
+
+/**
  * 还没投递出去的排队消息(issue #335)。投递出去就整段删掉——「排着」的定义就是「还没投出
  * 去」,留着就会重复投。
  */
@@ -103,6 +123,8 @@ export const agentSessionPendingMessage = pgTable(
     text: text().notNull(),
     /** 这一条带的那几张图的文件引用,原样一段 JSON(issue #336)。没带图即 NULL。 */
     images: jsonText(),
+    /** 这一条带的那几个文本附件的引用,同样原样一段 JSON。没带即 NULL。 */
+    files: jsonText(),
   },
   (t) => [primaryKey({ columns: [t.sessionId, t.seq] })],
 );

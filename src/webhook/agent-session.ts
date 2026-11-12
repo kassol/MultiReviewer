@@ -54,6 +54,11 @@ import type { RuntimeModel } from "../reviewer/model-service-runtime.ts";
 import { FINDING_QUERY_LIMIT } from "../reviewer/session-finding-tool.ts";
 import { deflateImageBlocks, type AgentSessionImageRef } from "../reviewer/session-images.ts";
 import {
+  agentSessionFileRef,
+  provisionAgentSessionAttachments,
+  type AgentSessionFileRef,
+} from "../reviewer/session-files.ts";
+import {
   AGENT_SESSION_BASELINE_UPDATE_CUSTOM_TYPE,
   SYSTEM_MESSAGE_ENTRY,
   type AgentSessionMessageMode,
@@ -112,6 +117,8 @@ export type AgentSessionQueuedMessage = {
   mode: AgentSessionMessageMode;
   text: string;
   images?: readonly AgentSessionImageRef[];
+  /** 这条消息带的文本附件。与图片分开记:两样各自计数,认领的也是两张表。 */
+  files?: readonly AgentSessionFileRef[];
 };
 
 /** 流式帧合并的间隔。一条 delta 一帧会把 SSE 打满,人眼也看不出差别。 */
@@ -287,6 +294,7 @@ function queuedMessage(message: {
   mode: string;
   text: string;
   images?: string;
+  files?: string;
 }): AgentSessionQueuedMessage {
   return {
     mode: message.mode === "steer" ? "steer" : "followUp",
@@ -294,6 +302,9 @@ function queuedMessage(message: {
     ...(message.images === undefined
       ? {}
       : { images: JSON.parse(message.images) as AgentSessionImageRef[] }),
+    ...(message.files === undefined
+      ? {}
+      : { files: JSON.parse(message.files) as AgentSessionFileRef[] }),
   };
 }
 
@@ -664,10 +675,12 @@ async function persistQueue(sessionId: number, entry: RuntimeEntry): Promise<voi
     await store.putAgentSessionPendingMessages(
       sessionId,
       // 图片引用跟着它那一条落库(issue #336):重建补投的还是人当初发的那一条,少了图就不是了。
+      // 文本附件同理:附件引用带着路径,落库之后重建仍读得到。
       unsent.map((message) => ({
         mode: message.mode,
         text: message.text,
         ...(message.images === undefined ? {} : { images: JSON.stringify(message.images) }),
+        ...(message.files === undefined ? {} : { files: JSON.stringify(message.files) }),
       })),
     );
   } catch (error) {
@@ -1353,6 +1366,16 @@ async function boot(
     throw new Error("会话已经收拢");
   }
 
+  /*
+   * 大附件铺回会话根。会话根每次都是新的临时目录,而记录里的用户消息只写着 `attachments/`
+   * 下的相对路径:不铺,重建之后那条消息指向的文件就不存在了。整份铺一遍——出过的附件都可能
+   * 被历史消息指着,铺一份副本也不算贵。
+   */
+  provisionAgentSessionAttachments(
+    sessionRoot,
+    (await deps.store.listAgentSessionFiles(session.id)).map(agentSessionFileRef),
+  );
+
   // 重建:整段记录原样喂回去(issue #335)。新会话那一次是空数组,与不给等价。
   const stored = await storedSession(deps.store, session.id);
   const productName = await productHeading(deps.store, session.productId);
@@ -1416,6 +1439,7 @@ function startRun(
       text: message.text,
       mode: message.mode,
       ...(message.images === undefined ? {} : { images: message.images }),
+      ...(message.files === undefined ? {} : { files: message.files }),
       seq: ++entry.queueSeq,
     });
     entry.imageRefs.push(...(message.images ?? []));
@@ -1446,11 +1470,14 @@ export function deliverAgentSessionMessage(
   images: readonly AgentSessionImageRef[] = [],
   /** 这一条是等着人答的那一轮提问的答案(issue #406):它排在留存的排队消息前面。 */
   first = false,
+  /** 这条消息带的那几个文本附件。省略即没带。 */
+  files: readonly AgentSessionFileRef[] = [],
 ): void {
   const message: AgentSessionQueuedMessage = {
     mode,
     text,
     ...(images.length === 0 ? {} : { images }),
+    ...(files.length === 0 ? {} : { files }),
   };
   const key = modelKey(model);
   const name = modelName(model);
@@ -1579,11 +1606,16 @@ export function queueAgentSessionMessage(
   at: number,
   /** 这条消息带的那几张图(issue #336)。省略即没带图。 */
   images: readonly AgentSessionImageRef[] = [],
+  /** 这条消息带的那几个文本附件。省略即没带。 */
+  files: readonly AgentSessionFileRef[] = [],
 ): void {
   const entry = registry.get(sessionId);
   if (entry === undefined) return;
   entry.lastActiveAt = at;
-  const attached = images.length === 0 ? {} : { images };
+  const attached = {
+    ...(images.length === 0 ? {} : { images }),
+    ...(files.length === 0 ? {} : { files }),
+  };
   // 插话排在排队之前,与子进程报来的队列同一个次序(`syncQueue`):Pi 在回合边界先取插话,
   // 排队的要等 agent 本来要停的那一刻,这就是它们实际的投递顺序。
   const firstFollowUp = entry.queue.findIndex((queued) => queued.mode === "followUp");

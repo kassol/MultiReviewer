@@ -119,8 +119,8 @@ const ROUTE_EXPECTATIONS = [
   ["POST", "/^\\/products\\/(\\d+)\\/tickets\\/(\\d+)\\/comments$/", "agent:chat", "product:1"],
   ["POST", "/^\\/products\\/(\\d+)\\/survey$/", "knowledge:write", "product:1"],
   // Agent 会话(issue #332、#333、#334、#336、#337、#356):建与发消息、删、清队列、停止、更新基点、定稿、
-  // 传图按 `agent:chat`,读登录即可;会话本身的可见性按创建者在 handler 里判,不是仓库分配
-  // 能表达的事,`/agent-sessions/` 下十二个端点因此不声明目标。
+  // 传图与传文本附件按 `agent:chat`,读登录即可;会话本身的可见性按创建者在 handler 里判,不是仓库分配
+  // 能表达的事,`/agent-sessions/` 下十四个端点因此不声明目标。
   ["GET", "/^\\/products\\/(\\d+)\\/sessions$/", "authenticated-only", "product:1"],
   ["POST", "/^\\/products\\/(\\d+)\\/sessions$/", "agent:chat", "product:1"],
   ["GET", "/^\\/agent-sessions\\/(\\d+)$/", "authenticated-only", "-"],
@@ -133,6 +133,8 @@ const ROUTE_EXPECTATIONS = [
   ["GET", "/^\\/agent-sessions\\/(\\d+)\\/stream$/", "authenticated-only", "-"],
   ["POST", "/^\\/agent-sessions\\/(\\d+)\\/images$/", "agent:chat", "-"],
   ["GET", "/^\\/agent-sessions\\/(\\d+)\\/images\\/([0-9a-f-]{36})$/", "authenticated-only", "-"],
+  ["POST", "/^\\/agent-sessions\\/(\\d+)\\/files$/", "agent:chat", "-"],
+  ["GET", "/^\\/agent-sessions\\/(\\d+)\\/files\\/([0-9a-f-]{36})$/", "authenticated-only", "-"],
   ["GET", "/model-services", "anyOf:model:read|credential:read", "-"],
   [
     "GET",

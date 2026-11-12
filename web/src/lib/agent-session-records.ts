@@ -14,6 +14,7 @@ import {
   roundAnswersFrom,
   type QuestionRound,
 } from "./session-question-round.ts";
+import { splitAttachments, type SessionAttachment } from "./agent-session-files.ts";
 
 /** 记录表里的一行。`entry` 的形状由 Pi 定,这里只按需要往里看。 */
 export type AgentSessionRecord = {
@@ -77,10 +78,12 @@ export const AGENT_SESSION_QUESTION_ROUND_CUSTOM_TYPE = "multireviewer-session-q
 
 /** 对话流里的一项。 */
 export type ConversationItem =
-  /** `images` 是这条消息带的图片 id(issue #336),按它取缩略图。没带图即空数组。 */
   /**
-   * 人的一条消息。它恰是前面某张提问卡片的答案时带 `answering`:那一轮的题与所答各项,
-   * 对话流据它画「题 → 答」,不把合成出来的那段纯文本原样摊开。
+   * 人的一条消息。`images` 是这条消息带的图片 id(issue #336),按它取缩略图;`files` 是带的
+   * 文本附件,附件那一段文字已经从 `text` 里切走(见 `agent-session-files.ts`)。都没带即空数组。
+   *
+   * 它恰是前面某张提问卡片的答案时带 `answering`:那一轮的题与所答各项,对话流据它画
+   * 「题 → 答」,不把合成出来的那段纯文本原样摊开。
    */
   | {
       kind: "user";
@@ -88,6 +91,7 @@ export type ConversationItem =
       at: string;
       text: string;
       images: string[];
+      files: SessionAttachment[];
       answering?: { round: QuestionRound; answers: string[][] };
     }
   | { kind: "assistant"; seq: number; at: string; text: string }
@@ -438,10 +442,11 @@ export function conversation(records: readonly AgentSessionRecord[]): Conversati
       continue;
     }
     if (message.role === "user") {
-      const text = textOf(message.content);
+      // 附件那一段是服务端拼在正文后面的,这里按标记切走:气泡里只画文件卡。
+      const { text, files } = splitAttachments(textOf(message.content));
       const images = imageIdsOf(message.content);
-      if (text !== "" || images.length > 0) {
-        items.push({ kind: "user", seq: record.seq, at, text, images });
+      if (text !== "" || images.length > 0 || files.length > 0) {
+        items.push({ kind: "user", seq: record.seq, at, text, images, files });
       }
       continue;
     }

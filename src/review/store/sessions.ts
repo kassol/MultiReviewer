@@ -26,6 +26,7 @@ import {
 import {
   agentSession,
   agentSessionEntry,
+  agentSessionFile,
   agentSessionImage,
   agentSessionMessage,
   agentSessionPendingMessage,
@@ -33,6 +34,7 @@ import {
 import type {
   AgentSessionBaseline,
   AgentSessionEntryRecord,
+  AgentSessionFileRecord,
   AgentSessionPendingMessage,
   AgentSessionPurpose,
   AgentSessionRecord,
@@ -54,6 +56,7 @@ export async function deleteAgentSessionRows(
   await orm.delete(agentSessionEntry).where(inArray(agentSessionEntry.sessionId, ids));
   await orm.delete(agentSessionMessage).where(inArray(agentSessionMessage.sessionId, ids));
   await orm.delete(agentSessionImage).where(inArray(agentSessionImage.sessionId, ids));
+  await orm.delete(agentSessionFile).where(inArray(agentSessionFile.sessionId, ids));
   await orm
     .delete(agentSessionPendingMessage)
     .where(inArray(agentSessionPendingMessage.sessionId, ids));
@@ -187,6 +190,9 @@ type SessionsMethods = Pick<
   | "deleteAgentSession"
   | "addAgentSessionImage"
   | "getAgentSessionImage"
+  | "addAgentSessionFile"
+  | "getAgentSessionFile"
+  | "listAgentSessionFiles"
   | "appendAgentSessionEntry"
   | "listAgentSessionEntries"
   | "agentSessionEntryPage"
@@ -327,6 +333,34 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
       return row;
     },
 
+    async addAgentSessionFile(record: AgentSessionFileRecord) {
+      await orm.insert(agentSessionFile).values({
+        sessionId: record.sessionId,
+        fileId: record.fileId,
+        name: record.name,
+        path: record.path,
+        bytes: record.bytes,
+        lines: record.lines,
+        createdAt: record.createdAt,
+      });
+    },
+
+    async getAgentSessionFile(sessionId, fileId) {
+      const [row] = await orm
+        .select()
+        .from(agentSessionFile)
+        .where(and(eq(agentSessionFile.sessionId, sessionId), eq(agentSessionFile.fileId, fileId)));
+      return row;
+    },
+
+    async listAgentSessionFiles(sessionId) {
+      return await orm
+        .select()
+        .from(agentSessionFile)
+        .where(eq(agentSessionFile.sessionId, sessionId))
+        .orderBy(agentSessionFile.createdAt);
+    },
+
     async appendAgentSessionEntry(sessionId, input) {
       return transaction(async () => {
         // 序号在锁住这一行之后才算:两条并发的落库不锁的话会算出同一个 seq,主键当场撞上。
@@ -435,6 +469,7 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
             mode: message.mode,
             text: message.text,
             images: message.images ?? null,
+            files: message.files ?? null,
           })),
         );
       });

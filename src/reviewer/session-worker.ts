@@ -40,6 +40,10 @@ import {
   readAgentSessionImages,
   type AgentSessionImageRef,
 } from "./session-images.ts";
+import {
+  withFileAttachments,
+  type AgentSessionFileRef,
+} from "./session-files.ts";
 import { sessionOutputTools } from "./session-output-tools.ts";
 import { purposeSystemPrompt } from "./session-purposes.ts";
 import { installSessionSkills, sessionSkillsDir } from "./session-skills.ts";
@@ -439,23 +443,26 @@ async function prompt(
   text: string,
   mode: AgentSessionMessageMode,
   imageRefs: readonly AgentSessionImageRef[],
+  fileRefs: readonly AgentSessionFileRef[],
 ): Promise<void> {
   if (session === undefined) {
     send({ kind: "turn-end", failure: "会话还没建好" });
     return;
   }
+  // 附件那一段在这里拼:小文件的全文要现读,大文件只写路径。主进程只递引用,文字不过 IPC。
+  const full = withFileAttachments(text, fileRefs);
   // 一张图都没带时不给这一格:空数组与「没有图片」在 Pi 那边不必同义。
   const read = readAgentSessionImages(imageRefs);
   const images = read.length === 0 ? undefined : read;
   if (running) {
-    if (mode === "steer") await session.steer(text, images);
-    else await session.followUp(text, images);
+    if (mode === "steer") await session.steer(full, images);
+    else await session.followUp(full, images);
     return;
   }
   running = true;
   let thrown: string | undefined;
   try {
-    await session.prompt(text, images === undefined ? undefined : { images });
+    await session.prompt(full, images === undefined ? undefined : { images });
   } catch (error) {
     thrown = String(error instanceof Error ? error.message : error);
   }
@@ -564,7 +571,7 @@ function handle(command: SessionCommand): Promise<void> {
       return open(command.request);
     case "prompt":
       lastPromptSeq = command.seq;
-      return prompt(command.text, command.mode, command.images ?? []);
+      return prompt(command.text, command.mode, command.images ?? [], command.files ?? []);
     case "stop":
       return stop();
     case "drain":

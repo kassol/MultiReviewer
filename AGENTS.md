@@ -188,6 +188,8 @@ Single-context 布局:根目录 `CONTEXT.md` + `docs/adr/`。见 `docs/agents/do
 
 ## 变更日志
 
+- 2026-11-12: **Agent 会话收文本文件附件**(issue #336 的文本那一半,无 schema 之外的配置变更)。收 md / txt / json / csv / yaml(`.yml` 归到 yaml),内容必须解得成 UTF-8 文本(解不开或含 NUL 字节回 400),单个 20MB。64KB 以内把全文接在用户消息后面(抬头「附件 <名字>:」加围栏代码块);超过的落盘,消息里只给会话根下的相对路径 `attachments/<附件 id>.<扩展名>`、字节数、行数与分段读的提示,子进程每次 `boot` 都从 data 目录铺一份副本进新会话根,空闲回收与重启后的惰性重建里路径照样有效。文件与图片同处 `agent-sessions/<会话 id>/`,新表 `agent_session_file` 只存路径与几个数,迁移 `drizzle/0003_previous_spyke.sql`(并给排队消息那张表加一列 `files`)。新端点 `POST /agent-sessions/{id}/files?name=<文件名>`(body 即文件本身,`agent:chat` 且只有创建者)与 `GET …/files/{fileId}`(可见性同读会话);发消息多一格 `files`,最多 4 个、与图片各自计数,文本附件不受辅助模型 `imageInput` 限制。排队、插话与重建时附件随消息一起走。面板输入区多一颗文件键与待发送文件卡,对话流里画可下载的文件卡、不铺全文。细节见 `src/AGENTS.md`、`web/AGENTS.md` 与 `CONTEXT.md` 的「文本附件」。
+
 - 2026-10-28: **清 backlog #467,同根因组与低等级批量的动作都改叫「无需处理」**。三处剪贴板反馈收进 `web/src/lib/use-copy-feedback.ts`;组卡与阶段头的两个批量入口(整组 / 低等级项)文案、确认弹窗与回执一起改,并修掉全角逗号后的一个多余空格。镜像 `2026.10.28-6`(摘要 `sha256:0c2b0aa4…`,revision `33ed100`)已部署 00-test,组弹窗、批量弹窗与复制按钮都复验过。细节见 `web/AGENTS.md`。
 
 - 2026-10-28: **阶段详情的 Finding 可一键复制给外部 AI**。列表卡与侧滑里的 Finding 卡片把「复制给 AI」与「无需处理」并排(复制是主动作);简报只留完整 commit、`file:line` 与问题 / 影响 / 建议,不写仓库、轮次、状态、同根因、备注与叮嘱;原来那颗「处置」按钮改叫「无需处理」,Forge 原评论弱化为按钮下的小字,复制成功时键变绿并出现「已复制到剪贴板」徽章。镜像 `2026.10.28-3`(摘要 `sha256:4a549d58…`,revision `931840c`)已部署 00-test,列表与侧滑各复制一次并用 `pbpaste` 核对。细节见 `web/AGENTS.md`。

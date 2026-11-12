@@ -1,0 +1,175 @@
+/**
+ * Agent 会话的文本附件进了模型请求与落进会话根(issue #336 的文本那一半)。
+ *
+ * 缝与 `agent-session-subprocess.test.ts` 相同:真子进程、本机假模型服务、临时库。这里压的
+ * 是三件事——小文件全文接在用户消息后面进模型请求;大文件不进消息正文,而是铺进会话根、
+ * 模型用 `read` 读得到;子进程回收之后重新备的会话根里,大文件仍铺得回来,历史消息里写的
+ * 相对路径照样有效。
+ */
+import assert from "node:assert/strict";
+import { existsSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { disposeAgentSessions } from "../src/webhook/agent-session.ts";
+import {
+  bodyOf,
+  idle,
+  messagesAtLeast,
+  requestsAtLeast,
+  startSessionHarness,
+} from "./support/agent-session.ts";
+import type { StubTurn } from "./support/model-stub.ts";
+import type { PanelHarness } from "./support/panel-harness.ts";
+
+const MESSAGE = "按这份说明改";
+
+type UploadedFile = { fileId: string; name: string; bytes: number; lines: number };
+
+async function upload(
+  h: PanelHarness,
+  cookie: string,
+  sessionId: number,
+  name: string,
+  text: string,
+): Promise<UploadedFile> {
+  const response = await fetch(
+    `${h.serverUrl}/api/agent-sessions/${sessionId}/files?name=${encodeURIComponent(name)}`,
+    {
+      method: "POST",
+      headers: { cookie, "content-type": "text/plain; charset=utf-8" },
+      body: text,
+    },
+  );
+  const body = await response.text();
+  assert.equal(response.status, 201, body);
+  return (JSON.parse(body) as { file: UploadedFile }).file;
+}
+
+function send(
+  h: PanelHarness,
+  cookie: string,
+  sessionId: number,
+  clientMessageId: string,
+  text: string,
+  files: readonly string[],
+): Promise<Response> {
+  return fetch(`${h.serverUrl}/api/agent-sessions/${sessionId}/messages`, {
+    method: "POST",
+    headers: { cookie, "content-type": "application/json" },
+    body: JSON.stringify({ clientMessageId, text, files }),
+  });
+}
+
+/** 会话根是每次起子进程时新备的临时目录:按附件 id 在临时目录里找它铺到了哪儿。 */
+function attachmentInSessionRoot(fileId: string): boolean {
+  return readdirSync(tmpdir()).some(
+    (name) =>
+      name.startsWith("multireviewer-session-root-") &&
+      existsSync(join(tmpdir(), name, "attachments", `${fileId}.md`)),
+  );
+}
+
+test("小文件全文接在用户消息后面进模型请求", async () => {
+  const turns: StubTurn[] = [{ text: "收到", usage: { input: 40, output: 8 } }];
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness(turns);
+  try {
+    const text = "# 抬头\n\nINLINE-NEEDLE:这一行只该出现在模型请求里。\n";
+    const file = await upload(h, cookie, sessionId, "notes.md", text);
+    assert.deepEqual({ name: file.name, lines: file.lines }, { name: "notes.md", lines: 3 });
+
+    const accepted = await send(h, cookie, sessionId, "c1", MESSAGE, [file.fileId]);
+    const acceptedText = await accepted.text();
+    assert.equal(accepted.status, 202, acceptedText);
+
+    await requestsAtLeast(requests, 1);
+    const body = bodyOf(requests[0]!);
+    // 一并发出:那句话与附件段在同一个用户消息里。
+    assert.ok(body.includes(MESSAGE));
+    assert.match(body, /附件 notes\.md：/);
+    assert.ok(body.includes("INLINE-NEEDLE"));
+    // 围栏的语言名取扩展名,模型读得懂这是 Markdown。
+    assert.ok(body.includes("```md"));
+    // 内联那一路不往会话根里铺文件。
+    assert.equal(attachmentInSessionRoot(file.fileId), false);
+
+    await messagesAtLeast(h.db.url, sessionId, 2);
+    await idle(h, cookie, sessionId);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+test("大文件进会话根、消息里只给相对路径,模型用 read 读得到;重建后仍读得到", async () => {
+  const lines: string[] = [];
+  for (let index = 1; index <= 2000; index += 1) {
+    lines.push(
+      index === 2
+        ? "BIG-FILE-EARLY"
+        : index === 1500
+          ? "BIG-FILE-LATE"
+          : `第 ${index} 行 ${"说明文字".repeat(12)}`,
+    );
+  }
+  const text = `${lines.join("\n")}\n`;
+  assert.ok(text.length > 64 * 1024, "这一份要超过内联分界");
+
+  // 第一次:读开头几行(证明会话根里读得到)。重建后再读第 1500 行附近(证明铺回来了)。
+  const turns: StubTurn[] = [
+    {
+      text: "先看看附件",
+      toolCall: { name: "read", args: { path: "", limit: 5 } },
+      usage: { input: 60, output: 10 },
+    },
+    { text: "看完了", usage: { input: 70, output: 10 } },
+    {
+      text: "再读后面",
+      toolCall: { name: "read", args: { path: "", offset: 1495, limit: 8 } },
+      usage: { input: 80, output: 10 },
+    },
+    { text: "还在", usage: { input: 90, output: 10 } },
+  ];
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness(turns);
+  try {
+    const file = await upload(h, cookie, sessionId, "spec.md", text);
+    const relative = `attachments/${file.fileId}.md`;
+    // 脚本里要写死路径,而路径带附件 id:先上传再按 id 把第一处工具调用的参数填上。
+    (turns[0]!.toolCall!.args as { path: string }).path = relative;
+    (turns[2]!.toolCall!.args as { path: string }).path = relative;
+
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE, [file.fileId])).status, 202);
+    await requestsAtLeast(requests, 2);
+    await idle(h, cookie, sessionId);
+
+    // 消息里只有相对路径、字节数与行数,正文一个字都不进。
+    const body = bodyOf(requests[0]!);
+    assert.ok(body.includes(`附件 spec.md（${Buffer.byteLength(text)} 字节，2000 行）`));
+    assert.ok(body.includes(relative));
+    assert.ok(body.includes("offset / limit"));
+    assert.doesNotMatch(body, /BIG-FILE-EARLY/);
+    assert.doesNotMatch(body, /BIG-FILE-LATE/);
+
+    // 会话根下真的有一份副本,模型那次 read 读到了它。
+    assert.equal(attachmentInSessionRoot(file.fileId), true);
+    assert.ok(bodyOf(requests[1]!).includes("BIG-FILE-EARLY"));
+
+    // 回收子进程(会话根随之消失)后再发一条:重建的会话根里要重新铺一份。
+    await disposeAgentSessions();
+    assert.equal((await send(h, cookie, sessionId, "c2", "再读一份", [file.fileId])).status, 202);
+    await requestsAtLeast(requests, 4);
+    await idle(h, cookie, sessionId);
+
+    assert.equal(requests.length, 4, `脚本四次响应,实际发了 ${requests.length} 次请求`);
+    // 重建后第一次请求接着历史:那一份早先的 read 结果在里面,而后面的那一行不在——它只可能
+    // 来自这一次新读到的文件。
+    assert.ok(bodyOf(requests[2]!).includes("BIG-FILE-EARLY"));
+    assert.doesNotMatch(bodyOf(requests[2]!), /BIG-FILE-LATE/);
+    assert.ok(bodyOf(requests[3]!).includes("BIG-FILE-LATE"));
+    assert.equal(attachmentInSessionRoot(file.fileId), true);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
