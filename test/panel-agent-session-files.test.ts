@@ -17,7 +17,9 @@ import { openStore } from "../src/review/store/index.ts";
 import {
   AGENT_SESSION_FILE_EXTENSIONS,
   MAX_AGENT_SESSION_FILE_BYTES,
+  stripFileAttachments,
   withFileAttachments,
+  type AgentSessionFileRef,
 } from "../src/reviewer/session-files.ts";
 import {
   HARNESS_SPEC,
@@ -309,4 +311,27 @@ test("没有附件时那句原样返回,有附件时接在用户消息后面并�
   assert.ok(text.includes('<!-- multireviewer-file:{"id":"one","name":"notes.md"'));
   assert.ok(text.includes("attachments/one.md"));
   assert.ok(text.includes("offset / limit"));
+
+  // 标题与面包屑取首条用户消息:附件段(小文件内联的那一段与只给路径的大文件那一段都算)
+  // 整段切掉,只剩下人自己写的字;只有附件没有话的那条切完是空串。
+  const inline: AgentSessionFileRef = {
+    type: "file-ref",
+    fileId: "two",
+    name: "small.md",
+    path: "/nowhere/two.md",
+    bytes: 8,
+    lines: 1,
+  };
+  const large: AgentSessionFileRef = {
+    type: "file-ref",
+    fileId: "three",
+    name: "big.md",
+    path: "/nowhere/three.md",
+    bytes: 1024 * 1024,
+    lines: 40,
+  };
+  assert.equal(stripFileAttachments("按这份改"), "按这份改");
+  assert.equal(stripFileAttachments(""), "");
+  assert.equal(stripFileAttachments(withFileAttachments("按这份改", [inline, large])).trim(), "按这份改");
+  assert.equal(stripFileAttachments(withFileAttachments("", [large])).trim(), "");
 });

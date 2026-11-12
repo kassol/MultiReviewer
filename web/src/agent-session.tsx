@@ -2564,7 +2564,7 @@ export function AgentSessionPage({
         }}
         title="删除这个 Agent 会话?"
         titleSize="4"
-        description="会话的记录与图片一并删除，不可撤销。它写下的 spec 与票留在产品 tracker 里。"
+        description="会话的记录、图片与文本附件一并删除，不可撤销。它写下的 spec 与票留在产品 tracker 里。"
         cancelLabel="取消"
         cancelVariant="outline"
         cancelDisabled={remove.isPending}

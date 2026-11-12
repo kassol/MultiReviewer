@@ -173,3 +173,47 @@ test("大文件进会话根、消息里只给相对路径,模型用 read 读得�
     await close();
   }
 });
+
+test("子进程已经常驻时新传的大附件,也铺进它此刻的会话根", async () => {
+  const lines: string[] = [];
+  for (let index = 1; index <= 2000; index += 1) {
+    lines.push(index === 2 ? "LATE-ON-DEMAND" : `第 ${index} 行 ${"说明文字".repeat(12)}`);
+  }
+  const text = `${lines.join("\n")}\n`;
+  assert.ok(text.length > 64 * 1024, "这一份要超过内联分界");
+
+  const turns: StubTurn[] = [
+    { text: "在的", usage: { input: 30, output: 5 } },
+    {
+      text: "读一下这个附件",
+      toolCall: { name: "read", args: { path: "", limit: 5 } },
+      usage: { input: 60, output: 10 },
+    },
+    { text: "读到了", usage: { input: 70, output: 10 } },
+  ];
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness(turns);
+  try {
+    // 先发一条不带附件的普通消息:子进程就此起来,会话根此刻已备好,而里面没有任何附件。
+    assert.equal((await send(h, cookie, sessionId, "c1", "先看看代码", [])).status, 202);
+    await requestsAtLeast(requests, 1);
+    await idle(h, cookie, sessionId);
+
+    // 子进程常驻之后再上传一份大附件、发出去:这条路不经过 boot,铺副本要发生在这里。
+    const file = await upload(h, cookie, sessionId, "late.md", text);
+    const relative = `attachments/${file.fileId}.md`;
+    (turns[1]!.toolCall!.args as { path: string }).path = relative;
+
+    assert.equal((await send(h, cookie, sessionId, "c2", MESSAGE, [file.fileId])).status, 202);
+    await requestsAtLeast(requests, 3);
+    await idle(h, cookie, sessionId);
+
+    assert.equal(attachmentInSessionRoot(file.fileId), true);
+    // 消息里只有路径;那一行字只可能是模型真读到了当前会话根里的那份副本。
+    assert.ok(bodyOf(requests[1]!).includes(relative));
+    assert.doesNotMatch(bodyOf(requests[1]!), /LATE-ON-DEMAND/);
+    assert.ok(bodyOf(requests[2]!).includes("LATE-ON-DEMAND"));
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});

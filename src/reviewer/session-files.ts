@@ -18,7 +18,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentSessionImageDir } from "./session-images.ts";
 
@@ -180,8 +180,11 @@ export function provisionAgentSessionAttachments(
   mkdirSync(dir, { recursive: true });
   for (const file of files) {
     if (file.bytes <= AGENT_SESSION_FILE_INLINE_BYTES) continue;
+    const destination = join(sessionRoot, agentSessionAttachmentPath(file.name, file.fileId));
+    // 子进程常驻期间新发的大附件走 `sendCommand` 那一处补铺,可能已经铺过;重复铺一份没有意义。
+    if (existsSync(destination)) continue;
     try {
-      copyFileSync(file.path, join(sessionRoot, agentSessionAttachmentPath(file.name, file.fileId)));
+      copyFileSync(file.path, destination);
     } catch {
       // 见上:这一份读不到就是读不到,不影响别的附件与这一次会话本身。
     }
@@ -245,4 +248,30 @@ export function withFileAttachments(
 ): string {
   if (files === undefined || files.length === 0) return text;
   return `${text}${fileAttachmentText(files)}`;
+}
+
+/** 附件那一段的抬头前缀。`fileAttachmentText` 拼的就是它,两者必须一致。 */
+const ATTACHMENT_SECTION_HEADER = "\n\n附件 ";
+
+/**
+ * 去掉用户消息里的附件段,只留人自己写的那几句。会话标题(取首条用户消息)与面包屑用它:
+ * 附件正文是给模型看的,标题里出现 `<!-- multireviewer-file:{…} -->` 那半截既占字数也读不懂。
+ *
+ * 每段以 `"\n\n附件 "` 抬头起、以段里那枚标记定位,截到下一段的抬头或文末。标记只在附件段里
+ * 出现,认不出标记的文本原样返回。
+ */
+export function stripFileAttachments(text: string): string {
+  const starts: number[] = [];
+  for (let index = text.indexOf(AGENT_SESSION_FILE_MARKER); index !== -1; index = text.indexOf(AGENT_SESSION_FILE_MARKER, index + 1)) {
+    const header = text.lastIndexOf(ATTACHMENT_SECTION_HEADER, index);
+    starts.push(header === -1 ? index : header);
+  }
+  if (starts.length === 0) return text;
+  let rest = "";
+  let cursor = 0;
+  for (const [position, start] of starts.entries()) {
+    rest += text.slice(cursor, start);
+    cursor = position + 1 < starts.length ? starts[position + 1]! : text.length;
+  }
+  return rest + text.slice(cursor);
 }

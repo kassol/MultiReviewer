@@ -527,6 +527,13 @@ function syncQueue(
 
 /** 投一条指令给子进程。它还没 fork 出来时先攒着,建好之后按顺序补发。 */
 function sendCommand(entry: RuntimeEntry, command: SessionCommand): void {
+  // 大附件要落在**此刻**这个会话根里才读得到(原因是 `read` 按 realpath 圈在根上)。boot 铺的是
+  // 那一次启动时的全部附件;子进程已经常驻时新传、新发的大附件不经过 boot,这一处补一份。
+  // 投递、排队、插话与停止后重投都从这里出去,所以只放这一处。会话根还没备好(冷启动)时不铺,
+  // boot 那一份会带上它。
+  if (command.kind === "prompt" && command.files !== undefined && entry.sessionRoot !== undefined) {
+    provisionAgentSessionAttachments(entry.sessionRoot, command.files);
+  }
   if (!entry.opened || entry.child === undefined) entry.pending.push(command);
   else entry.child.send(command);
 }

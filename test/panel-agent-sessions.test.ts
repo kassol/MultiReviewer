@@ -6,9 +6,12 @@
  * 系统管理员读得到全部但发消息被拒,以及删会话与删产品级联的条数。
  */
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import { effectivePanelPermissions, PANEL_PERMISSIONS } from "../src/panel/permissions.ts";
+import { withFileAttachments, type AgentSessionFileRef } from "../src/reviewer/session-files.ts";
 import { openStore } from "../src/review/store/index.ts";
 import {
   GITEA_REPO,
@@ -483,4 +486,46 @@ test("面板标题与最后动静:读时从记录派生,不落库", async () => 
 
   const other = read.find((one) => one.id === fresh.id)!;
   assert.equal(other.title, null);
+
+  // 首条用户消息带文本附件:标题只留人自己写的那几句,附件段(含那枚给面板看的 HTML
+  // 注释标记)一个字都不进标题;只有附件没有话的那条按空标题处理。
+  const note = "# 说明\n\n只该给模型看的一整段。\n";
+  const notePath = join(h.db.dataDir, "note.md");
+  writeFileSync(notePath, note);
+  const attachment: AgentSessionFileRef = {
+    type: "file-ref",
+    fileId: "f1",
+    name: "note.md",
+    bytes: Buffer.byteLength(note),
+    lines: 3,
+    path: notePath,
+  };
+  const withFile = await createSession(h, owner, productId);
+  const onlyFile = await createSession(h, owner, productId);
+  await store.appendAgentSessionEntry(withFile.id, {
+    type: "message",
+    at: firstAt,
+    entry: {
+      id: "e3",
+      type: "message",
+      message: { role: "user", content: withFileAttachments("请照着这份说明改", [attachment]) },
+    },
+    usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 },
+  });
+  await store.appendAgentSessionEntry(onlyFile.id, {
+    type: "message",
+    at: firstAt,
+    entry: {
+      id: "e4",
+      type: "message",
+      message: { role: "user", content: withFileAttachments("", [attachment]) },
+    },
+    usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 },
+  });
+
+  const withAttachments = await sessions(h, owner, productId);
+  const titled = withAttachments.find((one) => one.id === withFile.id)!;
+  assert.equal(titled.title, "请照着这份说明改");
+  const bare = withAttachments.find((one) => one.id === onlyFile.id)!;
+  assert.equal(bare.title, null);
 });

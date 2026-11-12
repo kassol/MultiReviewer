@@ -42,6 +42,7 @@ import type {
   Store,
 } from "./index.ts";
 import type { Orm, StoreContext } from "./shared.ts";
+import { stripFileAttachments } from "../../reviewer/session-files.ts";
 
 /**
  * 这几个会话底下的全部行。删会话与删产品级联都照这一份清单删——两处当初各写一份逐字相同
@@ -114,13 +115,13 @@ const LAST_ACTIVE_AT = sql<string>`COALESCE(
 )`.mapWith(agentSession.createdAt);
 
 /**
- * `titleRaw`(上面那条查询抠出来的第一条用户消息文本)收成面板要的那一档:去首尾空白、
- * 连续空白折成一个、截到 80 字——不加省略号,视觉上的截断由面板做。没有这条消息、或文本
- * 折下来是空串时都算 null——空标题不该占位。
+ * `titleRaw`(上面那条查询抠出来的第一条用户消息文本)收成面板要的那一档:去掉附件段、去
+ * 首尾空白、连续空白折成一个、截到 80 字——不加省略号,视觉上的截断由面板做。没有这条消息、
+ * 或文本折下来是空串时都算 null——空标题不该占位,只有附件没有话的那条消息也落进这一档。
  */
 function agentSessionTitle(raw: string | null): string | null {
   if (raw === null) return null;
-  const collapsed = raw.trim().replace(/\s+/g, " ");
+  const collapsed = stripFileAttachments(raw).trim().replace(/\s+/g, " ");
   return collapsed === "" ? null : collapsed.slice(0, 80);
 }
 
