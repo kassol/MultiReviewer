@@ -196,6 +196,11 @@ type RuntimeEntry = {
    */
   booting: Promise<unknown> | undefined;
   sessionRoot: string | undefined;
+  /**
+   * 子进程私有的 Pi agentDir(`mkdtempSync` 出来的那一个)。子代理的前台历史与报告落在它下面,
+   * 因此回收、判死与排空都要删掉它——收拢的调用方不该赌 `close` 事件赶在自己返回之前到。
+   */
+  agentDir: string | undefined;
   worktrees: Worktree[];
   /**
    * 排队列表的镜像(issue #334)。真队列在 Pi 那边,这一份供读接口与面板看:子进程每次报
@@ -707,10 +712,36 @@ async function takePendingQueue(
   return (await store.takeAgentSessionPendingMessages(sessionId)).map(queuedMessage);
 }
 
+/**
+ * 删掉这个会话的私有 agentDir。子代理的前台历史与报告在它下面(issue #358):`close` 事件
+ * 可能晚于收拢的调用方,只靠它的话 `disposeAgentSessions` 返回时目录还在——发版紧接着
+ * `process.exit(0)`,那一份就永远留在了临时目录里。
+ *
+ * 因此先等到子进程退出(与排空同一个上限),等不到也删:目录归父进程所有,子进程已收掉,
+ * 删不掉只是残留,不该让收拢挂住。
+ */
+async function closeAgentDir(entry: RuntimeEntry): Promise<void> {
+  const child = entry.child;
+  if (child !== undefined) await exited(child, DRAIN_EXIT_GRACE_MS);
+  const agentDir = entry.agentDir;
+  entry.agentDir = undefined;
+  if (agentDir === undefined) return;
+  try {
+    rmSync(agentDir, { recursive: true, force: true });
+  } catch (error) {
+    console.error(
+      "[agent-session] 私有 agentDir 没删干净:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
 /** 放掉这个会话占的磁盘:每棵一次性工作树各自释放,再删会话根(它下面只剩空目录)。 */
 async function letGo(entry: RuntimeEntry): Promise<void> {
   // 备到一半的那一次先让它备完:boot 自己会看到 `disposed` 把子进程收掉,这里只等目录不再有人写。
   await entry.booting?.catch(() => {});
+  // 私有 agentDir 等子进程退出再删:收盘之后它下面不会再有新写入。
+  await closeAgentDir(entry);
   const worktrees = entry.worktrees.splice(0, entry.worktrees.length);
   for (const worktree of worktrees) await worktree.release();
   const sessionRoot = entry.sessionRoot;
@@ -1206,6 +1237,7 @@ async function boot(
   entry.sessionRoot = sessionRoot;
   // 放在工作树之外,父进程在 close 后收掉;强杀同样不留子代理的任务与报告。
   const agentDir = mkdtempSync(join(tmpdir(), "multireviewer-session-agent-"));
+  entry.agentDir = agentDir;
   const child = fork(WORKER_PATH, {
     // cwd 是会话根。只设 Pi 的 cwd 不够:模型会拼出相对于编排进程目录的路径。
     cwd: sessionRoot,
@@ -1216,7 +1248,12 @@ async function boot(
   });
   // 当场登记:准备仓库那几秒里收拢(删会话、排空、抢名额)要杀得到它。
   entry.child = child;
-  child.once("close", () => rmSync(agentDir, { recursive: true, force: true }));
+  child.once("close", () => {
+    rmSync(agentDir, { recursive: true, force: true });
+    // 收拢侧可能已经在等它(`closeAgentDir`),这一格因此只是让两边删的是同一份事实;
+    // 谁先删都不报错,`force` 让后到的那一次是空操作。
+    if (entry.agentDir === agentDir) entry.agentDir = undefined;
+  });
 
   let ready: (() => void) | undefined;
   let failed: ((error: Error) => void) | undefined;
@@ -1522,6 +1559,7 @@ export function deliverAgentSessionMessage(
     child: undefined,
     booting: undefined,
     sessionRoot: undefined,
+    agentDir: undefined,
     worktrees: [],
     // 留存的那几条在下面那条链里补进来(取它要读库)。
     queue: [],

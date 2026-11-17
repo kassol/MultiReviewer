@@ -54,7 +54,7 @@ async function setup(sizes: Record<string, number>) {
     changedFiles,
   }));
 
-  return { repo, cache, db, forge, head, changedFiles };
+  return { repo, cache, db, forge, head };
 }
 
 type BatchScript = {
@@ -453,10 +453,11 @@ test("新增行以 `++ ` 起头时不被读成文件头,该文件的规模照常
     maxChangedLinesPerBatch: 100,
   });
 
-  // 两个文件各改 60 行,合起来撑破阈值,必须是两批。
+  // 两个文件各改 60 行,合起来撑破阈值,必须是两批。顺序是本地 diff 给的(按路径),
+  // 不再是 Forge 那份清单的顺序——执行阶段读的是前者。
   assert.deepEqual(
     reviewer.calls.map((c) => c.range.files),
-    [["docs/tricky.md"], ["docs/other.md"]],
+    [["docs/other.md"], ["docs/tricky.md"]],
   );
   const run = (await query(db.url, "SELECT * FROM review_run"))[0]!;
   assert.equal(run["changed_lines"], 120);
@@ -783,18 +784,16 @@ test("所在批判已修、别的批没收到这条:落库一条 fixed,自动处
 
 test("历史所在文件不在本轮任何批次:开跑就按「文件已回退」处置掉,不再要结论", async () => {
   const fixture = (await setup({ "src/a.ts": 5, "src/b.ts": 5, "src/c.ts": 5 }));
-  const { db, forge, changedFiles } = fixture;
+  const { repo, db, forge } = fixture;
   const deps = routingDeps(fixture);
 
   await runReview(EVENT, {
     ...deps,
     reviewers: [scriptedReviewer("model-a", [findingAt("src/c.ts", "c 的问题")])],
   });
-  // 下一轮 c.ts 不在变更文件里:这条历史所在的文件没有任何一批看得到。
-  changedFiles.splice(
-    changedFiles.findIndex((file) => file.path === "src/c.ts"),
-    1,
-  );
+  // 下一轮 c.ts 回到 base 的内容:它不在 base..head 的 diff 里,这条历史所在的文件
+  // 没有任何一批看得到。
+  forge.pullRequest.headSha = repo.pushToHead({ "src/c.ts": STUB });
 
   await runReview(EVENT, { ...deps, reviewers: [verdictReviewer("model-a", "fixed")] });
 

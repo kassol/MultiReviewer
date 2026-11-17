@@ -107,11 +107,11 @@ test("文件不在本轮任何批次里的那条历史记「没有批次覆盖�
   // 头一轮三个文件各留一条未处置历史。
   await runReview(EVENT, { ...common, reviewers: [batchReviewer("model-a")] });
 
-  // 第二轮只改前两个文件:第三个文件上那条历史因此不在任何批次里。开跑时的「文件已回退」
-  // 自动处置写 Forge 失败,它按现有规则留给人——这正是这一档的触发条件。
+  // 第二轮把第三个文件改回 base 的内容:它不在 base..head 的 diff 里,那条历史因此
+  // 不在任何批次里。开跑时的「文件已回退」自动处置写 Forge 失败,它按现有规则留给人
+  // ——这正是这一档的触发条件。
+  fixture.forge.pullRequest.headSha = fixture.repo.pushToHead({ [FILES[2]!]: STUB });
   const forge = fixture.forge.forge;
-  forge.listChangedFiles = async () =>
-    [FILES[0]!, FILES[1]!].map((path) => ({ path, status: "modified" as const }));
   forge.resolveComment = async () => {
     throw new Error("Forge 挂了");
   };

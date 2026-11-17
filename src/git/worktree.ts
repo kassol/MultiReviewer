@@ -1202,12 +1202,19 @@ function parseNumstat(output: string): Map<string, { additions: number; deletion
  * 一个 Review Range 改动了哪些文件。顺序就是 git 给的顺序。
  *
  * 状态与增删行数来自两次调用:`--name-status` 分得出新增与修改,`--numstat` 才有行数。
+ * 直接给两端的那一份给一轮 Review Run 用:它手上已经有工作树与 merge-base(为 Reviewer
+ * 备好的那一份),再走一次 `prepareRangeDiff` 只是把同一件事重新解析一遍。范围与
+ * `readRangeDiff`、面板的文件列表同为 merge-base..head。
  */
-export async function readRangeDiffFiles(prepared: PreparedRange): Promise<RangeDiffFile[]> {
-  const range = `${prepared.mergeBaseSha}..${prepared.headSha}`;
+export async function readRangeFiles(
+  worktreePath: string,
+  mergeBaseSha: string,
+  headSha: string,
+): Promise<RangeDiffFile[]> {
+  const range = `${mergeBaseSha}..${headSha}`;
   const [nameStatus, numstat] = await Promise.all([
-    git(prepared.path, ["diff", "--name-status", ...NO_RENAMES, "-z", range]),
-    git(prepared.path, ["diff", "--numstat", ...NO_RENAMES, "-z", range]),
+    git(worktreePath, ["diff", "--name-status", ...NO_RENAMES, "-z", range]),
+    git(worktreePath, ["diff", "--numstat", ...NO_RENAMES, "-z", range]),
   ]);
 
   const counts = parseNumstat(numstat);
@@ -1225,6 +1232,11 @@ export async function readRangeDiffFiles(prepared: PreparedRange): Promise<Range
     });
   }
   return files;
+}
+
+/** 解析好的那一份 `PreparedRange` 上的变更文件列表。面板与排障端点走这一档。 */
+export async function readRangeDiffFiles(prepared: PreparedRange): Promise<RangeDiffFile[]> {
+  return readRangeFiles(prepared.path, prepared.mergeBaseSha, prepared.headSha);
 }
 
 /**

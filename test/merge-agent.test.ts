@@ -62,22 +62,17 @@ const cleanups = testCleanups();
 const EVENT = { owner: "acme", repo: "widgets", number: 1 };
 
 async function setup() {
-  // 同一个数组交给内存 Forge:改写它即改写本轮的变更文件清单(先例 `run-review`)。
-  const changedFiles: { path: string; status: "modified" }[] = [
-    { path: "src/m.js", status: "modified" },
-    { path: "src/n.js", status: "modified" },
-  ];
-  return {
-    ...(await setupRepo(cleanups, {
-      tree: {
-        base: { "src/m.js": BASE_M, "src/n.js": BASE_N },
-        head: { "src/m.js": HEAD_M, "src/n.js": HEAD_N },
-      },
-      pullNumber: EVENT.number,
-      changedFiles,
-    })),
-    changedFiles,
-  };
+  return setupRepo(cleanups, {
+    tree: {
+      base: { "src/m.js": BASE_M, "src/n.js": BASE_N },
+      head: { "src/m.js": HEAD_M, "src/n.js": HEAD_N },
+    },
+    pullNumber: EVENT.number,
+    changedFiles: [
+      { path: "src/m.js", status: "modified" },
+      { path: "src/n.js", status: "modified" },
+    ],
+  });
 }
 
 /**
@@ -1182,7 +1177,6 @@ test("所在文件回退:同一处的两条各自自动处置,两条评论都 re
   await twoAtOneSpot(ctx);
   // 第三轮把 src/m.js 改回 base 的内容:它不在 base..head 的 diff 里,两条历史谁都复核不到。
   ctx.forge.pullRequest.headSha = ctx.repo.commitToBranch("feature", { "src/m.js": BASE_M });
-  ctx.changedFiles.splice(0, 1);
 
   await runReview(EVENT, {
     forge: ctx.forge.forge,

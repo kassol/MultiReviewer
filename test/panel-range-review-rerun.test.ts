@@ -8,7 +8,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { ChangedFile } from "../src/forge/forge.ts";
 import { openStore } from "../src/review/store/index.ts";
 import {
   GITEA_REPO,
@@ -217,103 +216,9 @@ test("范围审查重跑默认只复核,`full` 才是完整审查,非法取值 4
   assert.deepEqual(await modes(h, rangeReview.id), ["full", "verdict-only", "full"]);
 });
 
-test("未处置历史全落在本轮没改的文件上:只复核重跑同样 409,不先答已触发", async () => {
-  // 首轮在 src/answer.ts 报出一条;随后 Forge 上这个 PR 的变更文件里不再有它——编排层
-  // 过滤完一个文件都不剩,那该在接口上就拒掉,不该先回 202 再在后台空跑一轮。
-  let narrowed = false;
-  const h = await registeredHarness({
-    buildReviewers: reportingReviewers,
-    wrapForge: (forge) => ({
-      ...forge,
-      listChangedFiles: async (ref) =>
-        (await forge.listChangedFiles(ref)).filter(
-          (file) => !narrowed || file.path !== "src/answer.ts",
-        ),
-    }),
-  });
-  const rangeReview = await startRangeReview(h);
-  narrowed = true;
-
-  const denied = await h.api("POST", "/rerun", { rangeReviewId: rangeReview.id });
-  assert.equal(denied.status, 409);
-  assert.match(((await denied.json()) as { error: string }).error, /未处置/);
-  assert.equal(h.settled.length, 1);
-  assert.deepEqual(await modes(h, rangeReview.id), ["full"]);
-});
-
-test("承载历史的文件在容器 PR 上是删除或改名:只复核重跑 409,不先答已触发(issue #251)", async () => {
-  // 首轮在 src/answer.ts 报出一条;随后 Forge 说这个文件删了,或者只剩改名后的新路径——
-  // 按路径看它还在变更文件里,按可审文件看这一轮什么都复核不了。
-  let files: ChangedFile[] | undefined;
-  const h = await registeredHarness({
-    buildReviewers: reportingReviewers,
-    wrapForge: (forge) => ({
-      ...forge,
-      listChangedFiles: async (ref) => files ?? forge.listChangedFiles(ref),
-    }),
-  });
-  const rangeReview = await startRangeReview(h);
-
-  files = [
-    { path: "src/answer.ts", status: "removed" },
-    { path: "src/other.ts", status: "modified" },
-  ];
-  const deleted = await h.api("POST", "/rerun", { rangeReviewId: rangeReview.id });
-  assert.equal(deleted.status, 409);
-  assert.match(((await deleted.json()) as { error: string }).error, /未处置/);
-
-  files = [
-    { path: "src/renamed.ts", status: "renamed" },
-    { path: "src/other.ts", status: "modified" },
-  ];
-  const renamed = await h.api("POST", "/rerun", { rangeReviewId: rangeReview.id });
-  assert.equal(renamed.status, 409);
-  assert.match(((await renamed.json()) as { error: string }).error, /未处置/);
-
-  assert.equal(h.settled.length, 1);
-  assert.deepEqual(await modes(h, rangeReview.id), ["full"]);
-});
-
-test("未处置历史全落在回退文件上:只复核重跑先自动处置再 409,文案带条数(issue #276)", async () => {
-  // 与推进那一档同一份判据:所在文件不在容器 PR 此刻的可审文件集里,那条谁都复核不到,
-  // 判「这一轮跑不出结果」之前先把它处置掉,人因此不用再等一次完整审查才清得掉。
-  let narrowed = false;
-  const h = await registeredHarness({
-    buildReviewers: reportingReviewers,
-    wrapForge: (forge) => ({
-      ...forge,
-      listChangedFiles: async (ref) =>
-        (await forge.listChangedFiles(ref)).filter(
-          (file) => !narrowed || file.path !== "src/answer.ts",
-        ),
-    }),
-  });
-  const rangeReview = await startRangeReview(h);
-  const carried = h.memory.publishedComments.find((comment) => comment.path === "src/answer.ts")!;
-  narrowed = true;
-
-  const denied = await h.api("POST", "/rerun", { rangeReviewId: rangeReview.id });
-  assert.equal(denied.status, 409);
-  assert.match(
-    ((await denied.json()) as { error: string }).error,
-    /^已自动处置 1 条回退或删除文件上的历史,/,
-  );
-
-  // 处置写回了容器 PR 上那条评论,库里那一条记「已修复」并带上回退那句备注。
-  assert.deepEqual(h.memory.resolvedIds, [carried.id]);
-  const store = openStore(h.db.url);
-  const history = (await store
-    .stageHistory({ rangeReviewId: rangeReview.id }))
-    .map(({ file, disposition, note }) => ({ file, disposition, note: note ?? null }));
-  assert.deepEqual(history, [
-    { file: "src/answer.ts", disposition: "fixed", note: "文件已回退,自动处置" },
-  ]);
-
-  // 被拒的那一次不开轮次:重跑本来就不动比较项与分支,这里只需确认没有多出一轮。
-  assert.equal(h.settled.length, 1);
-  assert.deepEqual(await modes(h, rangeReview.id), ["full"]);
-});
-
+// 「历史落在删除 / 改名 / 回退的文件上,只复核重跑先自动处置再 409」那一档只有 PR 那条
+// 入参上是真实局面:范围审查重跑比的是同一段 base..比较项,首轮报得出来的文件不会在同一段
+// 里消失。那些用例在 `panel-rerun-local-diff.test.ts`,与「准入不翻 Forge 的变更文件」同一处。
 test("没有未处置历史的阶段:只复核重跑 409 并说明,一轮不开", async () => {
   const h = await registeredHarness();
   const rangeReview = await startRangeReview(h);
@@ -323,7 +228,6 @@ test("没有未处置历史的阶段:只复核重跑 409 并说明,一轮不开"
   assert.match(((await denied.json()) as { error: string }).error, /未处置/);
   assert.equal(h.settled.length, 1);
 
-  // 完整审查这一档不受影响:它本来就不依赖历史。
   assert.equal(
     (await h.api("POST", "/rerun", { rangeReviewId: rangeReview.id, mode: "full" })).status,
     202,

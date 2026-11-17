@@ -37,9 +37,9 @@ import type { Drain } from "../drain.ts";
 import type { ModelSpecFields, ModelSpecOverrides, ModelSpecProjection, ModelSpecMutationResponse } from "../contracts/model-specs.ts";
 import { applyModelSpecOverrides, validModelSpecOverrides } from "../reviewer/model-spec-overrides.ts";
 import type {
-  ChangedFile,
   CloneCredentials,
   Forge,
+  PullRequest,
   PullRequestRef,
   RepoRef,
 } from "../forge/forge.ts";
@@ -1139,6 +1139,12 @@ async function startRun(
    * 面板的四个入口各自写明 `panel`。不从 `triggeredBy` 推:定时那一档同样没有调用者。
    */
   triggerSource: ReviewTriggerSource = "delivery",
+  /**
+   * 这一轮收尾时放掉的那件事(重跑的阶段登记,见 `claimRerunStage`)。跑成、跑败、抛错三种
+   * 收场都要放,而且**必须在 `settled` 之前**:人和测试都按那一刻回调判断「这一轮结束了」,
+   * 晚一步摘的话紧接着的一次重跑会被判成「还有一轮没跑完」。
+   */
+  releaseStageClaim?: () => void,
 ): Promise<void> {
   const settled = deps.onRunSettled ?? logFailure;
   // 投递那一档的「开始审查」由 `handle` 记;面板与定时开的轮次(范围审查、重跑、增量评审)
@@ -1165,11 +1171,13 @@ async function startRun(
       },
     );
   } catch (error) {
+    releaseStageClaim?.();
     settled(event, error);
     return;
   } finally {
     reachedExitPoint();
   }
+  releaseStageClaim?.();
   settled(event);
 }
 
@@ -6674,9 +6682,10 @@ function readMode(
  * 文件集求交)。刚处置掉的那些本来就不落在可审文件里,它们进不了这个交集,判据因此不受
  * 上一步影响,历史读一次就够。
  *
- * 可审文件集与变更文件清单由调用方给,两处来源不同、规则相同(`reviewableFiles`,
- * issue #251):重跑审的就是容器 PR 此刻的 head,从 Forge 取;增量评审要审的是还没推上去
- * 的新比较项,Forge 上那份说的是上一个比较项的事,只能从本地副本算(issue #250)。
+ * 可审文件集与变更文件清单由调用方给,规则相同(`reviewableFiles`,issue #251):三处入口
+ * 都从本地副本算(`localChangedFiles`)。增量评审那一处是非这样不可——它要审的是还没推上去
+ * 的新比较项,Forge 上那份说的是上一个比较项的事;重跑两处同理,Forge 的 `listChangedFiles`
+ * 按页翻,一个大范围(近两千个文件)要一百多秒,而这道闸排在 202 之前。
  *
  * 返回 undefined 即放行;返回一句话即 409 的文案——刚处置掉几条也写进去,人因此知道被拒
  * 之前发生了什么,不用再去阶段列表里找。
@@ -6703,12 +6712,37 @@ async function verdictOnlyRejection(
     : `已自动处置 ${count} 条回退或删除文件上的历史,${VERDICT_ONLY_NOTHING_TO_DO}`;
 }
 
-/** Forge 上这个 pull request 此刻的变更文件,连其中可审的那些路径(改名只认新路径)。 */
-async function forgeChangedFiles(
+/**
+ * 这一次要比的那一段有哪些变更文件,从本地副本算。
+ *
+ * 不用 `Forge.listChangedFiles`:它按页翻(一页五十条),线上一个改了 1961 个文件的
+ * 范围审查要翻四十一页、耗掉一百三十八秒,而重跑的准入闸排在 202 之前,反代六十秒就超时
+ * 了。本地副本上一次 `git diff` 只是几秒的事,增量评审早就是这么算的(issue #250)。
+ *
+ * 两端在副本里解析不出来时不放行:那说明这一轮要审的 commit 已经不在,与「取不回代码」
+ * 同一档,让人看到原因比悄悄按空文件集放行安全——空集会让准入闸判「没有可复核的东西」。
+ */
+async function localChangedFiles(
+  deps: WebhookServerDeps,
   forge: Forge,
-  ref: PullRequestRef,
-): Promise<{ changedFiles: ChangedFile[]; reviewable: Set<string> }> {
-  const changedFiles = await forge.listChangedFiles(ref);
+  ref: RepoRef,
+  baseSha: string,
+  headSha: string,
+): Promise<{ changedFiles: RangeDiffFile[]; reviewable: Set<string> }> {
+  const [repository, credentials] = await Promise.all([
+    forge.getRepository(ref),
+    forge.cloneCredentials(ref),
+  ]);
+  const prepared = await prepareRangeDiff({
+    cacheDir: deps.cacheDir,
+    ref,
+    cloneUrl: repository.cloneUrl,
+    credentials,
+    baseSha,
+    headSha,
+  });
+  if (!prepared.ok) throw new Error(RANGE_DIFF_REJECTION[prepared.reason]);
+  const changedFiles = await readRangeDiffFiles(prepared);
   return { changedFiles, reviewable: new Set(reviewableFiles(changedFiles)) };
 }
 
@@ -6728,6 +6762,82 @@ function readComparisonSource(raw: unknown): ComparisonSource | undefined {
   if (kind !== "branch" && kind !== "tag") return undefined;
   if (typeof name !== "string" || name === "") return undefined;
   return { kind, name };
+}
+
+/**
+ * 一个审查阶段同时只开一轮重跑。
+ *
+ * 线上的一次重跑在反代那一侧超时,接到的却是 504;人又点了一次,同一个阶段的同一个 head
+ * 上于是并行跑了两轮只复核。挡它要两件事一起看:
+ *
+ * - 库里这个阶段有没有没结束的轮次,判法与定时检查的 run-in-flight 同一个(`interruptedRuns`
+ *   里没有结束时间的那些,含等待续跑的);
+ * - 本进程里已经回了 202、轮次行还没落库的那一段。`startRun` 在 202 之后才异步跑,行走
+ *   等后台走到 `runReview` 的 `store.startRun` 才插进去,只查库挡不住两个几乎同时到的
+ *   请求。
+ *
+ * 登记在回 202 之前同步完成(服务是单进程,判与写之间没有 await),这一轮收尾或根本没
+ * 开起来时摘除。登记挂在 `deps` 上:同一份 deps 就是同一个服务实例,几个测试各起各的服务
+ * 因此互不干扰。
+ */
+const stageClaims = new WeakMap<WebhookServerDeps, Set<string>>();
+
+/** pull request 阶段的键。与范围审查的键不同形,两档因此不会互相挡。 */
+function prStageKey(owner: string, repo: string, pullNumber: number): string {
+  return `pr:${owner}/${repo}#${pullNumber}`;
+}
+
+/**
+ * 范围审查阶段的键。容器 PR 的号不进键:它只是这个阶段的一面,同一轮次两样都记着,按
+ * 范围审查的那一面认就够了。
+ */
+function rangeStageKey(rangeReviewId: number): string {
+  return `range:${rangeReviewId}`;
+}
+
+/** 一个没结束的轮次属于哪个阶段。两种阶段互斥,范围审查那一轮不属于它的容器 PR。 */
+function stageKeyOfRun(run: InterruptedRunDetail): string {
+  return run.rangeReviewId === null
+    ? prStageKey(run.owner, run.repo, run.pullNumber)
+    : rangeStageKey(run.rangeReviewId);
+}
+
+/** 这个阶段还有一轮没跑完。进程内那一档还不知道轮次号,括号那半句因此省掉。 */
+function rerunStageBusy(runId?: number): string {
+  return runId === undefined
+    ? "这个阶段还有一轮没跑完,等它结束再重跑"
+    : `这个阶段还有一轮没跑完(第 ${runId} 轮),等它结束再重跑`;
+}
+
+/**
+ * 占住一个阶段,返回放手的句柄;这个阶段正忙时返回一句 409 的文案。
+ *
+ * 先查库再登记,两步之间没有 await:两个请求都过了库那一关时,先到的那个在这里登记上,
+ * 后到的看到的就是登记。反过来先登记再查库的话,「库里早就在跑」那一档报不出轮次号。
+ *
+ * 调用方在回 202 之后把 `release` 交给 `startRun`,由它在收尾时摘除;回 202 之前每一条
+ * 回绝都自己 `release()`。
+ */
+async function claimRerunStage(
+  deps: WebhookServerDeps,
+  key: string,
+): Promise<{ release: () => void } | { error: string }> {
+  const unfinished = (await deps.store.interruptedRuns()).find(
+    (run) => stageKeyOfRun(run) === key,
+  );
+  if (unfinished !== undefined) return { error: rerunStageBusy(unfinished.runId) };
+  let claims = stageClaims.get(deps);
+  if (claims === undefined) {
+    claims = new Set<string>();
+    stageClaims.set(deps, claims);
+  }
+  if (claims.has(key)) return { error: rerunStageBusy() };
+  claims.add(key);
+  return {
+    release: () => {
+      claims.delete(key);
+    },
+  };
 }
 
 /**
@@ -6795,19 +6905,39 @@ async function handleRerun(
     return sendJson(res, 503, { error: "gitea 没有配置 Forge,重跑不了" });
   }
 
+  // 同一个阶段同时只开一轮(`claimRerunStage`)。排在读 PR 与算 diff 之前:那两步是这一条
+  // 端点里最贵的两段,等它们跑完再判重,重复的那一次已经白跑了几十秒。
+  const claim = await claimRerunStage(deps, prStageKey(owner, repo, pullNumber));
+  if ("error" in claim) return sendJson(res, 409, { error: claim.error });
 
   const ref = { owner, repo, number: pullNumber };
-  let headSha: string;
+  let pullRequest: PullRequest;
   try {
-    headSha = (await forge.getPullRequest(ref)).headSha;
+    pullRequest = await forge.getPullRequest(ref);
   } catch {
+    claim.release();
     return sendJson(res, 404, { error: "PR 读不到:号不对,或 bot 无权限" });
   }
+  const { headSha } = pullRequest;
   // 只复核那一轮开跑之前先问一句这个阶段还有没有可复核的东西:一轮什么都不做的
   // Review Run 不该被开出来(issue #242)。判据与编排层过滤文件集的是同一个。
   // 排在读 PR 之后:PR 根本不存在时该说的是那件事,不是这个阶段没有历史。
   if (mode === "verdict-only") {
-    const { changedFiles, reviewable } = await forgeChangedFiles(forge, ref);
+    let changedFiles: RangeDiffFile[];
+    let reviewable: Set<string>;
+    try {
+      // 两端取自刚读到的那个 pull request,不再去 Forge 翻变更文件(见 `localChangedFiles`)。
+      ({ changedFiles, reviewable } = await localChangedFiles(
+        deps,
+        forge,
+        { owner, repo },
+        pullRequest.baseSha,
+        headSha,
+      ));
+    } catch (error) {
+      claim.release();
+      return sendJson(res, 502, { error: `取不回这一轮的变更文件:${failureText(error)}` });
+    }
     const rejection = await verdictOnlyRejection(
       deps.store,
       forge,
@@ -6816,13 +6946,17 @@ async function handleRerun(
       reviewable,
       changedFiles,
     );
-    if (rejection !== undefined) return sendJson(res, 409, { error: rejection });
+    if (rejection !== undefined) {
+      claim.release();
+      return sendJson(res, 409, { error: rejection });
+    }
   }
   // 与自动投递调用同一个启动器；快照在 202 响应和后台首批之前已经完整物化。
   let plan: ReviewRunPlan;
   try {
     plan = await buildRunPlan(deps, registered.repoId);
   } catch (error) {
+    claim.release();
     return sendJson(res, 409, {
       error: `模型覆盖坏了,先改组合再重跑:${error instanceof Error ? error.message : String(error)}`,
     });
@@ -6838,6 +6972,8 @@ async function handleRerun(
     directive,
     mode,
     "panel",
+    // 这一轮收尾时摘掉阶段登记(见 `claimRerunStage`)。
+    claim.release,
   );
 }
 
@@ -6876,14 +7012,32 @@ async function rerunRangeReview(
   if (forge === undefined) {
     return sendJson(res, 503, { error: "gitea 没有配置 Forge,重跑不了" });
   }
+  // 与 pull request 那条入参同一道闸(`claimRerunStage`),同样排在算 diff 与建运行计划之前。
+  const claim = await claimRerunStage(deps, rangeStageKey(id));
+  if ("error" in claim) return sendJson(res, 409, { error: claim.error });
   // 与 pull request 那条入参同一道闸(issue #242):只复核跑不出结果时不开这一轮。
+  // 变更文件集从本地副本算这一轮记录的 base..当前比较项,与首轮那次是同一段(issue #250
+  // 的口径);容器 PR 此刻的 `listChangedFiles` 说同一件事,但要翻几十页才给得出来。
   if (mode === "verdict-only") {
     const container: PullRequestRef = {
       owner: record.owner,
       repo: record.repo,
       number: record.containerPullNumber,
     };
-    const { changedFiles, reviewable } = await forgeChangedFiles(forge, container);
+    let changedFiles: RangeDiffFile[];
+    let reviewable: Set<string>;
+    try {
+      ({ changedFiles, reviewable } = await localChangedFiles(
+        deps,
+        forge,
+        { owner: record.owner, repo: record.repo },
+        record.baseSha,
+        record.comparisonSha,
+      ));
+    } catch (error) {
+      claim.release();
+      return sendJson(res, 502, { error: `取不回这一轮的变更文件:${failureText(error)}` });
+    }
     const rejection = await verdictOnlyRejection(
       deps.store,
       forge,
@@ -6892,12 +7046,16 @@ async function rerunRangeReview(
       reviewable,
       changedFiles,
     );
-    if (rejection !== undefined) return sendJson(res, 409, { error: rejection });
+    if (rejection !== undefined) {
+      claim.release();
+      return sendJson(res, 409, { error: rejection });
+    }
   }
   let plan: ReviewRunPlan;
   try {
     plan = await buildRunPlan(deps, record.repoId);
   } catch (error) {
+    claim.release();
     return sendJson(res, 409, {
       error: `模型覆盖坏了,先改组合再重跑:${failureText(error)}`,
     });
@@ -6921,6 +7079,8 @@ async function rerunRangeReview(
     directive,
     mode,
     "panel",
+    // 这一轮收尾时摘掉阶段登记(见 `claimRerunStage`)。
+    claim.release,
   );
 }
 

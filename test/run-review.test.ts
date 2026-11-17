@@ -1749,7 +1749,8 @@ async function absenceFixture(pullNumber: number) {
   const db = await makeTestDatabase();
   cleanups.push(repo.cleanup, cache.cleanup, db.cleanup);
 
-  // 同一个数组交给内存 Forge,第二轮改写它即改写本轮的变更文件清单。
+  // 执行阶段的变更文件从本地副本算(issue 「重跑的只复核准入」那条),这份 stub 只是
+  // 内存 Forge 的必填项;回退与删除由 `pushToHead` 那些真实提交表达。
   const changedFiles: ChangedFile[] = [
     { path: "src/calc.ts", status: "modified" },
     { path: "src/gone.ts", status: "modified" },
@@ -1771,7 +1772,7 @@ async function absenceFixture(pullNumber: number) {
     { file: "src/gone.ts", line: 2, severity: "P1", category: "bug", description: "gone() 原样返回" },
   ]);
 
-  return { repo, cache, db, forge, changedFiles, firstRound };
+  return { repo, cache, db, forge, firstRound };
 }
 
 /** 上一轮发出去的行级评论,按未处置预置回 Forge,第二轮的回填才读得到它们。 */
@@ -1816,7 +1817,7 @@ async function setMinReportSeverity(databaseUrl: string, severity: "P0" | "P1" |
 }
 
 test("所在文件已回退到 base 的未处置历史,完整审查开跑即自动处置(issue #272)", async () => {
-  const { repo, cache, db, forge, changedFiles, firstRound } = (await absenceFixture(7));
+  const { repo, cache, db, forge, firstRound } = (await absenceFixture(7));
   const event = { owner: "acme", repo: "widgets", number: 7 };
   const deps = { forge: forge.forge, cacheDir: cache.dir, store: openStore(db.url) };
 
@@ -1827,7 +1828,6 @@ test("所在文件已回退到 base 的未处置历史,完整审查开跑即自�
 
   // 第二轮把 src/gone.ts 改回 base 的内容:它因此根本不在 base..head 的 diff 里。
   forge.pullRequest.headSha = repo.pushToHead({ "src/gone.ts": BASE_GONE });
-  changedFiles.splice(1, 1);
 
   await runReview(event, { ...deps, reviewers: [scriptedReviewer("stub-model", [])] });
 
@@ -1844,7 +1844,7 @@ test("所在文件已回退到 base 的未处置历史,完整审查开跑即自�
 });
 
 test("所在文件被这一轮删掉的未处置历史,备注写「文件已删除」(issue #272)", async () => {
-  const { repo, cache, db, forge, changedFiles, firstRound } = (await absenceFixture(7));
+  const { repo, cache, db, forge, firstRound } = (await absenceFixture(7));
   const event = { owner: "acme", repo: "widgets", number: 7 };
   const deps = { forge: forge.forge, cacheDir: cache.dir, store: openStore(db.url) };
 
@@ -1853,7 +1853,6 @@ test("所在文件被这一轮删掉的未处置历史,备注写「文件已删�
   const history = await latestFinding(db.url, "src/gone.ts");
 
   forge.pullRequest.headSha = repo.pushToHead({ "src/gone.ts": null });
-  changedFiles[1] = { path: "src/gone.ts", status: "removed" };
 
   await runReview(event, { ...deps, reviewers: [scriptedReviewer("stub-model", [])] });
 
@@ -1867,7 +1866,7 @@ test("所在文件被这一轮删掉的未处置历史,备注写「文件已删�
 });
 
 test("范围审查阶段的只复核轮次同律:回退文件上的历史开跑即自动处置(issue #272)", async () => {
-  const { repo, cache, db, forge, changedFiles, firstRound } = (await absenceFixture(101));
+  const { repo, cache, db, forge, firstRound } = (await absenceFixture(101));
   const event = { owner: "acme", repo: "widgets", number: 101 };
 
   const seed = openStore(db.url);
@@ -1888,7 +1887,6 @@ test("范围审查阶段的只复核轮次同律:回退文件上的历史开跑�
   const history = await latestFinding(db.url, "src/gone.ts");
 
   forge.pullRequest.headSha = repo.pushToHead({ "src/gone.ts": BASE_GONE });
-  changedFiles.splice(1, 1);
 
   const second = verdictReviewer("stub-model", "present");
   await runReview(event, { ...deps, reviewers: [second], mode: "verdict-only" });
@@ -1908,7 +1906,7 @@ test("范围审查阶段的只复核轮次同律:回退文件上的历史开跑�
 });
 
 test("回退处置写 Forge 失败时那一条保持未处置,这一轮照常跑完(issue #272)", async () => {
-  const { repo, cache, db, forge, changedFiles, firstRound } = (await absenceFixture(7));
+  const { repo, cache, db, forge, firstRound } = (await absenceFixture(7));
   const event = { owner: "acme", repo: "widgets", number: 7 };
   const deps = { forge: forge.forge, cacheDir: cache.dir, store: openStore(db.url) };
 
@@ -1917,7 +1915,6 @@ test("回退处置写 Forge 失败时那一条保持未处置,这一轮照常跑
   const history = await latestFinding(db.url, "src/gone.ts");
 
   forge.pullRequest.headSha = repo.pushToHead({ "src/gone.ts": BASE_GONE });
-  changedFiles.splice(1, 1);
   forge.forge.resolveComment = async () => {
     throw new Error("resolve 挂了");
   };

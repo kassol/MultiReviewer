@@ -17,6 +17,7 @@ import {
   readDeletingCommit,
   readRangeCommits,
   readRangeDiff,
+  readRangeFiles,
   type LineAuthor,
   type RangeDiffFile,
 } from "../git/worktree.ts";
@@ -2046,8 +2047,7 @@ export async function runReview(
   await tryReaction(() => forge.removeReaction(event, "+1"));
   await tryReaction(() => forge.addReaction(event, "eyes"));
 
-  const [changedFiles, credentials, priorComments, priorBodies] = await Promise.all([
-    forge.listChangedFiles(event),
+  const [credentials, priorComments, priorBodies] = await Promise.all([
     forge.cloneCredentials(event),
     forge.listReviewComments(event),
     forge.listReviewBodies(event),
@@ -2065,6 +2065,16 @@ export async function runReview(
   // 这份工作树只属于这一轮,读完就删:同一个仓库上并发的另一轮、一次重探索或一次
   // 处置反哺各有各的一份,谁都不会把别人正在读的文件换掉(issue #212)。
   try {
+    // 变更文件从本地副本算,不调 `Forge.listChangedFiles`:Gitea 的 `/pulls/{n}/files`
+    // 每页都重算整份 diff,线上一个改了 1961 个文件的范围审查要翻四十一页、耗掉一百三
+    // 十八秒,而这一份清单是开跑之前的第二步。范围与 Reviewer 读的 `readRangeDiff`、
+    // 面板的文件列表同为 merge-base..head,关着重命名检测之后改名就是一删一增
+    // (issue #251 的 `reviewableFiles` 照读这一份)。
+    const changedFiles = await readRangeFiles(
+      worktree.path,
+      worktree.mergeBaseSha,
+      pullRequest.headSha,
+    );
     const range = {
       baseSha: worktree.mergeBaseSha,
       headSha: pullRequest.headSha,

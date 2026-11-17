@@ -342,23 +342,18 @@ test("只复核不新增权限格:没有 review:rerun 的用户照样被拒", as
 });
 
 test("PR 重跑:未处置历史全落在回退文件上时先自动处置再 409,文案带条数(issue #276)", async () => {
-  // 首轮在 src/answer.ts 报出一条;随后 Forge 上这个 PR 的变更文件里不再有它——代码已经
-  // 回到 base,那条历史谁都复核不到,判之前先把它处置掉。
-  let narrowed = false;
-  const h = await registeredHarness({
-    buildReviewers: reportingReviewers,
-    wrapForge: (forge) => ({
-      ...forge,
-      listChangedFiles: async (ref) =>
-        (await forge.listChangedFiles(ref)).filter(
-          (file) => !narrowed || file.path !== "src/answer.ts",
-        ),
-    }),
-  });
+  // 首轮在 src/answer.ts 报出一条;随后作者把这个文件改回 base 的样子——它于是根本不进
+  // 这一轮的 diff(变更文件集从本地副本算,preparing 一处 git diff 的事),那条历史谁都
+  // 复核不到,判之前先把它处置掉。
+  const h = await registeredHarness({ buildReviewers: reportingReviewers });
   assert.equal((await h.deliverViaHook(h.repo.headSha)).status, 200);
   await h.settledAtLeast(1);
   const carried = h.memory.publishedComments.find((comment) => comment.path === "src/answer.ts")!;
-  narrowed = true;
+  // PR 的 head 前进到把 src/answer.ts 改回 base 内容的那一个提交;另一个文件照旧改着。
+  h.memory.pullRequest.headSha = h.repo.pushToHead({
+    "src/answer.ts": "export const answer = 1;\n",
+    "src/other.ts": "export const other = 3;\n",
+  });
 
   const denied = await h.api("POST", "/rerun", {
     owner: HARNESS_PR.owner,
