@@ -123,8 +123,8 @@ test("补发 202:进行中挡住重跑与再次补发,发完后草稿、失败�
   };
   assert.equal(detail.groups[0]!.runs[0]!.republish, "running");
 
-  await refused(await h.api("POST", `/runs/${runId}/republish`), 409, /正在补发/);
-  await refused(await h.api("POST", "/rerun", { ...TARGET, mode: "full" }), 409, /正在补发/);
+  await refused(await h.api("POST", `/runs/${runId}/republish`), 409, /正在发布评论/);
+  await refused(await h.api("POST", "/rerun", { ...TARGET, mode: "full" }), 409, /正在发布评论/);
 
   open();
   await waitFor(async () => (await timeline(h))[0]!.republish === null, "补发结束");
@@ -237,7 +237,7 @@ test("启动时把死在发布途中的轮次记成收尾失败,之后可以补�
   const runId = await brokenRun(h);
   // 进程死在发布途中:草稿与结束时间都在,失败原因还没来得及写。
   await query(h.db.url, "UPDATE review_run SET failure = NULL WHERE id = $1", runId);
-  assert.equal((await timeline(h))[0]!.republish, null);
+  assert.equal((await timeline(h))[0]!.republish, "running");
 
   // 另起一个没配 Forge 的服务实例,顺带验补发缺 Forge 那一档。
   const restarted = await createWebhookServer({
@@ -256,6 +256,13 @@ test("启动时把死在发布途中的轮次记成收尾失败,之后可以补�
     method: "POST",
     headers: { cookie: h.cookie },
   });
+  // 接第一个请求之前就已经记成失败:重启之后没有谁在发布,不能还显示正在发布。
+  const seen = (await (
+    await fetch(`http://127.0.0.1:${port}/api/stage-summary?${PR_SCOPE}`, {
+      headers: { cookie: h.cookie },
+    })
+  ).json()) as StageSummary;
+  assert.equal(seen.timeline[0]!.republish, "available");
   restarted.closeAllConnections();
   restarted.close();
   await refused(noForge, 503, /没有配置 Forge/);
@@ -295,11 +302,11 @@ test("正在补发时推进比较项与审查完成都 409,Forge 与比较项不
 
   const advance = (): Promise<Response> =>
     h.api("POST", `/range-reviews/${range.id}/advance`, { comparison: next });
-  await refused(await advance(), 409, /正在补发评论,等它结束再推进/);
+  await refused(await advance(), 409, /正在发布评论,等它结束再推进/);
   await refused(
     await h.api("POST", `/range-reviews/${range.id}/complete`),
     409,
-    /正在补发评论,等它结束再标记审查完成/,
+    /正在发布评论,等它结束再标记审查完成/,
   );
   assert.equal(h.repo.branchSha(range.headBranch), range.comparisonSha);
   assert.deepEqual(h.memory.closedPullRequests, []);
@@ -379,4 +386,74 @@ test("审查完成正在进行时补发 409;收尾失败即放开,补发照常",
   publishing.closing = undefined;
   assert.equal((await h.api("POST", `/range-reviews/${range.id}/complete`)).status, 200);
   await refused(await h.api("POST", `/runs/${runId}/republish`), 409, /已经审查完成/);
+});
+
+test("首次发布期间:时间线是正在发布,重跑、补发、推进、审查完成都 409,失败后变成可补发", async () => {
+  const day = 24 * 60 * 60 * 1000;
+  let now = Date.parse("2026-12-22T09:00:00.000Z");
+  const { h, publishing } = await harness({ now: () => now, scheduledCheckTickMs: 25 });
+  const range = await startRangeReview<Range>(h);
+  const scope = `rangeReviewId=${range.id}`;
+  const next = h.repo.pushToHead({ "src/answer.ts": "export const answer = 3;\n" });
+  const publish = gate();
+  publishing.gate = publish.wait;
+  assert.equal(
+    (await h.api("POST", "/rerun", { rangeReviewId: range.id, mode: "full" })).status,
+    202,
+  );
+  await waitFor(
+    async () => (await timeline(h, scope)).at(-1)!.republish === "running",
+    "第二轮走到发布",
+  );
+  const entry = (await timeline(h, scope)).at(-1)!;
+  assert.notEqual(entry.finishedAt, null);
+  assert.equal(entry.failure, null);
+
+  const busy = /正在发布评论/;
+  await refused(await h.api("POST", "/rerun", { rangeReviewId: range.id, mode: "full" }), 409, busy);
+  await refused(await h.api("POST", `/runs/${entry.runId}/republish`), 409, busy);
+  await refused(
+    await h.api("POST", `/range-reviews/${range.id}/advance`, { comparison: next }),
+    409,
+    busy,
+  );
+  await refused(await h.api("POST", `/range-reviews/${range.id}/complete`), 409, busy);
+  assert.deepEqual(h.memory.closedPullRequests, []);
+  assert.equal(
+    (
+      await h.api("PUT", `/range-reviews/${range.id}/daily-increment`, {
+        enabled: true,
+        branch: "feature",
+      })
+    ).status,
+    200,
+  );
+  now += day;
+  await h.scheduledChecksAtLeast(1);
+  assert.equal(h.scheduledChecks[0]!.result, "run-in-flight");
+  assert.equal(h.repo.branchSha(range.headBranch), range.comparisonSha);
+
+  publish.open();
+  await h.settledAtLeast(2);
+  assert.equal((await timeline(h, scope)).at(-1)!.republish, "available");
+});
+
+test("PR 阶段首次发布期间:投递开的那一轮同样挡重跑,新 commit 的投递照常开轮", async () => {
+  const { h, publishing } = await harness();
+  const publish = gate();
+  publishing.mode = "ok";
+  publishing.gate = publish.wait;
+  // 投递开的轮次没有进程内登记,挡得住重跑的只有库里那一份。
+  assert.equal((await h.deliverViaHook(h.repo.headSha)).status, 200);
+  await waitFor(async () => (await timeline(h))[0]?.republish === "running", "走到发布");
+  await refused(await h.api("POST", "/rerun", { ...TARGET, mode: "full" }), 409, /正在发布评论/);
+
+  const next = h.repo.pushToHead({ "src/answer.ts": "export const answer = 3;\n" });
+  h.memory.pullRequest.headSha = next;
+  assert.equal((await h.deliverViaHook(next)).status, 200);
+  await waitFor(async () => (await timeline(h)).length === 2, "新 commit 开出第二轮");
+
+  publish.open();
+  await h.settledAtLeast(2);
+  assert.deepEqual((await timeline(h)).map((entry) => entry.republish), [null, null]);
 });

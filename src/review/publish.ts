@@ -83,16 +83,30 @@ function publishFailureReason(error: unknown, sent: number, total: number): stri
 async function handOver(
   { forge, store, ref, runId, trace }: PublishContext,
   plan: PendingContinuation,
+  commentId: string,
 ): Promise<void> {
+  // 旧行此刻的处置要现读:没发完的那一轮等着补发时,人可能已经先处置了它。
+  const [prior] = await store.historyPlacements([plan.candidate.findingId]);
+  // 上一次交接落了库、评论标识还没写就断了:交接已经做完,不再做第二遍。
+  if (prior?.disposition === "continued") return;
+  const disposed = prior?.disposition === "resolved" || prior?.disposition === "fixed";
   let handoffPending = false;
+  let commentResolved = false;
   try {
-    await forge.resolveComment({ owner: ref.owner, repo: ref.repo }, plan.candidate.commentId);
+    // 旧行已处置即旧评论早已关掉,这时要关的是新评论:同一处问题人已经处理过了。
+    await forge.resolveComment(
+      { owner: ref.owner, repo: ref.repo },
+      disposed ? commentId : plan.candidate.commentId,
+    );
+    commentResolved = disposed;
   } catch (error) {
     console.error(
-      "[review] 「已延续」的旧评论 resolve 失败,记为交接未完成、下一轮重试:",
+      disposed
+        ? "[review] 旧条已处置,承接它的新评论 resolve 失败,新的那条留在未处置:"
+        : "[review] 「已延续」的旧评论 resolve 失败,记为交接未完成、下一轮重试:",
       error instanceof Error ? error.message : String(error),
     );
-    handoffPending = true;
+    handoffPending = !disposed;
   }
   // 旧行的备注、处置人与处置时刻随 Identity 抄到承接它的那一行上,旧行改记「已延续」。
   await store.recordContinuation({
@@ -103,6 +117,7 @@ async function handOver(
     groupIndex: plan.groupIndex,
     candidate: plan.candidate,
     handoffPending,
+    commentResolved,
   });
   // 判据一并记进轨迹(issue #243):一次延续是词法配对、复核结论给的位置,还是合并 agent
   // 判出来的,追查误判时要分得清。交接结果同记(ADR 0025):轨迹不声称一次没做完的交接
@@ -188,21 +203,19 @@ export async function publishPending(
         }
         continue;
       }
-      await handOver(context, plan);
-      // 评论标识排在交接之后写:进程死在两步之间时这一组仍算没发完,补发会把交接重做一遍,
-      // 而交接重做是幂等的。反过来写,那条旧评论就再没有人去关。
+      await handOver(context, plan, entry.commentId);
+      // 评论标识排在交接之后写:进程死在两步之间时这一组仍算没发完,补发会再走到
+      // 这里,交接没落库就重做、落了库就跳过。反过来写,那条旧评论就再没有人去关。
       await store.recordFindingComments(runId, [entry]);
     }
+    if (failed === undefined) await store.finishPublish(runId);
   } catch (error) {
     // 发布本身成了而落库断在半路,同样要留下原因:轮次已有结束时间,没有原因的那一份草稿
     // 要等到下次重启才补发得了。
     failed ??= { error };
   }
 
-  if (failed === undefined) {
-    await store.finishPublish(runId);
-    return undefined;
-  }
+  if (failed === undefined) return undefined;
   // 先定形再用(issue #436):这一句同时进 `review_run.failure` 与轨迹事件。
   const reason = runFailureText(
     publishFailureReason(failed.error, total - (await unsent()).length, total),

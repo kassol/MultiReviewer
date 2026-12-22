@@ -724,14 +724,15 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
             missedVerdicts: 0,
             batchFailedVerdicts: 0,
             uncoveredVerdicts: 0,
-            // 有草稿而没有失败原因的那一轮正发到一半,还轮不到补发(ADR 0037)。「正在
-            // 补发」是进程内的事实,由 HTTP 那一层盖上。
+            // 有草稿而没有失败原因的那一轮正在首次发布(ADR 0037),判据与 `stagePublishing`
+            // 同一个。「正在补发」是进程内的事实,由 HTTP 那一层盖上。
             republish:
               run === runRows.at(-1) &&
               run.finished_at !== null &&
-              run.failure !== null &&
               run.publish_pending
-                ? "available"
+                ? run.failure === null
+                  ? "running"
+                  : "available"
                 : null,
           },
         ]),

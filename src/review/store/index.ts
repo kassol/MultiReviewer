@@ -2135,6 +2135,8 @@ type SyncStore = {
    * 没有这一轮即 undefined。
    */
   republishTarget(runId: number): RepublishTarget | undefined;
+  /** 这个阶段的最新一轮是不是正在发布:已结束、有草稿、还没有失败原因(ADR 0037)。 */
+  stagePublishing(scope: StageScope): boolean;
   /**
    * 服务启动时调一次:死在发布途中的那些轮次(有草稿、有结束时间、没有失败原因)记上原因,
    * 续跑只看没有结束时间的轮次,选不中它们。返回被记上的那几轮。
@@ -2519,6 +2521,10 @@ type SyncStore = {
    *
    * `handoffPending` 即旧评论的 resolve 没成(ADR 0025):延续照记,旧行多一个待办
    * 标记,由下一轮收尾重试或回填清掉。
+   *
+   * 旧行在交接之前已经处置过的(没发完的那一轮等着补发时,人先处置了它),`commentResolved`
+   * 说新评论在 Forge 上跟着 resolve 成了没有:成了,新行连处置值一起沿用;没成,新行留在
+   * 未处置而且不抄处置人与时刻——带着 `disposed_at` 自动处置就会跳过它。
    */
   recordContinuation(input: {
     owner: string;
@@ -2529,6 +2535,7 @@ type SyncStore = {
     groupIndex: number;
     candidate: Pick<ContinuationCandidate, "findingId" | "commentHtmlUrl">;
     handoffPending: boolean;
+    commentResolved?: boolean;
   }): void;
   /**
    * 这个 pull request 名下交接未完成的旧评论(ADR 0025):每条待关闭的评论一项,带它
