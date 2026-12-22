@@ -41,7 +41,13 @@ import {
   rootCauseGroup,
   rootCauseGroupMember,
 } from "../schema/runs.ts";
-import type { RootCauseGroup, RunListItem, Store } from "./index.ts";
+import type {
+  FindingAssignmentResult,
+  RootCauseGroup,
+  RunListItem,
+  StageScope,
+  Store,
+} from "./index.ts";
 import {
   columnName,
   identityKey,
@@ -213,6 +219,7 @@ type RunsMethods = Pick<
   | "getRunRange"
   | "getFinding"
   | "recordDisposition"
+  | "assignFinding"
   | "pendingAutoDispositions"
   | "recordAutoDisposition"
   | "historyPlacements"
@@ -692,6 +699,20 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
                      ORDER BY ${PRIOR.id} DESC LIMIT 1)
            WHERE ${finding.runId} = ${runId} AND ${finding.commentId} IS NOT NULL
              AND EXISTS (SELECT 1 FROM ${finding} ${PRIOR} WHERE ${inheritable})`);
+
+        // 指派同样跟着那条评论走,但不与上面合成一条:处置只认处置过的历史行,指派要取
+        // 最近那一行、不论它有没有值——空着就是「已取消」,跳过它会让更早的指派复活。
+        const assignable = sql`${PRIOR.commentId} = ${finding.commentId}
+                               AND ${PRIOR.runId} <> ${finding.runId}`;
+        await orm.execute(sql`
+          UPDATE ${finding}
+             SET (${columnName(finding.assignee)}, ${columnName(finding.assignedBy)},
+                  ${columnName(finding.assignedAt)}) =
+                   (SELECT ${PRIOR.assignee}, ${PRIOR.assignedBy}, ${PRIOR.assignedAt}
+                      FROM ${finding} ${PRIOR}
+                     WHERE ${assignable}
+                     ORDER BY ${PRIOR.id} DESC LIMIT 1)
+           WHERE ${finding.runId} = ${runId} AND ${finding.commentId} IS NOT NULL`);
       });
       return rootCauseGroupIds;
     },
@@ -1255,6 +1276,57 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
       return updated.length;
     },
 
+    async assignFinding({ findingId, assignee, assignedBy, assignedAt }) {
+      return await transaction(async (): Promise<FindingAssignmentResult> => {
+        const [run] = await orm
+          .select({
+            owner: reviewRun.owner,
+            repo: reviewRun.repo,
+            pullNumber: reviewRun.pullNumber,
+            rangeReviewId: reviewRun.rangeReviewId,
+          })
+          .from(finding)
+          .innerJoin(reviewRun, eq(finding.runId, reviewRun.id))
+          .where(eq(finding.id, findingId));
+        if (run === undefined) return { ok: false, reason: "missing" };
+        const scope: StageScope =
+          run.rangeReviewId === null
+            ? { owner: run.owner, repo: run.repo, pullNumber: run.pullNumber }
+            : { rangeReviewId: run.rangeReviewId };
+        // 先锁住这个阶段的各轮再判当前行:收尾与延续都会写或锁自己那一轮,与它们错开之后,
+        // 新行要么已经在汇总里(旧行 409),要么随后从这一行继承,指派不会落空。
+        // 用 no key update:收尾插入的行外键引着更早的轮次,for update 会与它互相等住。
+        await orm
+          .select({ id: reviewRun.id })
+          .from(reviewRun)
+          .where(stageScopeFilter(scope))
+          .orderBy(asc(reviewRun.id))
+          .for("no key update");
+        const { findings } = await store().stageSummary(scope);
+        const current = findings.find((entry) => entry.id === findingId);
+        if (current === undefined) return { ok: false, reason: "stale" };
+        if (
+          assignee !== null &&
+          !findings.some((entry) => entry.lineAuthor !== null && entry.lineAuthor.name === assignee)
+        ) {
+          return { ok: false, reason: "unknown-author" };
+        }
+        const assignment =
+          assignee === null || assignee === current.lineAuthor?.name
+            ? null
+            : { name: assignee, assignedBy, assignedAt };
+        await orm
+          .update(finding)
+          .set({
+            assignee: assignment?.name ?? null,
+            assignedBy: assignment?.assignedBy ?? null,
+            assignedAt: assignment?.assignedAt ?? null,
+          })
+          .where(eq(finding.id, findingId));
+        return { ok: true, assignee: assignment };
+      });
+    },
+
     async pendingAutoDispositions(findingIds) {
       // 折叠键与读侧同源:`identityKey`——承载它的那条 Forge 评论,没有载体的退回
       // 「文件 + 指纹」。不按裸的「文件 + 指纹」扫:同一处可以有两条 Identity(ADR 0030),
@@ -1386,6 +1458,12 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
 
     async recordContinuation({ owner, repo, pullNumber, runId, groupIndex, candidate, handoffPending }) {
       await transaction(async () => {
+        // 与 `assignFinding` 错开:它锁的是整个阶段的轮次,这里锁上承接的那一轮就够。
+        await orm
+          .select({ id: reviewRun.id })
+          .from(reviewRun)
+          .where(eq(reviewRun.id, runId))
+          .for("no key update");
         // 先把旧行的三列抄到新行上,再改旧行的处置值:两条语句都只碰自己那一侧,
         // 顺序其实无关,写成这样是让「谁继承谁」一眼看得出来。
         await orm.execute(
@@ -1397,6 +1475,17 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
                                ${candidate.commentHtmlUrl}
                           FROM ${finding} ${PRIOR} WHERE ${PRIOR.id} = ${candidate.findingId})
                WHERE ${finding.runId} = ${runId} AND ${finding.groupIndex} = ${groupIndex}`,
+        );
+        // 指派也跟着交接。新行已有指派的不盖:发布没成的那一轮,新行在补发之前就看得见、
+        // 指派得了,补发时才交接,人在这中间对新行做的指派比旧行那一份新。
+        await orm.execute(
+          sql`UPDATE ${finding}
+                 SET (${columnName(finding.assignee)}, ${columnName(finding.assignedBy)},
+                      ${columnName(finding.assignedAt)}) =
+                       (SELECT ${PRIOR.assignee}, ${PRIOR.assignedBy}, ${PRIOR.assignedAt}
+                          FROM ${finding} ${PRIOR} WHERE ${PRIOR.id} = ${candidate.findingId})
+               WHERE ${finding.runId} = ${runId} AND ${finding.groupIndex} = ${groupIndex}
+                 AND ${finding.assignee} IS NULL`,
         );
         // 折叠键与读侧同源:`identityKey`——交接的是承载它的那条评论所指的那条 Finding,
         // 同一处的另一条 Identity 各有各的评论,不跟着这一次交接走(ADR 0030)。本轮新行

@@ -142,6 +142,7 @@ import {
   type AgentSessionRecord,
   type BatchLimitField,
   type ComparisonSource,
+  type FindingAssignmentResult,
   type FindingDispositionTarget,
   type GlobalSettings,
   type InterruptedRun,
@@ -3650,6 +3651,7 @@ export const PANEL_ROUTES: readonly PanelRoute[] = [
   { method: "POST", pattern: "/rerun", access: "review:rerun", handler: ({ req, res, deps, caller, assignment }) => handleRerun(req, res, deps, caller!.username, assignment!) },
   { method: "POST", pattern: /^\/findings\/(\d+)\/resolve$/, access: "finding:dispose", assignment: { by: "finding", group: 1 }, handler: ({ req, res, deps, caller }, match) => handleDispose(req, res, deps, Number(match![1]), "resolved", caller!.username) },
   { method: "POST", pattern: /^\/findings\/(\d+)\/unresolve$/, access: "finding:dispose", assignment: { by: "finding", group: 1 }, handler: ({ req, res, deps, caller }, match) => handleDispose(req, res, deps, Number(match![1]), "unresolved", caller!.username) },
+  { method: "PUT", pattern: /^\/findings\/(\d+)\/assignee$/, access: "finding:assign", assignment: { by: "finding", group: 1 }, handler: ({ req, res, deps, caller }, match) => handleAssignFinding(req, res, deps, Number(match![1]), caller!.username) },
   // 阶段标识里有斜杠,在地址里编码成一段;可见范围与阶段详情一致,在处理里按分配判。
   { method: "POST", pattern: /^\/stages\/(.+)\/findings\/dispose-below-threshold$/, access: "finding:dispose-batch", handler: ({ req, res, deps, caller, assignment }, match) => handleDisposeBelowThreshold(req, res, deps, match![1]!, caller!.username, assignment!) },
   // 组级处置沿用批量处置那一格(ADR 0030,issue #309):权限模型不为它多一格。
@@ -7233,6 +7235,49 @@ async function handleDispose(
       note: note ?? finding.note,
     },
   });
+}
+
+/** 指派没成的三档各自的状态码与原因。 */
+const ASSIGNMENT_REJECTION: Record<
+  Extract<FindingAssignmentResult, { ok: false }>["reason"],
+  { status: number; error: string }
+> = {
+  missing: { status: 404, error: "没有这条 Finding" },
+  stale: { status: 409, error: "这条 Finding 已被后一轮折叠或延续,刷新后再指派" },
+  "unknown-author": { status: 400, error: "只能指派给本审查阶段出现过的行作者" },
+};
+
+/**
+ * 指派一条 Finding,`assignee` 为 null 即取消(CONTEXT.md 指派,issue #469)。它只记在
+ * 面板,不写 Forge,因此没有行级评论的那些也指派得了,处置状态也不限。
+ */
+async function handleAssignFinding(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: WebhookServerDeps,
+  findingId: number,
+  assignedBy: string,
+): Promise<void> {
+  const payload = await readJson(req, res);
+  if (payload === undefined) return;
+  const assignee =
+    payload === null || typeof payload !== "object"
+      ? undefined
+      : (payload as { assignee?: unknown }).assignee;
+  if (assignee !== null && (typeof assignee !== "string" || assignee.trim() === "")) {
+    return sendJson(res, 400, { error: "assignee 要是非空字符串或 null" });
+  }
+  const result = await deps.store.assignFinding({
+    findingId,
+    assignee,
+    assignedBy,
+    assignedAt: new Date((deps.now ?? Date.now)()).toISOString(),
+  });
+  if (!result.ok) {
+    const { status, error } = ASSIGNMENT_REJECTION[result.reason];
+    return sendJson(res, status, { error });
+  }
+  sendJson(res, 200, { finding: { id: findingId, assignee: result.assignee } });
 }
 
 /**

@@ -244,6 +244,7 @@ export type OutcomeRecord = {
  * 模块——那会把库层的运行时依赖拖进前端的类型检查。服务端的调用点照旧引 `store/index.ts`。
  */
 import type {
+  FindingAssignment,
   FindingPlacement,
   RecordedFindingAttribution,
   RecordedLineAuthor,
@@ -424,6 +425,14 @@ export type FindingDispositionTarget = {
   /** 报出这条 Finding 的那一轮 Review Run 的 head commit。 */
   headSha: string;
 };
+
+/**
+ * 指派一次的结果。没成的三档各有各的回答:没有这条 Finding、它已被更后一轮折叠或延续
+ * (不是阶段汇总里的当前行)、名字不在本阶段出现过的行作者里。
+ */
+export type FindingAssignmentResult =
+  | { ok: true; assignee: FindingAssignment | null }
+  | { ok: false; reason: "missing" | "stale" | "unknown-author" };
 
 /**
  * 一轮 Review Run 的 Review Range 两端。base 只有范围审查那一档记在库里(阶段基准),
@@ -2406,6 +2415,16 @@ type SyncStore = {
     disposedAt: string;
     note?: string;
   }): number;
+  /**
+   * 指派一条 Finding(CONTEXT.md 指派)。`assignee` 为 null、或就是这条自己的行作者,都按
+   * 取消算。只写当前那一行:下一轮的新行由 `finishRun` 与 `recordContinuation` 从它继承。
+   */
+  assignFinding(input: {
+    findingId: number;
+    assignee: string | null;
+    assignedBy: string;
+    assignedAt: string;
+  }): FindingAssignmentResult;
   /** 每张表的行数,给面板展示库体量。不做清理,数字只会涨(ADR 0006 的留存决策)。 */
   tableCounts(): { name: string; rows: number }[];
   /** 这个库此刻占多少字节(`pg_database_size`)。库不再是文件,体量只有它说得出来。 */

@@ -48,6 +48,7 @@ const ROUTE_EXPECTATIONS = [
   ["POST", "/rerun", "review:rerun", "-"],
   ["POST", "/^\\/findings\\/(\\d+)\\/resolve$/", "finding:dispose", "finding:1"],
   ["POST", "/^\\/findings\\/(\\d+)\\/unresolve$/", "finding:dispose", "finding:1"],
+  ["PUT", "/^\\/findings\\/(\\d+)\\/assignee$/", "finding:assign", "finding:1"],
   [
     "POST",
     "/^\\/stages\\/(.+)\\/findings\\/dispose-below-threshold$/",
