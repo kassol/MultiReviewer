@@ -7,6 +7,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import pg from "pg";
+
 import type { RecordedLineAuthor } from "../src/contracts/finding.ts";
 import type { StageSummary, StageSummaryFinding } from "../src/contracts/stage-summary.ts";
 import { openStore, type FindingRecord } from "../src/review/store/index.ts";
@@ -276,6 +278,42 @@ test("与收尾并发的指派不落空:写成的一定在新行上,没写成的
       assert.deepEqual(after.assignee, old.assignee);
     }
   }
+});
+
+test("指派还没提交时新一轮开跑并收尾:收尾等指派提交,新行带着它", async () => {
+  const h = await harness();
+  const old = await current(h, "one");
+  // 拿一条连接停在指派的半路:阶段已有的各轮锁着,新值写了还没提交。
+  const assigning = new pg.Client({ connectionString: h.db.url });
+  await assigning.connect();
+  try {
+    await assigning.query("BEGIN");
+    await assigning.query("SELECT id FROM review_run ORDER BY id FOR NO KEY UPDATE");
+    await assigning.query(
+      "UPDATE finding SET assignee = '李四', assigned_by = 'panel-admin', assigned_at = $2 WHERE id = $1",
+      [old.id, AT],
+    );
+    let finished = false;
+    const next = round(h, TWO).then(() => {
+      finished = true;
+    });
+    // 收尾要么在等锁,要么(没有错开时)已经跑完,两种都到了才放指派提交。
+    for (let tries = 0; !finished && tries < 200; tries += 1) {
+      const [waiting] = await query(
+        h.db.url,
+        "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+      );
+      if (waiting!["n"] === 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await assigning.query("COMMIT");
+    await next;
+  } finally {
+    await assigning.end();
+  }
+  const after = await current(h, "one");
+  assert.notEqual(after.id, old.id);
+  assert.equal(after.assignee?.name, "李四");
 });
 
 test("延续到新位置带着指派;新行上已有的指派不被旧行盖掉", async () => {

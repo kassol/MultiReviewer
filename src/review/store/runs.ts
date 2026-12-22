@@ -294,6 +294,34 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
            AND s.disposition <> 'continued'
            ${extra ?? sql``}`;
 
+  /**
+   * 锁住这一轮所在阶段的各轮,返回那个阶段片。事务里调用。一律按 id 从小到大锁,两处同时来
+   * 不会互相等住。用 no key update:收尾插入的行外键引着更早的轮次,for update 会挡住它们。
+   */
+  const lockStageRuns = async (runId: number): Promise<StageScope> => {
+    const [run] = await orm
+      .select({
+        owner: reviewRun.owner,
+        repo: reviewRun.repo,
+        pullNumber: reviewRun.pullNumber,
+        rangeReviewId: reviewRun.rangeReviewId,
+      })
+      .from(reviewRun)
+      .where(eq(reviewRun.id, runId));
+    if (run === undefined) throw new Error(`没有这一轮 Review Run: ${runId}`);
+    const scope: StageScope =
+      run.rangeReviewId === null
+        ? { owner: run.owner, repo: run.repo, pullNumber: run.pullNumber }
+        : { rangeReviewId: run.rangeReviewId };
+    await orm
+      .select({ id: reviewRun.id })
+      .from(reviewRun)
+      .where(stageScopeFilter(scope))
+      .orderBy(asc(reviewRun.id))
+      .for("no key update");
+    return scope;
+  };
+
   return {
     async startRun(meta) {
       return await transaction(async () => {
@@ -647,6 +675,9 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
       // 一次 Review Run 的收尾要么整体可见,要么整体不可见:半张表的 Finding
       // 会让事后的处置率统计算出偏低的分母。
       await transaction(async () => {
+        // 与 `assignFinding` 错开:指派锁不到它开始之后才建的这一轮,只能由收尾这一侧等它提交,
+        // 否则下面继承指派时读到的还是旧值。
+        await lockStageRuns(runId);
         // 本轮总量含合并 agent(issue #228):面板的花费数字要覆盖这一轮真的花掉的全部
         // token,而逐 Reviewer 那几行仍只有各自的会话——差额就是合并 agent。
         const runUsage = sumUsage([
@@ -1378,30 +1409,14 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
 
     async assignFinding({ findingId, assignee, assignedBy, assignedAt }) {
       return await transaction(async (): Promise<FindingAssignmentResult> => {
-        const [run] = await orm
-          .select({
-            owner: reviewRun.owner,
-            repo: reviewRun.repo,
-            pullNumber: reviewRun.pullNumber,
-            rangeReviewId: reviewRun.rangeReviewId,
-          })
+        const [row] = await orm
+          .select({ runId: finding.runId })
           .from(finding)
-          .innerJoin(reviewRun, eq(finding.runId, reviewRun.id))
           .where(eq(finding.id, findingId));
-        if (run === undefined) return { ok: false, reason: "missing" };
-        const scope: StageScope =
-          run.rangeReviewId === null
-            ? { owner: run.owner, repo: run.repo, pullNumber: run.pullNumber }
-            : { rangeReviewId: run.rangeReviewId };
-        // 先锁住这个阶段的各轮再判当前行:收尾与延续都会写或锁自己那一轮,与它们错开之后,
-        // 新行要么已经在汇总里(旧行 409),要么随后从这一行继承,指派不会落空。
-        // 用 no key update:收尾插入的行外键引着更早的轮次,for update 会与它互相等住。
-        await orm
-          .select({ id: reviewRun.id })
-          .from(reviewRun)
-          .where(stageScopeFilter(scope))
-          .orderBy(asc(reviewRun.id))
-          .for("no key update");
+        if (row === undefined) return { ok: false, reason: "missing" };
+        // 先锁再判当前行:与收尾、延续错开之后,新行要么已经在汇总里(旧行 409),要么随后从
+        // 这一行继承,指派不会落空。
+        const scope = await lockStageRuns(row.runId);
         const { findings } = await store().stageSummary(scope);
         const current = findings.find((entry) => entry.id === findingId);
         if (current === undefined) return { ok: false, reason: "stale" };

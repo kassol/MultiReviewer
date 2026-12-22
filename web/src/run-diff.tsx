@@ -411,6 +411,12 @@ export function FindingRow({
           <OriginalSaid finding={finding} />
         </div>
         <div className="flex min-w-0 flex-col gap-1.5 @5xl:border-l @5xl:border-overlay-line @5xl:pl-6">
+          {/* 口头或在日志、API 里提到一条 Finding 时用的号,与地址上的 `finding=` 是同一个。放在
+              这一列而不放卡头:卡头整块是链接,里面的字选不中、复制不了。 */}
+          <MetaRow label="编号">
+            <span className="font-mono text-sm tabular-nums select-all">#{finding.id}</span>
+          </MetaRow>
+
           {/* 归属一行(ADR 0015):报出它的模型全列出来,一个都不藏,但不再抢正文。 */}
           <MetaRow label="报出模型">
             {finding.models.map((model) => (
