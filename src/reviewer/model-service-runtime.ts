@@ -88,6 +88,8 @@ export type ModelDiscoveryResult =
 
 export type DiscoverModelsOptions = LoadOptions & {
   signal?: AbortSignal;
+  /** models.dev 补缺自己的时限,从补缺开始时计;不传即 `MODELS_DEV_TIMEOUT_MS`。 */
+  supplementTimeoutMs?: number;
 };
 
 export const MODEL_RUNTIME_BASELINE = {
@@ -199,6 +201,11 @@ export function resolveBuiltinModelTarget(
 }
 
 const DEFAULT_DISCOVERY_TIMEOUT_MS = 10_000;
+/**
+ * models.dev 的目录有 7 MB 多,又排在上游发现与 Pi 目录加载之后:与上游共用时限的话,
+ * 冷启动时轮到它已所剩无几,新型号的基础字段会整片空着。
+ */
+const MODELS_DEV_TIMEOUT_MS = 20_000;
 
 export function normalizeModelServiceBaseUrl(value: string): string | undefined {
   try {
@@ -473,20 +480,32 @@ function recordValue(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
+/** 只写固定的原因分类:错误原文可能带出地址或响应片段。 */
+function logSupplementFailure(reason: string): void {
+  console.error(`[model-service] models.dev 补缺失败,缺的字段保持未知:${reason}`);
+}
+
 async function supplementModelsDev(
   models: DiscoveredModel[],
   options: DiscoverModelsOptions,
-  signal: AbortSignal,
 ): Promise<void> {
   if (options.allowNetwork === false || process.env["PI_OFFLINE"] !== undefined ||
     !models.some(({ fields }) => BASIC_MODEL_FIELDS.some((field) => fields[field] === undefined))) return;
+  const timeout = AbortSignal.timeout(options.supplementTimeoutMs ?? MODELS_DEV_TIMEOUT_MS);
+  const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout]);
   try {
     const response = await fetch("https://models.dev/api.json", {
       headers: { accept: "application/json" }, signal, redirect: "error",
     });
-    if (!response.ok) return;
+    if (!response.ok) {
+      logSupplementFailure(`HTTP ${response.status}`);
+      return;
+    }
     const catalog = recordValue(await response.json());
-    if (catalog === undefined) return;
+    if (catalog === undefined) {
+      logSupplementFailure("响应解析失败");
+      return;
+    }
     const entries: { provider: string; id: string; fields: BasicModelFields }[] = [];
     for (const [providerId, provider] of Object.entries(catalog)) {
       const rows = recordValue(recordValue(provider)?.models);
@@ -519,8 +538,13 @@ async function supplementModelsDev(
         (model.fieldSources ??= {})[field] = "models-dev";
       }
     }
-  } catch {
+  } catch (error) {
     // 补缺失败不影响服务接口发现；未知字段继续使用运行基线。
+    // 调用方自己取消的不算补缺失败,不留日志。
+    if (options.signal?.aborted) return;
+    logSupplementFailure(
+      timeout.aborted ? "超时" : error instanceof SyntaxError ? "响应解析失败" : "请求失败",
+    );
   }
 }
 
@@ -816,7 +840,7 @@ export async function discoverModels(
         ...(match === undefined || match.candidates.length === 0 ? {} : { candidates: match.candidates }),
       };
     });
-    await supplementModelsDev(models, options, signal);
+    await supplementModelsDev(models, options);
     return { ok: true, models, ignoredCount };
   } catch (error) {
     const timedOut = timeout.aborted;
