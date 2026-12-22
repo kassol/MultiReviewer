@@ -206,6 +206,7 @@ type RunsMethods = Pick<
   | "finishPublish"
   | "groupsWithoutComment"
   | "republishTarget"
+  | "stagePublishing"
   | "failInterruptedPublishes"
   | "interruptedRuns"
   | "recordBatchOutcome"
@@ -500,6 +501,20 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
             ? undefined
             : (JSON.parse(row.pending) as PendingPublish),
       };
+    },
+
+    async stagePublishing(scope) {
+      const [latest] = await orm
+        .select({
+          publishing: sql<boolean>`${reviewRun.finishedAt} IS NOT NULL
+                                   AND ${reviewRun.pendingPublishJson} IS NOT NULL
+                                   AND ${reviewRun.failure} IS NULL`,
+        })
+        .from(reviewRun)
+        .where(stageScopeFilter(scope))
+        .orderBy(desc(reviewRun.id))
+        .limit(1);
+      return latest?.publishing === true;
     },
 
     async failInterruptedPublishes(failure) {
@@ -1541,7 +1556,9 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
         .map(({ disposition: _disposition, ...candidate }) => candidate);
     },
 
-    async recordContinuation({ owner, repo, pullNumber, runId, groupIndex, candidate, handoffPending }) {
+    async recordContinuation({ owner, repo, pullNumber, runId, groupIndex, candidate, handoffPending, commentResolved = false }) {
+      // 旧行已处置而新评论没能跟着 resolve:新行留在未处置,处置的那三列一格都不抄。
+      const dropped = sql`${PRIOR.disposition} IN ('resolved', 'fixed') AND NOT ${commentResolved}::boolean`;
       await transaction(async () => {
         // 与 `assignFinding` 错开:它锁的是整个阶段的轮次,这里锁上承接的那一轮就够。
         await orm
@@ -1549,14 +1566,19 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
           .from(reviewRun)
           .where(eq(reviewRun.id, runId))
           .for("no key update");
-        // 先把旧行的三列抄到新行上,再改旧行的处置值:两条语句都只碰自己那一侧,
+        // 先把旧行的处置抄到新行上,再改旧行的处置值:两条语句都只碰自己那一侧,
         // 顺序其实无关,写成这样是让「谁继承谁」一眼看得出来。
         await orm.execute(
           sql`UPDATE ${finding}
-                 SET (${columnName(finding.disposedBy)}, ${columnName(finding.disposedAt)},
+                 SET (${columnName(finding.disposition)},
+                      ${columnName(finding.disposedBy)}, ${columnName(finding.disposedAt)},
                       ${columnName(finding.dispositionNote)},
                       ${columnName(finding.continuedFrom)}) =
-                       (SELECT ${PRIOR.disposedBy}, ${PRIOR.disposedAt}, ${PRIOR.dispositionNote},
+                       (SELECT CASE WHEN ${PRIOR.disposition} IN ('resolved', 'fixed') AND ${commentResolved}::boolean
+                                    THEN ${PRIOR.disposition} ELSE ${finding.disposition} END,
+                               CASE WHEN ${dropped} THEN NULL ELSE ${PRIOR.disposedBy} END,
+                               CASE WHEN ${dropped} THEN NULL ELSE ${PRIOR.disposedAt} END,
+                               CASE WHEN ${dropped} THEN NULL ELSE ${PRIOR.dispositionNote} END,
                                ${candidate.commentHtmlUrl}
                           FROM ${finding} ${PRIOR} WHERE ${PRIOR.id} = ${candidate.findingId})
                WHERE ${finding.runId} = ${runId} AND ${finding.groupIndex} = ${groupIndex}`,
@@ -1584,7 +1606,6 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
                WHERE ${identityKey(finding)} =
                      (SELECT ${identityKey(PRIOR)} FROM ${finding} ${PRIOR}
                        WHERE ${PRIOR.id} = ${candidate.findingId})
-                 AND ${finding.disposition} IN ('unknown', 'unresolved')
                  AND ${pullRequestScope(owner, repo, pullNumber)}`,
         );
       });

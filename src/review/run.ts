@@ -2889,7 +2889,15 @@ export async function runReview(
       if (pending !== undefined) await store.recordPendingPublish(runId, pending);
 
       // 上一轮交接未完成的旧评论在这里重试(ADR 0025),与本轮发布成不成无关。
-      await retryPendingHandoffs(forge, event, store);
+      // 抛出来也接着发布:草稿已经落库,停在这里这一轮会一直显示正在发布。
+      try {
+        await retryPendingHandoffs(forge, event, store);
+      } catch (error) {
+        console.error(
+          "[review] 重试交接未完成的旧评论出错,留到下一轮:",
+          error instanceof Error ? error.message : String(error),
+        );
+      }
 
       if (verdictOnlySilent) {
         trace.run("review_skipped", { reason: "本轮只复核,未发 review" });

@@ -459,3 +459,83 @@ test("没发出去的延续不交接;补发再失败仍可再补发,成了才交
   assert.deepEqual(forge.resolvedIds, [old.id]);
   assert.equal((await findingRows(db.url))[0]!.disposition, "continued");
 });
+
+/** 带延续的一轮没发完,人在补发之前先处置了旧的那条。 */
+async function disposedBeforeHandoff() {
+  const fixture = await firstRound();
+  const { db, forge, deps } = fixture;
+  const old = forge.publishedComments[0]!;
+  const restore = publishOnly(fixture, () => false);
+  await runReview(EVENT, { ...deps, reviewers: continuingWithAnother() });
+  await deps.store.recordDisposition({
+    owner: EVENT.owner,
+    repo: EVENT.repo,
+    commentId: old.id,
+    disposition: "resolved",
+    disposedBy: "alice",
+    disposedAt: "2026-12-22T00:00:00.000Z",
+    note: "不用改",
+  });
+  restore();
+  const { pending } = await secondRun(db.url);
+  const target = { forge: forge.forge, store: deps.store, ref: EVENT, runId: 2 };
+  const stage = async () =>
+    (
+      await deps.store.stageSummary({ owner: EVENT.owner, repo: EVENT.repo, pullNumber: 7 })
+    ).findings.filter((finding) => finding.continuedFrom === old.htmlUrl || finding.commentId === old.id);
+  return { fixture, old, pending: pending!, target, stage };
+}
+
+test("交接之前旧条已被人处置:新评论跟着 resolve,新行沿用那次处置", async () => {
+  const { fixture, old, pending, target, stage } = await disposedBeforeHandoff();
+
+  assert.equal(await republishRun(target, pending), undefined);
+
+  const [current, ...others] = await stage();
+  assert.deepEqual(others, [], "阶段汇总里该只剩承接的那一条");
+  assert.equal(current!.continuedFrom, old.htmlUrl);
+  assert.equal(current!.disposition, "resolved");
+  assert.equal(current!.disposedBy, "alice");
+  assert.equal(current!.disposedAt, "2026-12-22T00:00:00.000Z");
+  assert.equal(current!.note, "不用改");
+  assert.equal(current!.handoffPending, false);
+  assert.deepEqual(fixture.forge.resolvedIds, [current!.commentId]);
+  assert.equal((await findingRows(fixture.db.url))[0]!.disposition, "continued");
+});
+
+test("旧条已处置而新评论 resolve 失败:新行留在未处置,不带处置时刻", async () => {
+  const { fixture, pending, target, stage } = await disposedBeforeHandoff();
+  fixture.forge.forge.resolveComment = async () => {
+    throw new Error("Gitea 回 502");
+  };
+
+  assert.equal(await republishRun(target, pending), undefined);
+
+  const [current, ...others] = await stage();
+  assert.deepEqual(others, []);
+  assert.equal(current!.disposition, "unknown");
+  assert.equal(current!.disposedBy, null);
+  assert.equal(current!.disposedAt, null);
+  assert.equal(current!.handoffPending, false, "旧评论早已关掉,没有待交接的");
+});
+
+test("交接已落库、评论标识没写就断了:再补发不重做交接", async () => {
+  const { fixture, pending, target, stage } = await disposedBeforeHandoff();
+  const { store } = target;
+  const record = store.recordFindingComments;
+  let calls = 0;
+  const dying = Object.assign(Object.create(store), {
+    recordFindingComments: async (...args: Parameters<typeof record>) => {
+      calls += 1;
+      if (calls === 2) throw new Error("库断了");
+      return await record.apply(store, args);
+    },
+  }) as typeof store;
+  assert.match((await republishRun({ ...target, store: dying }, pending))!, /库断了/);
+  const { length } = fixture.forge.resolvedIds;
+
+  // 内存 Forge 不对账,第二次会再发一条;要看的是交接没有重做、处置还在。
+  assert.equal(await republishRun(target, pending), undefined);
+  assert.equal(fixture.forge.resolvedIds.length, length);
+  assert.equal((await stage())[0]!.disposedBy, "alice");
+});

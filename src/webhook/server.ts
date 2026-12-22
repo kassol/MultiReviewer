@@ -6795,6 +6795,39 @@ function readComparisonSource(raw: unknown): ComparisonSource | undefined {
  */
 const stageClaims = new WeakMap<WebhookServerDeps, Map<string, number | undefined>>();
 
+/**
+ * 正在推进比较项或审查完成的阶段,值是同时有几件。补发据此让路:那两件会移动或关掉容器 PR。
+ * 不并进 `stageClaims`:重跑与这两件之间没有互斥,合成一张表会多挡住它们。
+ */
+const stageMoves = new WeakMap<WebhookServerDeps, Map<string, number>>();
+
+/**
+ * 这个阶段正在发布评论时回绝的那句话。正在发布有两种来源:最新一轮首次发布由库说
+ * (`store.stagePublishing`),正在补发由 `stageClaims` 说。两处调用方都先查库再同步读登记,
+ * 读完到自己登记之间没有 await,两边因此只会有一个先到。
+ */
+function publishingBusy(then: string): string {
+  return `这个阶段正在发布评论,等它结束再${then}`;
+}
+
+/** 推进与审查完成动 Forge 之前登记,返回放手的句柄;这个阶段正在发布时返回 undefined。 */
+async function holdStageMove(
+  deps: WebhookServerDeps,
+  scope: StageScope,
+): Promise<(() => void) | undefined> {
+  const publishing = await deps.store.stagePublishing(scope);
+  const key = stageKey(scope);
+  if (publishing || stageClaims.get(deps)?.get(key) !== undefined) return undefined;
+  const moves = stageMoves.get(deps) ?? new Map<string, number>();
+  stageMoves.set(deps, moves);
+  moves.set(key, (moves.get(key) ?? 0) + 1);
+  return () => {
+    const left = moves.get(key)! - 1;
+    if (left === 0) moves.delete(key);
+    else moves.set(key, left);
+  };
+}
+
 /** pull request 阶段的键。与范围审查的键不同形,两档因此不会互相挡。 */
 function prStageKey(owner: string, repo: string, pullNumber: number): string {
   return `pr:${owner}/${repo}#${pullNumber}`;
@@ -6806,6 +6839,12 @@ function prStageKey(owner: string, repo: string, pullNumber: number): string {
  */
 function rangeStageKey(rangeReviewId: number): string {
   return `range:${rangeReviewId}`;
+}
+
+function stageKey(scope: StageScope): string {
+  return "rangeReviewId" in scope
+    ? rangeStageKey(scope.rangeReviewId)
+    : prStageKey(scope.owner, scope.repo, scope.pullNumber);
 }
 
 /** 一个没结束的轮次属于哪个阶段。两种阶段互斥,范围审查那一轮不属于它的容器 PR。 */
@@ -6852,22 +6891,27 @@ function withRepublishing(
  */
 async function claimRerunStage(
   deps: WebhookServerDeps,
-  key: string,
+  scope: StageScope,
   action: StageAction = {},
 ): Promise<{ release: () => void } | { error: string }> {
+  const key = stageKey(scope);
   const unfinished = (await deps.store.interruptedRuns()).find(
     (run) => stageKeyOfRun(run) === key,
   );
   if (unfinished !== undefined) return { error: rerunStageBusy(action, unfinished.runId) };
+  const publishing = await deps.store.stagePublishing(scope);
   let claims = stageClaims.get(deps);
   if (claims === undefined) {
     claims = new Map();
     stageClaims.set(deps, claims);
   }
-  if (claims.get(key) !== undefined) {
-    return { error: "这个阶段正在补发没发完的 review,等它结束再操作" };
+  if (publishing || claims.get(key) !== undefined) {
+    return { error: publishingBusy(action.republish === undefined ? "重跑" : "补发") };
   }
   if (claims.has(key)) return { error: rerunStageBusy(action) };
+  if (action.republish !== undefined && stageMoves.get(deps)?.has(key) === true) {
+    return { error: "这个阶段正在推进比较项或审查完成,等它结束再补发" };
+  }
   claims.set(key, action.republish);
   return {
     release: () => {
@@ -6943,7 +6987,7 @@ async function handleRerun(
 
   // 同一个阶段同时只开一轮(`claimRerunStage`)。排在读 PR 与算 diff 之前:那两步是这一条
   // 端点里最贵的两段,等它们跑完再判重,重复的那一次已经白跑了几十秒。
-  const claim = await claimRerunStage(deps, prStageKey(owner, repo, pullNumber));
+  const claim = await claimRerunStage(deps, { owner, repo, pullNumber });
   if ("error" in claim) return sendJson(res, 409, { error: claim.error });
 
   const ref = { owner, repo, number: pullNumber };
@@ -7049,7 +7093,7 @@ async function rerunRangeReview(
     return sendJson(res, 503, { error: "gitea 没有配置 Forge,重跑不了" });
   }
   // 与 pull request 那条入参同一道闸(`claimRerunStage`),同样排在算 diff 与建运行计划之前。
-  const claim = await claimRerunStage(deps, rangeStageKey(id));
+  const claim = await claimRerunStage(deps, { rangeReviewId: id });
   if ("error" in claim) return sendJson(res, 409, { error: claim.error });
   // 与 pull request 那条入参同一道闸(issue #242):只复核跑不出结果时不开这一轮。
   // 变更文件集从本地副本算这一轮记录的 base..当前比较项,与首轮那次是同一段(issue #250
@@ -7143,8 +7187,8 @@ async function handleRepublish(
   const claim = await claimRerunStage(
     deps,
     run.rangeReviewId === null
-      ? prStageKey(run.owner, run.repo, run.pullNumber)
-      : rangeStageKey(run.rangeReviewId),
+      ? { owner: run.owner, repo: run.repo, pullNumber: run.pullNumber }
+      : { rangeReviewId: run.rangeReviewId },
     { republish: runId },
   );
   if ("error" in claim) return sendJson(res, 409, { error: claim.error });
@@ -8104,6 +8148,7 @@ async function handleAdvanceRangeReview(
  */
 type AdvanceRejectionReason =
   | "not-advancable"
+  | "publishing"
   | "rule-set-unconfirmed"
   | "forge-missing"
   | "repo-unreachable"
@@ -8121,6 +8166,7 @@ type AdvanceOutcome =
 /** 拒绝原因到状态码,措辞由拒绝自己带着——文案与这一票之前逐字一致。 */
 const ADVANCE_REJECTION_STATUS: Record<AdvanceRejectionReason, number> = {
   "not-advancable": 409,
+  "publishing": 409,
   "rule-set-unconfirmed": 409,
   "forge-missing": 503,
   "repo-unreachable": 502,
@@ -8166,8 +8212,6 @@ async function advanceRangeReview(
     directive?: string;
   },
 ): Promise<AdvanceOutcome> {
-  const id = record.id;
-  const { mode, operator } = input;
   if (record.state !== "in-progress" || record.containerPullNumber === null) {
     return advanceRejected(
       "not-advancable",
@@ -8176,6 +8220,35 @@ async function advanceRangeReview(
         : "这个范围审查没有可用的容器 pull request,重新发起一个",
     );
   }
+  const release = await holdStageMove(deps, { rangeReviewId: record.id });
+  if (release === undefined) {
+    return advanceRejected("publishing", publishingBusy("推进比较项"));
+  }
+  let started = false;
+  try {
+    const outcome = await advanceHeldRangeReview(
+      deps,
+      { ...record, containerPullNumber: record.containerPullNumber },
+      input,
+      release,
+    );
+    started = outcome.ok;
+    return outcome;
+  } finally {
+    // 开了轮次的那一档由 `startRun` 在收尾时放:轮次行还没落库的那一段也不能让补发插进来。
+    if (!started) release();
+  }
+}
+
+/** 占住阶段之后的推进。`release` 随新一轮交给 `startRun`。 */
+async function advanceHeldRangeReview(
+  deps: WebhookServerDeps,
+  record: RangeReviewRecord & { containerPullNumber: number },
+  input: Parameters<typeof advanceRangeReview>[2],
+  release: () => void,
+): Promise<AdvanceOutcome> {
+  const id = record.id;
+  const { mode, operator } = input;
   // 四个发起入口同一道门禁(issue #206)。确认不可逆、范围审查又只能在确认之后发起,
   // 这个分支因此不可达;留着是为了「开跑之前必过门禁」不随入口数量漏掉一处。
   if (await ruleSetUnconfirmed(deps.store, record.repoId)) {
@@ -8313,6 +8386,7 @@ async function advanceRangeReview(
     input.directive,
     mode,
     input.triggerSource,
+    release,
   );
   return { ok: true, rangeReview };
 }
@@ -8350,24 +8424,32 @@ async function handleCompleteRangeReview(
   if (forge === undefined) {
     return sendJson(res, 503, { error: "gitea 没有配置 Forge,收不了尾" });
   }
+  const release = await holdStageMove(deps, { rangeReviewId: id });
+  if (release === undefined) {
+    return sendJson(res, 409, { error: publishingBusy("标记审查完成") });
+  }
 
   const ref: RepoRef = { owner: record.owner, repo: record.repo };
   const container: PullRequestRef = { ...ref, number: record.containerPullNumber };
   try {
-    await forge.closePullRequest(container);
-    await forge.deleteBranch(ref, record.headBranch);
-    await forge.deleteBranch(ref, record.baseBranch);
-    await runClosedBackfill(deps, forge, container);
-  } catch (error) {
-    const failure = failureText(error);
-    await deps.store.recordRangeReviewForgeFailure(id, failure);
-    return sendJson(res, 502, {
-      error: `在 Forge 上收尾容器 pull request 失败:${failure}`,
-    });
-  }
+    try {
+      await forge.closePullRequest(container);
+      await forge.deleteBranch(ref, record.headBranch);
+      await forge.deleteBranch(ref, record.baseBranch);
+      await runClosedBackfill(deps, forge, container);
+    } catch (error) {
+      const failure = failureText(error);
+      await deps.store.recordRangeReviewForgeFailure(id, failure);
+      return sendJson(res, 502, {
+        error: `在 Forge 上收尾容器 pull request 失败:${failure}`,
+      });
+    }
 
-  const completedAt = new Date((deps.now ?? Date.now)()).toISOString();
-  await deps.store.completeRangeReview({ id, completedBy, completedAt });
+    const completedAt = new Date((deps.now ?? Date.now)()).toISOString();
+    await deps.store.completeRangeReview({ id, completedBy, completedAt });
+  } finally {
+    release();
+  }
   const rangeReview = (await deps.store.getRangeReview(id))!;
   return sendJson(res, 200, { rangeReview });
 }
@@ -8489,6 +8571,8 @@ const ADVANCE_CHECK_RESULT: Record<AdvanceRejectionReason, ScheduledCheckResult>
   "rule-set-unconfirmed": "check-failed",
   "plan-broken": "check-failed",
   "forge-missing": "check-failed",
+  // 正在发布与「有轮次在跑」同一档:这个阶段此刻有活没干完,下一次检查再跟。
+  "publishing": "run-in-flight",
   "diff-unreadable": "check-failed",
   // 读不到仓库、解析不出那个 commit 是「取不到」的同一档。
   "repo-unreachable": "branch-unknown",
