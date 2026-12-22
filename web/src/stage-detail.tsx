@@ -38,8 +38,10 @@ import {
   useDialogReturnFocus,
   visibleNavCurrentItem,
 } from "@/components/use-dialog-return-focus";
+import { lineAuthorNames } from "@/lib/finding-assignee";
 import { briefContextOf } from "@/lib/finding-brief";
 import { findingDiffSource } from "@/lib/finding-position";
+import { isRepublishing } from "@/lib/republish";
 /* 这一页那份详情查询的键、请求与保鲜时间与路由预取共用一份工厂(issue #439)。 */
 import { stageDetailQuery, stageRunsSignature, type StageScope } from "@/lib/stage-queries";
 import { localClock, localDay, localMinute } from "@/lib/time";
@@ -58,6 +60,7 @@ import {
   RUN_DIRECTIVE_PLACEHOLDER,
   type RerunMode,
 } from "./repo-actions.tsx";
+import { RepublishNotice, type StageFeedback } from "./republish-notice.tsx";
 import { FilePatch } from "./run-diff.tsx";
 import { RunTrace } from "./run-trace.tsx";
 import {
@@ -157,6 +160,7 @@ export function StageDetailPage({
   stageId,
   canDispose,
   canDisposeBatch,
+  canAssign,
   canComplete,
   canAdvance,
   canRerun,
@@ -166,6 +170,8 @@ export function StageDetailPage({
   canDispose: boolean;
   /** 有 `finding:dispose-batch` 权限时,工具行出现按阈值批量处置(issue #274)。 */
   canDisposeBatch: boolean;
+  /** 有 `finding:assign` 权限时,列表与侧滑里都出现指派入口。 */
+  canAssign: boolean;
   /** 有 `review:complete` 权限才出现审查完成。 */
   canComplete: boolean;
   /** 有 `review:advance` 权限才出现增量评审。 */
@@ -174,7 +180,11 @@ export function StageDetailPage({
   canRerun: boolean;
 }) {
   const navigate = useNavigate();
-  const [feedback, setFeedback] = useState<{ text: string; isError: boolean } | null>(null);
+  const [feedback, setFeedback] = useState<StageFeedback>(null);
+  const feedbackCallout = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (feedback?.takeFocus === true) feedbackCallout.current?.focus({ preventScroll: true });
+  }, [feedback]);
   /*
    * 重跑与推进都是 202 就回:新一轮要等工作副本就绪才落库,那一刻的重取看到的还是
    * 「没有未完成的轮次」。动作成功后先按时间续查一段,轮次一出现就接回按状态续查。
@@ -184,9 +194,10 @@ export function StageDetailPage({
   const detail = useQuery({
     // 路由在页面代码到齐之前就按同一份工厂预取过它(issue #439),这里直接命中那一份。
     ...stageDetailQuery<StageDetailBody>(stageId),
-    // 还有轮次没跑完、刚推进的比较项还没有轮次、或刚触发过动作,就每 10 秒续查,
-    // 全部结束即停:人最想看结果的正是这几分钟。
+    // 还有轮次没跑完、刚推进的比较项还没有轮次、正在补发评论、或刚触发过动作,就每 10 秒
+    // 续查,全部结束即停:人最想看结果的正是这几分钟。
     refetchInterval: (query) =>
+      isRepublishing(query.state.data?.groups ?? []) ||
       (query.state.data?.groups ?? []).some(
         (group) =>
           group.runs.length === 0 ||
@@ -365,13 +376,24 @@ export function StageDetailPage({
                 canAdvance={canAdvance}
                 canRerun={canRerun}
                 canDisposeBatch={canDisposeBatch}
+                republishing={isRepublishing(body.groups)}
                 onFeedback={setFeedback}
                 onTriggered={armPolling}
               />
             }
           />
+          <RepublishNotice
+            stageId={stageId}
+            scope={scopeOf(body.stage)}
+            groups={body.groups}
+            canRerun={canRerun}
+            onFeedback={setFeedback}
+          />
           {feedback === null ? null : (
             <Callout.Root
+              ref={feedbackCallout}
+              tabIndex={-1}
+              className="outline-none"
               role={feedback.isError ? "alert" : "status"}
               color={feedback.isError ? "red" : "green"}
               size="1"
@@ -392,6 +414,7 @@ export function StageDetailPage({
               scope={scopeOf(body.stage)}
               canDispose={canDispose}
               canDisposeBatch={canDisposeBatch}
+              canAssign={canAssign}
               focusRootCause={location.rootCause}
               focusFinding={location.drawer?.kind === "finding" ? location.drawer.id : null}
               tab={location.tab}
@@ -421,6 +444,7 @@ export function StageDetailPage({
               order={findingOrder}
               onNavigate={openFinding}
               canDispose={canDispose}
+              canAssign={canAssign}
               onClose={closeDrawer}
               onCloseAutoFocus={returnFocus.onCloseAutoFocus}
             />
@@ -453,6 +477,7 @@ function StageActions({
   canAdvance,
   canRerun,
   canDisposeBatch,
+  republishing,
   onFeedback,
   onTriggered,
 }: {
@@ -464,6 +489,8 @@ function StageActions({
   canAdvance: boolean;
   canRerun: boolean;
   canDisposeBatch: boolean;
+  /** 正在补发评论:服务端此时拒绝开新一轮,重跑与增量评审先禁用。 */
+  republishing: boolean;
   onFeedback: (feedback: { text: string; isError: boolean } | null) => void;
   /** 重跑或推进已被服务端接下:新一轮还要过一会才出现,外层据此续查。 */
   onTriggered: () => void;
@@ -490,7 +517,7 @@ function StageActions({
       {canRerun ? (
         <RerunAction
           stage={stage}
-          disabled={frozen}
+          disabled={frozen || republishing}
           onFeedback={onFeedback}
           onTriggered={onTriggered}
         />
@@ -501,7 +528,11 @@ function StageActions({
           {canAdvance && !frozen ? <DailyIncrementAction rangeReview={rangeReview} /> : null}
           {canComplete ? <CompleteAction rangeReview={rangeReview} disabled={frozen} /> : null}
           {canAdvance ? (
-            <AdvanceAction rangeReview={rangeReview} disabled={frozen} onAdvanced={onTriggered} />
+            <AdvanceAction
+              rangeReview={rangeReview}
+              disabled={frozen || republishing}
+              onAdvanced={onTriggered}
+            />
           ) : null}
         </>
       )}
@@ -1000,6 +1031,7 @@ function FindingDrawer({
   order,
   onNavigate,
   canDispose,
+  canAssign,
   onClose,
   onCloseAutoFocus,
 }: {
@@ -1009,6 +1041,7 @@ function FindingDrawer({
   order: number[];
   onNavigate: (id: number) => void;
   canDispose: boolean;
+  canAssign: boolean;
   onClose: () => void;
   onCloseAutoFocus: (event: { preventDefault: () => void }) => void;
 }) {
@@ -1130,6 +1163,7 @@ function FindingDrawer({
           path={finding.file}
           findings={sameFile}
           canDispose={canDispose}
+          {...(canAssign ? { assign: { authors: lineAuthorNames(summary.data?.findings ?? []) } } : {})}
           focusFindingId={finding.id}
           briefFor={(entry) => briefContextOf(entry, headOf)}
         />

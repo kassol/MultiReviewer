@@ -599,6 +599,7 @@ function StageDetailRoutePage() {
       stageId={stageDetailRoute.useParams().stageId}
       canDispose={hasPermission(session, "finding:dispose")}
       canDisposeBatch={hasPermission(session, "finding:dispose-batch")}
+      canAssign={hasPermission(session, "finding:assign")}
       canComplete={hasPermission(session, "review:complete")}
       canAdvance={hasPermission(session, "review:advance")}
       canRerun={hasPermission(session, "review:rerun")}
