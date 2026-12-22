@@ -1,5 +1,7 @@
 import {
+  PublishError,
   PublishUncertainError,
+  reviewCommentKey,
   type ChangedFile,
   type ChangedFileStatus,
   type CloneCredentials,
@@ -12,6 +14,7 @@ import {
   type Reaction,
   type RepoRef,
   type Repository,
+  type ReviewCommentDraft,
   type ReviewDraft,
 } from "./forge.ts";
 
@@ -26,6 +29,25 @@ import {
  */
 
 const PAGE_SIZE = 100;
+
+/**
+ * 一次提交最多带多少条行级评论(ADR 0037)。Gitea 在一个请求里逐条建评论,线上实测每秒约
+ * 六条;一次全发会撞上反向代理的 60 秒超时,这个数让单批停在十秒上下。
+ */
+const REVIEW_BATCH_SIZE = 50;
+
+/** 一批最多发几次,头一次也算。每次重发之前都先对账。 */
+const PUBLISH_ATTEMPTS = 3;
+
+/** 对账时两次读评论数之间隔多久,以及最多等几次。五秒足够看出 Gitea 还在不在往下写。 */
+const SETTLE_INTERVAL_MS = 5_000;
+const SETTLE_MAX_POLLS = 12;
+
+/** 单独提交一份后续批次的草稿时给的正文,Gitea 不收空的。 */
+const CONTINUED_REVIEW_BODY = "MultiReviewer 审查结果(续)";
+
+/** `ReviewStateType` 里草稿的那一档。草稿只有它的作者读得到。 */
+const PENDING = "PENDING";
 
 /**
  * 社区版下限 1.26.0,企业版下限 26.0.0。
@@ -43,6 +65,8 @@ export type GiteaForgeOptions = {
   baseUrl: string;
   /** bot 账号的 scoped PAT(ADR 0005)。 */
   token: string;
+  /** 对账时的等待,省略即真的等。测试注入它,免得每条用例都等满那几秒。 */
+  sleep?: (ms: number) => Promise<void>;
 };
 
 function apiRoot(baseUrl: string): string {
@@ -51,12 +75,15 @@ function apiRoot(baseUrl: string): string {
 
 /**
  * Gitea 明确回了错误状态。与 `fetch` 自己抛出来的那一类(没有响应)分开:发布 review
- * 时前者说明 review 未创建,后者无从判定(ADR 0025)。
+ * 时 4xx 说明 Gitea 拒绝了它,其余的都要先对账才知道写了多少(ADR 0037)。
  */
 class GiteaResponseError extends Error {
-  constructor(message: string) {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
     super(message);
     this.name = "GiteaResponseError";
+    this.status = status;
   }
 }
 
@@ -93,6 +120,7 @@ export async function request(
     const detail = await response.text();
     throw new GiteaResponseError(
       `Gitea ${method} ${path} failed: ${response.status} ${detail.slice(0, 500)}`,
+      response.status,
     );
   }
   return response;
@@ -138,6 +166,8 @@ export async function assertSupportedVersion(options: GiteaForgeOptions): Promis
 
 export function createGiteaForge(options: GiteaForgeOptions): Forge {
   const repoPath = (ref: RepoRef): string => `/repos/${ref.owner}/${ref.repo}`;
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   return {
     async getRepository(ref: RepoRef): Promise<Repository> {
@@ -218,72 +248,222 @@ export function createGiteaForge(options: GiteaForgeOptions): Forge {
     async createReview(
       ref: PullRequestRef,
       draft: ReviewDraft,
+      { resume = false }: { resume?: boolean } = {},
     ): Promise<PublishedReviewComment[]> {
       // `CreatePullReviewOptions` 与 `CreatePullReviewComment`,见
       // `modules/structs/pull_review.go`。`event` 的合法取值是同文件里的
       // `ReviewStateType` 常量,COMMENT 不阻断合并。
       const reviewsPath = `${repoPath(ref)}/pulls/${ref.number}/reviews`;
-      let created: { id: number };
-      try {
-        created = await requestJson<{ id: number }>(options, "POST", reviewsPath, {
-          commit_id: draft.commitSha,
-          body: draft.body,
-          event: "COMMENT",
-          comments: draft.comments.map((c) => ({
-            path: c.path,
-            body: c.body,
-            // `NewLineNum int64 json:"new_position"`,注释写作 "if comment to new file
-            // line or 0"——是新文件里的行号本身,不是 diff 内的偏移。
-            // `routers/api/v1/repo/pull_review.go` 把它编码成带符号的单个 line:
-            // 正数取自 `new_position`,负数取自 `old_position`。本工具只评论 head
-            // commit,因此从不填 `old_position`。
-            new_position: c.line,
-          })),
-        });
-      } catch (error) {
-        // Gitea 回了错误状态即 review 未创建,原样抛;拿不到可解析的响应(网络中断、
-        // 超时、响应体坏了)时无从判定有没有创建,标成不确定,调用方据此不自动重发
-        // (ADR 0025)。
-        if (error instanceof GiteaResponseError) throw error;
-        throw new PublishUncertainError(
-          `Gitea POST ${reviewsPath} 没有拿到可解析的响应,无法判定 review 是否已创建: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
+      const wanted = new Set(draft.comments.map(reviewCommentKey));
+      // 已经随某份已提交的 review 发出去的,按评论身份归一份。还挂在草稿里的不算:那些
+      // 只有本账号看得见。
+      const published = new Map<string, PublishedReviewComment>();
+      const isPublished = (comment: ReviewCommentDraft): boolean =>
+        published.has(reviewCommentKey(comment));
+      const uncertain = (message: string, reviewId?: number): PublishUncertainError =>
+        new PublishUncertainError(
+          message,
+          reviewId === undefined ? undefined : String(reviewId),
+          [...published.values()],
         );
-      }
 
-      // 创建端点回的是 `PullReview`(`modules/structs/pull_review.go`),里头只有
-      // `comments_count`,没有评论本身,评论 id 与链接因此要按 review id 再取一次。
-      // 零行级评论的那一轮不必发这个请求:回来必然是空数组。
-      if (draft.comments.length === 0) return [];
-      let published: GiteaReviewComment[];
-      try {
-        published = await requestJson<GiteaReviewComment[]>(
-          options,
-          "GET",
-          `${reviewsPath}/${created.id}/comments`,
-        );
-      } catch (error) {
-        // review 已经在 Forge 上了,只是评论标识没读回来:带上 review id 供人核对。
-        throw new PublishUncertainError(
-          `Gitea review ${created.id} 已创建,但读回评论失败: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-          String(created.id),
-        );
+      const readComments = async (reviewId: number): Promise<PublishedReviewComment[]> =>
+        (
+          await requestJson<GiteaReviewComment[]>(
+            options,
+            "GET",
+            `${reviewsPath}/${reviewId}/comments`,
+          )
+        )
+          // 与 `listReviewComments` 同一道过滤:挂在旧文件一侧的评论对应不到 head
+          // commit 里的行。本工具只发 `new_position`,这里正常不会命中。
+          .filter((comment) => comment.position !== 0)
+          .map((comment) => ({
+            path: comment.path,
+            line: comment.position,
+            body: comment.body,
+            id: String(comment.id),
+            // `HTMLURL string json:"html_url"`,同一个 `PullReviewComment` 结构体。
+            htmlUrl: comment.html_url,
+          }));
+      const absorb = (comments: readonly PublishedReviewComment[]): void => {
+        for (const comment of comments) {
+          const key = reviewCommentKey(comment);
+          if (wanted.has(key)) published.set(key, comment);
+        }
+      };
+
+      const listReviews = async (): Promise<GiteaReview[]> => {
+        const reviews: GiteaReview[] = [];
+        for (let page = 1; ; page += 1) {
+          const batch = await requestJson<GiteaReview[]>(
+            options,
+            "GET",
+            `${reviewsPath}?page=${page}&limit=${PAGE_SIZE}`,
+          );
+          if (batch.length === 0) return reviews;
+          reviews.push(...batch);
+        }
+      };
+
+      /**
+       * 对账:等评论数稳定,再读回这份草稿里有哪些已经在 Forge 上。
+       *
+       * 要等是因为代理先断开时 Gitea 那一侧可能还在逐条写,读早了会把正在写的那几条当成
+       * 缺的再发一遍。连草稿提没提交一起比:评论写完到提交之间条数已经不动了。
+       */
+      const reconcile = async (): Promise<Reconciled> => {
+        const signature = (reviews: readonly GiteaReview[]): string =>
+          reviews.map((r) => `${r.id}:${r.state}:${r.comments_count}`).join(",");
+        let reviews = await listReviews();
+        for (let polls = 1; ; polls += 1) {
+          if (polls > SETTLE_MAX_POLLS) throw new Error("Forge 上的评论数一直没有稳定下来");
+          await sleep(SETTLE_INTERVAL_MS);
+          const again = await listReviews();
+          const settled = signature(again) === signature(reviews);
+          reviews = again;
+          if (settled) break;
+        }
+        const found: Reconciled = {
+          drafted: new Set(),
+          draftId: undefined,
+          bodyPosted: reviews.some(
+            (r) =>
+              r.state !== PENDING &&
+              r.commit_id === draft.commitSha &&
+              r.body?.trim() === draft.body.trim(),
+          ),
+        };
+        for (const review of reviews) {
+          if (review.comments_count === 0) continue;
+          const comments = await readComments(review.id);
+          if (review.state !== PENDING) {
+            absorb(comments);
+            continue;
+          }
+          const ours = comments.map(reviewCommentKey).filter((key) => wanted.has(key));
+          if (ours.length === 0) continue;
+          found.draftId = review.id;
+          for (const key of ours) found.drafted.add(key);
+        }
+        return found;
+      };
+
+      /** 发一批,没拿到成功响应就先对账、只补缺的,直到这一批全部提交或次数用完。 */
+      const publishBatch = async (
+        batch: readonly ReviewCommentDraft[],
+        known?: Reconciled,
+      ): Promise<void> => {
+        let found = known;
+        for (let attempt = 1; ; attempt += 1) {
+          const open = batch.filter((comment) => !isPublished(comment));
+          const missing = open.filter(
+            (comment) => found?.drafted.has(reviewCommentKey(comment)) !== true,
+          );
+          // 正文随第一次成功的提交一起落地,有任何一条评论发出去了就说明它也发过了。
+          // 一条行级评论都没有的那一份没有这个旁证,只能认正文本身。
+          const bodyDue =
+            draft.body !== "" &&
+            (draft.comments.length > 0 ? published.size === 0 : found?.bodyPosted !== true);
+          if (open.length === 0 && !bodyDue) return;
+
+          let created: { id: number } | undefined;
+          try {
+            if (missing.length === 0 && open.length > 0 && found?.draftId !== undefined) {
+              // `POST .../reviews/{id}` 提交草稿。空正文在这个端点上一律 422:它按
+              // `review.Comments` 判有没有评论,而 `LoadAttributes` 填的是另一个字段
+              // `CodeComments`(`pull_review.go` 的 `SubmitPullReview`),因此后续批次
+              // 要给一句占位的正文。
+              created = await requestJson<{ id: number }>(
+                options,
+                "POST",
+                `${reviewsPath}/${found.draftId}`,
+                { body: bodyDue ? draft.body : CONTINUED_REVIEW_BODY, event: "COMMENT" },
+              );
+            } else {
+              created = await requestJson<{ id: number }>(options, "POST", reviewsPath, {
+                commit_id: draft.commitSha,
+                body: bodyDue ? draft.body : "",
+                event: "COMMENT",
+                comments: missing.map((c) => ({
+                  path: c.path,
+                  body: c.body,
+                  // `NewLineNum int64 json:"new_position"`,注释写作 "if comment to new file
+                  // line or 0"——是新文件里的行号本身,不是 diff 内的偏移。
+                  // `routers/api/v1/repo/pull_review.go` 把它编码成带符号的单个 line:
+                  // 正数取自 `new_position`,负数取自 `old_position`。本工具只评论 head
+                  // commit,因此从不填 `old_position`。
+                  new_position: c.line,
+                })),
+              });
+            }
+            // 创建端点回的是 `PullReview`(`modules/structs/pull_review.go`),里头只有
+            // `comments_count`,没有评论本身,评论 id 与链接因此要按 review id 再取一次。
+            // 零行级评论的那一轮不必发这个请求:回来必然是空数组。
+            if (batch.length > 0) absorb(await readComments(created.id));
+            // 读回的清单里对不上号的那几条不重发:请求成了,它们就在 Forge 上。
+            return;
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            // 4xx 是 Gitea 自己拒绝的,重发多少次都一样。5xx 不算:它可能来自代理,也可能
+            // 发生在写了一部分评论之后,证明不了 review 未创建(ADR 0037)。
+            if (
+              created === undefined &&
+              error instanceof GiteaResponseError &&
+              error.status < 500
+            ) {
+              throw new PublishError(detail, [...published.values()]);
+            }
+            const what =
+              created === undefined
+                ? `Gitea 发布 review 没有拿到成功响应,无法判定是否已创建: ${detail}`
+                : `Gitea review ${created.id} 已创建,但读回评论失败: ${detail}`;
+            try {
+              found = await reconcile();
+            } catch (readError) {
+              // 没有读回就不重发:此刻不知道 Forge 上有什么,再发可能就是第二份。
+              throw uncertain(
+                `${what};对账也没读回来: ${
+                  readError instanceof Error ? readError.message : String(readError)
+                }`,
+                created?.id,
+              );
+            }
+            if (created !== undefined) {
+              if (batch.every(isPublished)) return;
+              throw uncertain(what, created.id);
+            }
+            if (attempt >= PUBLISH_ATTEMPTS) {
+              const bodyKnown = draft.comments.length > 0 || found.bodyPosted;
+              if (batch.every(isPublished) && bodyKnown) return;
+              throw uncertain(what);
+            }
+          }
+        }
+      };
+
+      let known: Reconciled | undefined;
+      if (resume) {
+        try {
+          known = await reconcile();
+        } catch (error) {
+          throw uncertain(
+            `补发前的对账没读回来: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
-      return published
-        // 与 `listReviewComments` 同一道过滤:挂在旧文件一侧的评论对应不到 head
-        // commit 里的行。本工具只发 `new_position`,这里正常不会命中。
-        .filter((comment) => comment.position !== 0)
-        .map((comment) => ({
-          path: comment.path,
-          line: comment.position,
-          body: comment.body,
-          id: String(comment.id),
-          // `HTMLURL string json:"html_url"`,同一个 `PullReviewComment` 结构体。
-          htmlUrl: comment.html_url,
-        }));
+      // 草稿里已有的那些跟着第一批走:下一次提交会把整份草稿一起提交。
+      const drafted = draft.comments.filter(
+        (c) => !isPublished(c) && known?.drafted.has(reviewCommentKey(c)) === true,
+      );
+      const rest = draft.comments.filter(
+        (c) => !isPublished(c) && known?.drafted.has(reviewCommentKey(c)) !== true,
+      );
+      await publishBatch([...drafted, ...rest.slice(0, REVIEW_BATCH_SIZE)], known);
+      for (let from = REVIEW_BATCH_SIZE; from < rest.length; from += REVIEW_BATCH_SIZE) {
+        await publishBatch(rest.slice(from, from + REVIEW_BATCH_SIZE));
+      }
+      return [...published.values()];
     },
 
     async listReviewComments(ref: PullRequestRef): Promise<ExistingReviewComment[]> {
@@ -458,6 +638,22 @@ export function createGiteaForge(options: GiteaForgeOptions): Forge {
     },
   };
 }
+
+/** `modules/structs/pull_review.go` 的 `PullReview`,只取对账要的那几格。 */
+type GiteaReview = {
+  id: number;
+  state: string;
+  body?: string;
+  commit_id?: string;
+  comments_count: number;
+};
+
+/** 一次对账读回来的事:草稿里已有哪几条、草稿的 id,以及正文是不是已经提交过。 */
+type Reconciled = {
+  drafted: Set<string>;
+  draftId: number | undefined;
+  bodyPosted: boolean;
+};
 
 type GiteaReviewComment = {
   id: number;

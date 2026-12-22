@@ -33,6 +33,7 @@ import {
   THINKING_LEVELS,
   type ThinkingLevel,
 } from "../config.ts";
+import type { StageTimelineEntry } from "../contracts/stages.ts";
 import type { Drain } from "../drain.ts";
 import type { ModelSpecFields, ModelSpecOverrides, ModelSpecProjection, ModelSpecMutationResponse } from "../contracts/model-specs.ts";
 import { applyModelSpecOverrides, validModelSpecOverrides } from "../reviewer/model-spec-overrides.ts";
@@ -122,6 +123,7 @@ import {
   runReview,
   type ReviewRunPlan,
 } from "../review/run.ts";
+import { republishRun, type PendingPublish } from "../review/publish.ts";
 import {
   AGENT_SESSION_PURPOSES,
   CUSTOM_PROVIDER_NAME_PATTERN,
@@ -3648,6 +3650,7 @@ export const PANEL_ROUTES: readonly PanelRoute[] = [
   { method: "GET", pattern: /^\/runs\/(\d+)\/trace\/stream$/, access: "authenticated-only", assignment: { by: "run", group: 1 }, handler: ({ req, res, deps }, match) => handleRunTraceStream(req, res, deps, Number(match![1])) },
   { method: "GET", pattern: "/stage-summary", access: "authenticated-only", assignment: { by: "query" }, handler: ({ req, res, deps }) => handleStageSummary(req, res, deps) },
   { method: "POST", pattern: "/rerun", access: "review:rerun", handler: ({ req, res, deps, caller, assignment }) => handleRerun(req, res, deps, caller!.username, assignment!) },
+  { method: "POST", pattern: /^\/runs\/(\d+)\/republish$/, access: "review:rerun", assignment: { by: "run", group: 1 }, handler: ({ res, deps }, match) => handleRepublish(res, deps, Number(match![1])) },
   { method: "POST", pattern: /^\/findings\/(\d+)\/resolve$/, access: "finding:dispose", assignment: { by: "finding", group: 1 }, handler: ({ req, res, deps, caller }, match) => handleDispose(req, res, deps, Number(match![1]), "resolved", caller!.username) },
   { method: "POST", pattern: /^\/findings\/(\d+)\/unresolve$/, access: "finding:dispose", assignment: { by: "finding", group: 1 }, handler: ({ req, res, deps, caller }, match) => handleDispose(req, res, deps, Number(match![1]), "unresolved", caller!.username) },
   // 阶段标识里有斜杠,在地址里编码成一段;可见范围与阶段详情一致,在处理里按分配判。
@@ -6233,7 +6236,11 @@ async function handleStageDetail(
   if (!assignment.allows(detail.stage.owner, detail.stage.repo)) {
     return sendJson(res, 404, { error: "没有这个审查阶段" });
   }
-  return sendJson(res, 200, detail);
+  const groups = detail.groups.map((group) => ({
+    ...group,
+    runs: withRepublishing(deps, group.runs),
+  }));
+  return sendJson(res, 200, { ...detail, groups });
 }
 
 /**
@@ -6324,7 +6331,8 @@ async function handleStageSummary(
     // 这一档只按 rangeReviewId 取轮次;容器 PR 还没建出来时它名下本来就一轮都没有。
     const scope = { rangeReviewId };
     await backfillLineAuthors(deps, rangeReview, scope);
-    return sendJson(res, 200, await deps.store.stageSummary(scope));
+    const summary = await deps.store.stageSummary(scope);
+    return sendJson(res, 200, { ...summary, timeline: withRepublishing(deps, summary.timeline) });
   }
   if (owner === null || repo === null || pullNumber === null) {
     return sendJson(res, 400, { error: "owner、repo 与 pullNumber 要一起给" });
@@ -6334,7 +6342,8 @@ async function handleStageSummary(
   }
   const scope = { owner, repo, pullNumber };
   await backfillLineAuthors(deps, { owner, repo }, scope);
-  return sendJson(res, 200, await deps.store.stageSummary(scope));
+  const summary = await deps.store.stageSummary(scope);
+  return sendJson(res, 200, { ...summary, timeline: withRepublishing(deps, summary.timeline) });
 }
 
 /**
@@ -6779,8 +6788,10 @@ function readComparisonSource(raw: unknown): ComparisonSource | undefined {
  * 登记在回 202 之前同步完成(服务是单进程,判与写之间没有 await),这一轮收尾或根本没
  * 开起来时摘除。登记挂在 `deps` 上:同一份 deps 就是同一个服务实例,几个测试各起各的服务
  * 因此互不干扰。
+ *
+ * 补发(ADR 0037)占的是同一张表,值是正在补发的那一轮,重跑登记的值是 undefined。
  */
-const stageClaims = new WeakMap<WebhookServerDeps, Set<string>>();
+const stageClaims = new WeakMap<WebhookServerDeps, Map<string, number | undefined>>();
 
 /** pull request 阶段的键。与范围审查的键不同形,两档因此不会互相挡。 */
 function prStageKey(owner: string, repo: string, pullNumber: number): string {
@@ -6802,11 +6813,30 @@ function stageKeyOfRun(run: InterruptedRunDetail): string {
     : rangeStageKey(run.rangeReviewId);
 }
 
+/** 占这个阶段要做的事。带轮次号即补发那一轮,省略即重跑。 */
+type StageAction = { republish?: number };
+
 /** 这个阶段还有一轮没跑完。进程内那一档还不知道轮次号,括号那半句因此省掉。 */
-function rerunStageBusy(runId?: number): string {
-  return runId === undefined
-    ? "这个阶段还有一轮没跑完,等它结束再重跑"
-    : `这个阶段还有一轮没跑完(第 ${runId} 轮),等它结束再重跑`;
+function rerunStageBusy(action: StageAction, runId?: number): string {
+  const which = runId === undefined ? "" : `(第 ${runId} 轮)`;
+  const then = action.republish === undefined ? "重跑" : "补发";
+  return `这个阶段还有一轮没跑完${which},等它结束再${then}`;
+}
+
+/** 正在补发的那些轮次。 */
+function republishingRuns(deps: WebhookServerDeps): Set<number | undefined> {
+  return new Set(stageClaims.get(deps)?.values());
+}
+
+/** 时间线上盖上「正在补发」(ADR 0037):它是进程内的事实,库里那一份只说得出能不能补发。 */
+function withRepublishing(
+  deps: WebhookServerDeps,
+  timeline: readonly StageTimelineEntry[],
+): StageTimelineEntry[] {
+  const running = republishingRuns(deps);
+  return timeline.map((entry) =>
+    running.has(entry.runId) ? { ...entry, republish: "running" } : entry,
+  );
 }
 
 /**
@@ -6821,18 +6851,22 @@ function rerunStageBusy(runId?: number): string {
 async function claimRerunStage(
   deps: WebhookServerDeps,
   key: string,
+  action: StageAction = {},
 ): Promise<{ release: () => void } | { error: string }> {
   const unfinished = (await deps.store.interruptedRuns()).find(
     (run) => stageKeyOfRun(run) === key,
   );
-  if (unfinished !== undefined) return { error: rerunStageBusy(unfinished.runId) };
+  if (unfinished !== undefined) return { error: rerunStageBusy(action, unfinished.runId) };
   let claims = stageClaims.get(deps);
   if (claims === undefined) {
-    claims = new Set<string>();
+    claims = new Map();
     stageClaims.set(deps, claims);
   }
-  if (claims.has(key)) return { error: rerunStageBusy() };
-  claims.add(key);
+  if (claims.get(key) !== undefined) {
+    return { error: "这个阶段正在补发没发完的 review,等它结束再操作" };
+  }
+  if (claims.has(key)) return { error: rerunStageBusy(action) };
+  claims.set(key, action.republish);
   return {
     release: () => {
       claims.delete(key);
@@ -7082,6 +7116,77 @@ async function rerunRangeReview(
     // 这一轮收尾时摘掉阶段登记(见 `claimRerunStage`)。
     claim.release,
   );
+}
+
+/**
+ * 补发一轮没发完的 review(ADR 0037):对账之后只发缺的,不重跑模型。
+ *
+ * 只给阶段的最新一轮:更新的一轮已经重新报过这些问题,补发旧轮次会在 Forge 上留两份。
+ * 占住阶段之后才读草稿:两次几乎同时的补发里,后到的那次读到的必须是前一次发完之后的样子。
+ */
+async function handleRepublish(
+  res: ServerResponse,
+  deps: WebhookServerDeps,
+  runId: number,
+): Promise<void> {
+  if (deps.drain?.draining() === true) {
+    return sendJson(res, 503, { error: "服务正在排空,等它起回来再补发" });
+  }
+  const run = await deps.store.republishTarget(runId);
+  if (run === undefined) return sendJson(res, 404, { error: "没有这一轮 Review Run" });
+  const forge = deps.forges.gitea;
+  if (forge === undefined) {
+    return sendJson(res, 503, { error: "gitea 没有配置 Forge,补发不了" });
+  }
+  const claim = await claimRerunStage(
+    deps,
+    run.rangeReviewId === null
+      ? prStageKey(run.owner, run.repo, run.pullNumber)
+      : rangeStageKey(run.rangeReviewId),
+    { republish: runId },
+  );
+  if ("error" in claim) return sendJson(res, 409, { error: claim.error });
+
+  let pending: PendingPublish | undefined;
+  let rejection: string | undefined;
+  try {
+    const current = await deps.store.republishTarget(runId);
+    pending = current?.pending;
+    const rangeReview =
+      run.rangeReviewId === null ? undefined : await deps.store.getRangeReview(run.rangeReviewId);
+    if (rangeReview?.state === "completed") {
+      rejection = "这个范围审查已经审查完成,不再补发";
+    } else if (current?.latest !== true) {
+      rejection = "这一轮不是这个阶段的最新一轮,不能补发";
+    } else if (pending === undefined) {
+      rejection = "这一轮没有没发完的 review";
+    }
+  } catch (error) {
+    claim.release();
+    throw error;
+  }
+  if (rejection !== undefined || pending === undefined) {
+    claim.release();
+    return sendJson(res, 409, { error: rejection });
+  }
+
+  const label = `第 ${runId} 轮补发`;
+  const reachedExitPoint = drainTracked(deps, label);
+  sendJson(res, 202, { republish: "running" });
+  deliveryLog(deps)(`${run.owner}/${run.repo}#${run.pullNumber} ${label} — 开始`);
+  const ref = { owner: run.owner, repo: run.repo, number: run.pullNumber };
+  void republishRun({ forge, store: deps.store, ref, runId }, pending)
+    .then((failure) => {
+      deliveryLog(deps)(`${label} — ${failure === undefined ? "已发完" : "仍没发完"}`);
+    })
+    .catch((error: unknown) => {
+      // 原先那句失败原因还在,草稿也在,人可以再点一次。
+      console.error(`[review] ${label}失败:`, failureText(error));
+    })
+    .finally(() => {
+      claim.release();
+      reachedExitPoint();
+    });
 }
 
 /** 处置备注是一句话(CONTEXT.md),给它一个宽松的上限,免得面板变成写长文的地方。 */
@@ -11255,6 +11360,14 @@ export async function createWebhookServer(deps: WebhookServerDeps): Promise<Serv
     "服务重启,上一次提议没跑完",
     new Date((deps.now ?? Date.now)()).toISOString(),
   );
+  // 死在发布途中的那些轮次已经有结束时间,续跑选不中它们(ADR 0037):记成收尾失败,由人
+  // 在面板上补发。排在续跑之前——续跑起来的轮次自己会走到发布那一步。
+  const publishKilled = runFailureText("发布 review 失败:服务重启,上一次没发完");
+  const unpublished = await deps.store.failInterruptedPublishes(publishKilled);
+  for (const { runId } of unpublished) {
+    await createTraceRecorder(deps.store, runId).run("run_failed", { reason: publishKilled });
+  }
+  removeInterruptedReactions(deps.forges.gitea, unpublished);
   // 正在跑的 Review Run 停在运行中时先尝试续跑(issue #248):已跑完的批次结果已经
   // 落库,只补缺的那些,已经花掉的 token 因此保得住。续跑不成立才退回 issue #247 的
   // 改判——标记失败、写上原因、撤掉 PR 上残留的 👀。

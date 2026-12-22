@@ -7,7 +7,7 @@
  */
 import { matchesGlob } from "node:path";
 
-import { and, asc, count, desc, eq, inArray, isNull, lt, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { ReviewRunReviewerPin, ThinkingLevel } from "../../config.ts";
@@ -26,6 +26,7 @@ import type {
 } from "../finding.ts";
 import { DEFAULT_MIN_REPORT_SEVERITY } from "../finding.ts";
 import type { TimedOutcome } from "../batch.ts";
+import type { PendingPublish } from "../publish.ts";
 import type { TraceKind, TraceScope } from "../trace.ts";
 import { rangeReview } from "../schema/stages.ts";
 import {
@@ -195,6 +196,11 @@ type RunsMethods = Pick<
   | "startRun"
   | "failInterruptedRuns"
   | "recordRunFailure"
+  | "recordPendingPublish"
+  | "finishPublish"
+  | "groupsWithoutComment"
+  | "republishTarget"
+  | "failInterruptedPublishes"
   | "interruptedRuns"
   | "recordBatchOutcome"
   | "resumeState"
@@ -427,6 +433,85 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
         .update(reviewRun)
         .set({ failure: runFailureText(failure) })
         .where(eq(reviewRun.id, runId));
+    },
+
+    async recordPendingPublish(runId, pending) {
+      await orm
+        .update(reviewRun)
+        .set({ pendingPublishJson: JSON.stringify(pending) })
+        .where(eq(reviewRun.id, runId));
+    },
+
+    async finishPublish(runId) {
+      await orm
+        .update(reviewRun)
+        .set({ pendingPublishJson: null, failure: null })
+        .where(eq(reviewRun.id, runId));
+    },
+
+    async groupsWithoutComment(runId) {
+      const rows = await orm
+        .select({ groupIndex: finding.groupIndex })
+        .from(finding)
+        .where(and(eq(finding.runId, runId), isNull(finding.commentId)));
+      return rows.map((row) => row.groupIndex);
+    },
+
+    async republishTarget(runId) {
+      const [row] = await orm
+        .select({
+          owner: reviewRun.owner,
+          repo: reviewRun.repo,
+          pullNumber: reviewRun.pullNumber,
+          rangeReviewId: reviewRun.rangeReviewId,
+          failure: reviewRun.failure,
+          pending: reviewRun.pendingPublishJson,
+        })
+        .from(reviewRun)
+        .where(eq(reviewRun.id, runId));
+      if (row === undefined) return undefined;
+      const { owner, repo, pullNumber, rangeReviewId } = row;
+      const [latest] = await orm
+        .select({ id: reviewRun.id })
+        .from(reviewRun)
+        .where(
+          stageScopeFilter(
+            rangeReviewId === null ? { owner, repo, pullNumber } : { rangeReviewId },
+          ),
+        )
+        .orderBy(desc(reviewRun.id))
+        .limit(1);
+      return {
+        runId,
+        owner,
+        repo,
+        pullNumber,
+        rangeReviewId,
+        latest: latest?.id === runId,
+        pending:
+          row.pending === null || row.failure === null
+            ? undefined
+            : (JSON.parse(row.pending) as PendingPublish),
+      };
+    },
+
+    async failInterruptedPublishes(failure) {
+      return await orm
+        .update(reviewRun)
+        .set({ failure: runFailureText(failure) })
+        .where(
+          and(
+            isNotNull(reviewRun.pendingPublishJson),
+            isNotNull(reviewRun.finishedAt),
+            isNull(reviewRun.failure),
+          ),
+        )
+        .returning({
+          runId: reviewRun.id,
+          owner: reviewRun.owner,
+          repo: reviewRun.repo,
+          pullNumber: reviewRun.pullNumber,
+        });
     },
 
     async interruptedRuns() {
