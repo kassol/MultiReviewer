@@ -70,6 +70,7 @@ import { DEFAULT_MIN_REPORT_SEVERITY } from "../finding.ts";
 import type { RunProjection } from "../../contracts/runs.ts";
 // 只取类型:`batch.ts` 反过来引用本模块的 `sumUsage`,类型导入在运行时被抹掉,不成环。
 import type { TimedOutcome } from "../batch.ts";
+import type { PendingPublish } from "../publish.ts";
 import type { RangeReviewState } from "../range-review.ts";
 import type {
   RuleTraceEvent,
@@ -170,6 +171,13 @@ export type InterruptedRun = {
   owner: string;
   repo: string;
   pullNumber: number;
+};
+
+/** 补发一轮要的那几样(ADR 0037)。 */
+export type RepublishTarget = InterruptedRun & {
+  rangeReviewId: number | null;
+  latest: boolean;
+  pending: PendingPublish | undefined;
 };
 
 /**
@@ -2115,6 +2123,23 @@ type SyncStore = {
    * 的收尾失败走这里。
    */
   recordRunFailure(runId: number, failure: string): void;
+  /** 发布之前把整份待发的 review 落到轮次上(ADR 0037)。 */
+  recordPendingPublish(runId: number, pending: PendingPublish): void;
+  /** 全部发完:草稿与轮次级的失败原因同一笔清掉。 */
+  finishPublish(runId: number): void;
+  /** 这一轮里还没有 Forge 评论承载的那些合并组。 */
+  groupsWithoutComment(runId: number): number[];
+  /**
+   * 补发一轮要的那几样(ADR 0037):它属于哪个阶段、是不是那个阶段的最新一轮,以及没发完的
+   * 草稿。`pending` 只在这一轮记了失败原因时给——草稿还在而没有原因,是它正发到一半。
+   * 没有这一轮即 undefined。
+   */
+  republishTarget(runId: number): RepublishTarget | undefined;
+  /**
+   * 服务启动时调一次:死在发布途中的那些轮次(有草稿、有结束时间、没有失败原因)记上原因,
+   * 续跑只看没有结束时间的轮次,选不中它们。返回被记上的那几轮。
+   */
+  failInterruptedPublishes(failure: string): InterruptedRun[];
   /**
    * 停在运行中的那些轮次,带够续跑要的冻结事实(issue #248)。启动时先问它:一行都没有
    * 就什么都不做,启动路径因此零改动。
@@ -2502,7 +2527,7 @@ type SyncStore = {
     /** 承接它的本轮 Review Run 与合并组。 */
     runId: number;
     groupIndex: number;
-    candidate: ContinuationCandidate;
+    candidate: Pick<ContinuationCandidate, "findingId" | "commentHtmlUrl">;
     handoffPending: boolean;
   }): void;
   /**

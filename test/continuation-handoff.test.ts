@@ -11,8 +11,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { PublishUncertainError } from "../src/forge/forge.ts";
+import { PublishError, PublishUncertainError } from "../src/forge/forge.ts";
 import type { Reviewer } from "../src/review/finding.ts";
+import { republishRun, type PendingPublish } from "../src/review/publish.ts";
 import { runReview } from "../src/review/run.ts";
 import { openStore } from "../src/review/store/index.ts";
 import type { TraceEvent } from "../src/review/trace.ts";
@@ -338,4 +339,123 @@ test("正常发布:新评论确认后才 resolve 旧评论,延续不带待办标
   ]);
   const continued = (await traceKinds(db.url, 2)).find((event) => event.kind === "finding_continued");
   assert.equal((continued?.payload as { handoff?: string }).handoff, "complete");
+});
+
+/** 第二轮报出两条:一条承接旧评论,一条是新的。 */
+function continuingWithAnother(): Reviewer[] {
+  return [
+    verdictReviewer("model-a", "present", [
+      { ...FINDING, description: "减法仍然多减了 1" },
+      { ...FINDING, line: 9, description: "乘法入口缺少类型校验" },
+    ]),
+  ];
+}
+
+/** 只发得出 `sends` 认的那几条,其余的留在没发出去的状态。 */
+function publishOnly(
+  fixture: Awaited<ReturnType<typeof setup>>,
+  sends: (body: string) => boolean,
+): () => void {
+  const { forge } = fixture.forge;
+  const publish = forge.createReview;
+  forge.createReview = async (ref, draft) => {
+    const comments = draft.comments.filter((comment) => sends(comment.body));
+    const published = comments.length === 0 ? [] : await publish(ref, { ...draft, comments });
+    throw new PublishError("Gitea 回 504", published);
+  };
+  return () => {
+    forge.createReview = publish;
+  };
+}
+
+async function secondRun(url: string) {
+  const [run] = await query(
+    url,
+    "SELECT failure, pending_publish_json FROM review_run WHERE id = 2",
+  );
+  const pending = run!["pending_publish_json"];
+  return {
+    failure: run!["failure"] as string | null,
+    pending:
+      pending === null
+        ? undefined
+        : ((typeof pending === "string" ? JSON.parse(pending) : pending) as PendingPublish),
+    rows: await query(
+      url,
+      `SELECT line, comment_id, disposition, disposed_by, disposition_note, continued_from
+         FROM finding WHERE run_id = 2 ORDER BY line`,
+    ),
+  };
+}
+
+test("发出一部分:发出的可处置且已交接,草稿留着;补发只发缺的,不动人处置过的", async () => {
+  const fixture = await firstRound();
+  const { db, forge, deps } = fixture;
+  const old = forge.publishedComments[0]!;
+  const restore = publishOnly(fixture, (body) => body.includes("延续自"));
+
+  await runReview(EVENT, { ...deps, reviewers: continuingWithAnother() });
+
+  const broken = await secondRun(db.url);
+  assert.match(broken.failure!, /已发出 1 \/ 共 2 条/);
+  assert.equal(broken.pending?.comments.length, 2);
+  assert.deepEqual(forge.resolvedIds, [old.id], "已发出那条的延续该交接");
+  const [continued, fresh] = broken.rows;
+  assert.notEqual(continued!["comment_id"], null);
+  assert.equal(continued!["continued_from"], old.htmlUrl);
+  assert.equal(fresh!["comment_id"], null);
+
+  // 人先处置了发出去的那一条。
+  await deps.store.recordDisposition({
+    owner: EVENT.owner,
+    repo: EVENT.repo,
+    commentId: String(continued!["comment_id"]),
+    disposition: "resolved",
+    disposedBy: "alice",
+    disposedAt: "2026-12-22T00:00:00.000Z",
+    note: "已在别处修",
+  });
+  const disposed = (await secondRun(db.url)).rows[0];
+
+  restore();
+  const target = { forge: forge.forge, store: deps.store, ref: EVENT, runId: 2 };
+  assert.equal(await republishRun(target, broken.pending!), undefined);
+
+  const done = await secondRun(db.url);
+  assert.equal(done.failure, null);
+  assert.equal(done.pending, undefined);
+  assert.deepEqual(done.rows[0], disposed, "人处置过的那条不该被补发改动");
+  assert.equal(disposed!["disposed_by"], "alice");
+  assert.notEqual(done.rows[1]!["comment_id"], null);
+  assert.deepEqual(forge.resolvedIds, [old.id], "交接过的不再交接一次");
+  const last = forge.createdReviews.at(-1)!;
+  assert.equal(last.comments.length, 1);
+  assert.equal(last.body, "", "概览正文已经发过");
+});
+
+test("没发出去的延续不交接;补发再失败仍可再补发,成了才交接", async () => {
+  const fixture = await firstRound();
+  const { db, forge, deps } = fixture;
+  const old = forge.publishedComments[0]!;
+  const restore = publishOnly(fixture, (body) => !body.includes("延续自"));
+
+  await runReview(EVENT, { ...deps, reviewers: continuingWithAnother() });
+
+  assert.deepEqual(forge.resolvedIds, []);
+  assert.equal((await secondRun(db.url)).rows[0]!["continued_from"], null);
+
+  const target = { forge: forge.forge, store: deps.store, ref: EVENT, runId: 2 };
+  const { pending } = await secondRun(db.url);
+  assert.match((await republishRun(target, pending!))!, /已发出 1 \/ 共 2 条/);
+  const again = await secondRun(db.url);
+  assert.deepEqual(again.pending, pending, "草稿该原样留着");
+  assert.deepEqual(forge.resolvedIds, []);
+
+  restore();
+  assert.equal(await republishRun(target, again.pending!), undefined);
+  const done = await secondRun(db.url);
+  assert.equal(done.failure, null);
+  assert.equal(done.rows[0]!["continued_from"], old.htmlUrl);
+  assert.deepEqual(forge.resolvedIds, [old.id]);
+  assert.equal((await findingRows(db.url))[0]!.disposition, "continued");
 });

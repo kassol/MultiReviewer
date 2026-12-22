@@ -14,7 +14,8 @@ import { stubFetch, type Route } from "./support/stub-fetch.ts";
 const BASE_URL = "https://gitea.example.test";
 /** 凭据绝不应出现在错误信息里,这个值就是用来在断言里反查它有没有漏出去。 */
 const TOKEN = "gitea-pat-must-not-leak";
-const OPTIONS = { baseUrl: BASE_URL, token: TOKEN };
+/** 对账的等待注入成空操作,用例不真等那几秒。 */
+const OPTIONS = { baseUrl: BASE_URL, token: TOKEN, sleep: async () => {} };
 const REF = { owner: "acme", repo: "widget", number: 7 };
 const HEAD_SHA = "h".repeat(40);
 const BASE_SHA = "b".repeat(40);

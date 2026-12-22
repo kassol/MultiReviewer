@@ -1,0 +1,260 @@
+/**
+ * 补发端点(ADR 0037,issue #468):受理与各种回绝、与重跑互斥、时间线上的补发状态,以及启动
+ * 时对死在发布途中那些轮次的收尾。打在面板 API 的真实 HTTP 缝上。
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { StageSummary } from "../src/contracts/stage-summary.ts";
+import type { StageTimelineEntry } from "../src/contracts/stages.ts";
+import { createDrain } from "../src/drain.ts";
+import { PublishError } from "../src/forge/forge.ts";
+import { openStore } from "../src/review/store/index.ts";
+import { createWebhookServer } from "../src/webhook/server.ts";
+import { query } from "./support/batch-run.ts";
+import { confirmEmptyRuleSet } from "./support/git-fixture.ts";
+import { scriptedReviewer } from "./support/memory-forge.ts";
+import {
+  GITEA_REPO,
+  HARNESS_PR,
+  PANEL_ADMIN_PASSWORD,
+  scopedUser,
+  startRangeReview,
+  startReadyPanelHarness,
+  type PanelHarness,
+  type PanelHarnessOptions,
+} from "./support/panel-harness.ts";
+
+const TARGET = { owner: HARNESS_PR.owner, repo: HARNESS_PR.repo, pullNumber: HARNESS_PR.number };
+const PR_SCOPE = `owner=${TARGET.owner}&repo=${TARGET.repo}&pullNumber=${TARGET.pullNumber}`;
+
+/** 发布的三种样子:只发得出第一条、正常,或者卡住等放行。 */
+type Publishing = { mode: "break" | "ok"; gate?: Promise<void> };
+
+async function harness(
+  options: PanelHarnessOptions = {},
+): Promise<{ h: PanelHarness; publishing: Publishing }> {
+  const publishing: Publishing = { mode: "break" };
+  const h = await startReadyPanelHarness({
+    ...options,
+    registerRepo: true,
+    buildReviewers: (plans) =>
+      plans.map((plan) =>
+        scriptedReviewer(plan.spec.model, [
+          { file: "src/answer.ts", line: 1, severity: "P0", category: "bug", description: "答案错了" },
+          { file: "src/other.ts", line: 1, severity: "P1", category: "bug", description: "另一处溢出" },
+        ]),
+      ),
+    wrapForge: (forge) => ({
+      ...forge,
+      createReview: async (ref, draft) => {
+        await publishing.gate;
+        if (publishing.mode === "ok") return await forge.createReview(ref, draft);
+        const published = await forge.createReview(ref, {
+          ...draft,
+          comments: draft.comments.slice(0, 1),
+        });
+        throw new PublishError("Gitea 回 504", published);
+      },
+    }),
+  });
+  await confirmEmptyRuleSet(h.db.url, GITEA_REPO.id);
+  return { h, publishing };
+}
+
+/** 跑一轮,发布断在半路。返回那一轮的 id。 */
+async function brokenRun(h: PanelHarness): Promise<number> {
+  const before = h.settled.length;
+  assert.equal((await h.api("POST", "/rerun", { ...TARGET, mode: "full" })).status, 202);
+  await h.settledAtLeast(before + 1);
+  return (await openStore(h.db.url).listRuns({ limit: 1 }))[0]!.id;
+}
+
+async function timeline(h: PanelHarness, scope = PR_SCOPE): Promise<StageTimelineEntry[]> {
+  const response = await h.api("GET", `/stage-summary?${scope}`);
+  assert.equal(response.status, 200);
+  return ((await response.json()) as StageSummary).timeline;
+}
+
+async function waitFor(check: () => Promise<boolean>, what: string): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (!(await check())) {
+    if (Date.now() > deadline) assert.fail(`等不到:${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function refused(response: Response, status: number, reason: RegExp): Promise<void> {
+  assert.equal(response.status, status);
+  assert.match(((await response.json()) as { error: string }).error, reason);
+}
+
+test("补发 202:进行中挡住重跑与再次补发,发完后草稿、失败原因与阶段警示都清掉", async () => {
+  const { h, publishing } = await harness();
+  const runId = await brokenRun(h);
+  assert.equal((await timeline(h))[0]!.republish, "available");
+  const alertOf = async (): Promise<unknown> =>
+    ((await (await h.api("GET", "/stages")).json()) as { stages: { latestRunAlert: unknown }[] })
+      .stages[0]!.latestRunAlert;
+  assert.notEqual(await alertOf(), null);
+
+  let open!: () => void;
+  publishing.mode = "ok";
+  publishing.gate = new Promise((resolve) => {
+    open = resolve;
+  });
+  const accepted = await h.api("POST", `/runs/${runId}/republish`);
+  assert.equal(accepted.status, 202);
+  assert.deepEqual(await accepted.json(), { republish: "running" });
+  assert.equal((await timeline(h))[0]!.republish, "running");
+  // 详情页的时间线走另一个端点,同样看得到。
+  const stageId = encodeURIComponent(`pr:${TARGET.owner}/${TARGET.repo}/${TARGET.pullNumber}`);
+  const detail = (await (await h.api("GET", `/stages/${stageId}`)).json()) as {
+    groups: { runs: StageTimelineEntry[] }[];
+  };
+  assert.equal(detail.groups[0]!.runs[0]!.republish, "running");
+
+  await refused(await h.api("POST", `/runs/${runId}/republish`), 409, /正在补发/);
+  await refused(await h.api("POST", "/rerun", { ...TARGET, mode: "full" }), 409, /正在补发/);
+
+  open();
+  await waitFor(async () => (await timeline(h))[0]!.republish === null, "补发结束");
+  assert.equal((await timeline(h))[0]!.failure, null);
+  assert.equal(await alertOf(), null);
+  const rows = await query(h.db.url, "SELECT comment_id FROM finding");
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((row) => row["comment_id"] !== null));
+  await refused(await h.api("POST", `/runs/${runId}/republish`), 409, /没有没发完/);
+});
+
+test("只有最新一轮能补发;没存草稿的失败轮次没有补发状态", async () => {
+  const { h } = await harness();
+  const first = await brokenRun(h);
+  const second = await brokenRun(h);
+  assert.deepEqual(
+    (await timeline(h)).map((entry) => [entry.runId, entry.republish]),
+    [
+      [first, null],
+      [second, "available"],
+    ],
+  );
+  await refused(await h.api("POST", `/runs/${first}/republish`), 409, /最新一轮/);
+
+  // 升级前就失败了的轮次:有原因,没有草稿。
+  await query(h.db.url, "UPDATE review_run SET pending_publish_json = NULL WHERE id = $1", second);
+  assert.equal((await timeline(h))[1]!.republish, null);
+  await refused(await h.api("POST", `/runs/${second}/republish`), 409, /没有没发完/);
+});
+
+test("阶段有轮次在跑时不能补发", async () => {
+  const { h } = await harness();
+  const runId = await brokenRun(h);
+  await openStore(h.db.url).startRun({
+    owner: TARGET.owner,
+    repo: TARGET.repo,
+    pullNumber: TARGET.pullNumber,
+    headSha: "deadbee",
+    startedAt: "2026-12-22T00:00:00.000Z",
+    changedFiles: 1,
+    changedLines: 1,
+    batchCount: 1,
+    reviewerPins: [],
+  });
+  await refused(await h.api("POST", `/runs/${runId}/republish`), 409, /没跑完.*再补发/);
+});
+
+test("范围审查审查完成之后不能补发", async () => {
+  const { h } = await harness();
+  const range = await startRangeReview<{ id: number }>(h);
+  const [entry] = await timeline(h, `rangeReviewId=${range.id}`);
+  assert.equal(entry!.republish, "available");
+  await openStore(h.db.url).completeRangeReview({
+    id: range.id,
+    completedBy: "panel-admin",
+    completedAt: "2026-12-22T00:00:00.000Z",
+  });
+  await refused(await h.api("POST", `/runs/${entry!.runId}/republish`), 409, /审查完成/);
+});
+
+test("没有权限 403,没分到仓库与没有这一轮 404,排空中 503", async () => {
+  const drain = createDrain();
+  const { h } = await harness({ drain });
+  const runId = await brokenRun(h);
+  const as = async (
+    name: string,
+    repoIds: number[],
+    permissions: Parameters<typeof scopedUser>[5],
+  ): Promise<number> => {
+    const cookie = await scopedUser(
+      h,
+      name,
+      PANEL_ADMIN_PASSWORD,
+      "2026-12-22T00:00:00.000Z",
+      repoIds,
+      permissions,
+    );
+    return (
+      await fetch(`${h.serverUrl}/api/runs/${runId}/republish`, {
+        method: "POST",
+        headers: { cookie },
+      })
+    ).status;
+  };
+  assert.equal(await as("reader", [GITEA_REPO.id], ["finding:dispose"]), 403);
+  assert.equal(await as("stranger", [], ["review:rerun"]), 404);
+  assert.equal((await h.api("POST", "/runs/9999/republish")).status, 404);
+
+  drain.begin();
+  await refused(await h.api("POST", `/runs/${runId}/republish`), 503, /排空/);
+});
+
+test("排空要等补发到头", async () => {
+  const drain = createDrain();
+  const { h, publishing } = await harness({ drain });
+  const runId = await brokenRun(h);
+  let open!: () => void;
+  publishing.gate = new Promise((resolve) => {
+    open = resolve;
+  });
+  assert.equal((await h.api("POST", `/runs/${runId}/republish`)).status, 202);
+  drain.begin();
+  assert.deepEqual(await drain.settle(20), [`第 ${runId} 轮补发`]);
+  open();
+  assert.deepEqual(await drain.settle(5_000), []);
+});
+
+test("启动时把死在发布途中的轮次记成收尾失败,之后可以补发", async () => {
+  const { h, publishing } = await harness();
+  const runId = await brokenRun(h);
+  // 进程死在发布途中:草稿与结束时间都在,失败原因还没来得及写。
+  await query(h.db.url, "UPDATE review_run SET failure = NULL WHERE id = $1", runId);
+  assert.equal((await timeline(h))[0]!.republish, null);
+
+  // 另起一个没配 Forge 的服务实例,顺带验补发缺 Forge 那一档。
+  const restarted = await createWebhookServer({
+    forges: {},
+    cacheDir: h.cacheDir,
+    store: openStore(h.db.url),
+    dataDir: h.db.dataDir,
+    baseUrl: "https://reviewer.example.test",
+    panelDist: "web/dist",
+    buildReviewers: () => [],
+  });
+  restarted.keepAliveTimeout = 0;
+  await new Promise<void>((resolve) => restarted.listen(0, "127.0.0.1", resolve));
+  const { port } = restarted.address() as { port: number };
+  const noForge = await fetch(`http://127.0.0.1:${port}/api/runs/${runId}/republish`, {
+    method: "POST",
+    headers: { cookie: h.cookie },
+  });
+  restarted.closeAllConnections();
+  restarted.close();
+  await refused(noForge, 503, /没有配置 Forge/);
+
+  const [entry] = await timeline(h);
+  assert.match(entry!.failure!, /服务重启/);
+  assert.equal(entry!.republish, "available");
+  publishing.mode = "ok";
+  assert.equal((await h.api("POST", `/runs/${runId}/republish`)).status, 202);
+  await waitFor(async () => (await timeline(h))[0]!.failure === null, "补发成功");
+});

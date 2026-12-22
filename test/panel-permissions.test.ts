@@ -46,6 +46,7 @@ const ROUTE_EXPECTATIONS = [
   ["GET", "/^\\/runs\\/(\\d+)\\/trace\\/stream$/", "authenticated-only", "run:1"],
   ["GET", "/stage-summary", "authenticated-only", "query"],
   ["POST", "/rerun", "review:rerun", "-"],
+  ["POST", "/^\\/runs\\/(\\d+)\\/republish$/", "review:rerun", "run:1"],
   ["POST", "/^\\/findings\\/(\\d+)\\/resolve$/", "finding:dispose", "finding:1"],
   ["POST", "/^\\/findings\\/(\\d+)\\/unresolve$/", "finding:dispose", "finding:1"],
   ["PUT", "/^\\/findings\\/(\\d+)\\/assignee$/", "finding:assign", "finding:1"],

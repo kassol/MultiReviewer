@@ -374,6 +374,7 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
           finished_at: reviewRun.finishedAt,
           failed: reviewRun.failed,
           failure: reviewRun.failure,
+          publish_pending: sql<boolean>`${reviewRun.pendingPublishJson} IS NOT NULL`,
           mode: reviewRun.mode,
           trigger_source: reviewRun.triggerSource,
         })
@@ -723,7 +724,15 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
             missedVerdicts: 0,
             batchFailedVerdicts: 0,
             uncoveredVerdicts: 0,
-            republish: null,
+            // 有草稿而没有失败原因的那一轮正发到一半,还轮不到补发(ADR 0037)。「正在
+            // 补发」是进程内的事实,由 HTTP 那一层盖上。
+            republish:
+              run === runRows.at(-1) &&
+              run.finished_at !== null &&
+              run.failure !== null &&
+              run.publish_pending
+                ? "available"
+                : null,
           },
         ]),
       );

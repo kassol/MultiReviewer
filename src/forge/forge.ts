@@ -58,6 +58,11 @@ export type ReviewCommentDraft = {
   body: string;
 };
 
+/** 一条行级评论的身份:同一轮里 `路径 + 行号 + 正文` 三者相同的草稿只有一条。 */
+export function reviewCommentKey(comment: { path: string; line: number; body: string }): string {
+  return `${comment.path}\n${comment.line}\n${comment.body}`;
+}
+
 export type ReviewDraft = {
   body: string;
   commitSha: string;
@@ -90,16 +95,32 @@ export type PublishedReviewComment = {
 };
 
 /**
- * 发布 review 的结果不确定(ADR 0025):review 可能已经在 Forge 上,评论标识却没读回来
- * (`reviewId` 即已取得的那个 id),或者创建请求连响应都没有、无从判定有没有创建
- * (`reviewId` 缺)。与「Forge 回错、review 未创建」那一档分开:两档都按发布失败处理,
- * 但这一档的调用方禁止自动重发——重发会在 PR 上留下两份同样的 review。
+ * 发布 review 没有发完(ADR 0037)。`published` 是已经确认提交到 Forge 上的那些评论:分批
+ * 发布时前面几批可能早就成了,调用方要先把它们回填,剩下的才留给补发。
  */
-export class PublishUncertainError extends Error {
+export class PublishError extends Error {
+  readonly published: readonly PublishedReviewComment[];
+
+  constructor(message: string, published: readonly PublishedReviewComment[] = []) {
+    super(message);
+    this.name = "PublishError";
+    this.published = published;
+  }
+}
+
+/**
+ * 没发完,而且最后那一次的结果不确定:没有响应、5xx,或者读不回评论。与「Forge 明确拒绝」
+ * 分开,原因句因此说得出该去查服务还是查内容。`reviewId` 是已取得的那个 review id。
+ */
+export class PublishUncertainError extends PublishError {
   readonly reviewId: string | undefined;
 
-  constructor(message: string, reviewId?: string) {
-    super(message);
+  constructor(
+    message: string,
+    reviewId?: string,
+    published: readonly PublishedReviewComment[] = [],
+  ) {
+    super(message, published);
     this.name = "PublishUncertainError";
     this.reviewId = reviewId;
   }
@@ -142,11 +163,19 @@ export interface Forge {
   getPullRequest(ref: PullRequestRef): Promise<PullRequest>;
   listChangedFiles(ref: PullRequestRef): Promise<ChangedFile[]>;
   /**
-   * 发布一条 review,返回本次真正落成行级评论的那些条目。
+   * 发布一份 review,返回真正落成行级评论的那些条目。评论多时实现可以分成几次提交,
+   * 没发完即抛 `PublishError`,带上已经确认发出的那些。
+   *
+   * `resume` 即补发(ADR 0037):这份草稿发过一次而没发完,实现要先读回 Forge 上已有的
+   * 评论,只发缺的,已发出的一并算进返回值。
    *
    * 返回值的顺序不作保证;读不回评论标识的平台返回空数组,该轮的 Finding 两项留空。
    */
-  createReview(ref: PullRequestRef, draft: ReviewDraft): Promise<PublishedReviewComment[]>;
+  createReview(
+    ref: PullRequestRef,
+    draft: ReviewDraft,
+    options?: { resume?: boolean },
+  ): Promise<PublishedReviewComment[]>;
   listReviewComments(ref: PullRequestRef): Promise<ExistingReviewComment[]>;
   /**
    * PR 上每条 review 的正文,人写的与本工具发的都在内。

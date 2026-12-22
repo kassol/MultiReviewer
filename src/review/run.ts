@@ -2,13 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import type { FrozenAuxiliaryModel, ReviewRunReviewerPin } from "../config.ts";
 import type { Drain } from "../drain.ts";
 import {
-  PublishUncertainError,
   type ChangedFileStatus,
   type ExistingReviewComment,
   type Forge,
-  type PublishedReviewComment,
   type PullRequestRef,
-  type ReviewCommentDraft,
 } from "../forge/forge.ts";
 import {
   pinRunCommits,
@@ -67,6 +64,7 @@ import {
   parseFingerprintAnchors,
   relocatedLine,
 } from "./fingerprint.ts";
+import { publishPending, type PendingPublish } from "./publish.ts";
 import {
   changedLinesByFile,
   isInDiff,
@@ -78,10 +76,8 @@ import {
 } from "./position.ts";
 import {
   DEFAULT_MIN_REPORT_SEVERITY,
-  runFailureText,
   type ContinuationCandidate,
   type DispositionUpdate,
-  type FindingCommentRef,
   type FindingPlacement,
   type FindingRecord,
   type FindingRelocation,
@@ -1031,50 +1027,6 @@ function planContinuations(
   return { plans, synthesized };
 }
 
-/** 一条写过 Forge 的延续:旧评论 resolve 成了没有。 */
-type AppliedContinuation = {
-  plan: Continuation;
-  /** 交接未完成(ADR 0025):旧评论的 resolve 没成,它还留在 Forge 上待关闭。 */
-  handoffPending: boolean;
-};
-
-/**
- * 把配好的延续写到 Forge 上:旧评论 resolve。在新评论发布并读回评论标识之后做
- * (ADR 0025):交接以新评论的载体确认为准。先关旧评论再发新评论,发布一失败就留下一条
- * 在 Forge 上没有载体的未处置问题,而轮次已经结束、续跑也不会再选中它。新评论正文里那
- * 句「延续自」不等 resolve 才写:延续关系在发布之前已由本地判定(词法配对、复核结论自带
- * 位置、合并 agent 命中三档之一),那句话描述的是谱系,旧评论关闭只是交接的收尾动作。
- *
- * 单条 resolve 失败只记日志,延续照记、带「交接未完成」:旧评论留在 Forge 上仍可处置,
- * 由下一轮 Review Run 收尾时重试(`retryPendingHandoffs`)。放弃这一条延续反而更糟——
- * 新评论正文已经写了「延续自」,同一处问题会在 Forge 上留两条打开的评论、本地却当两条
- * Identity。
- */
-async function applyContinuations(
-  forge: Forge,
-  event: PullRequestEvent,
-  plans: readonly Continuation[],
-): Promise<AppliedContinuation[]> {
-  const applied: AppliedContinuation[] = [];
-  for (const plan of plans) {
-    let handoffPending = false;
-    try {
-      await forge.resolveComment(
-        { owner: event.owner, repo: event.repo },
-        plan.candidate.commentId,
-      );
-    } catch (error) {
-      console.error(
-        "[review] 「已延续」的旧评论 resolve 失败,记为交接未完成、下一轮重试:",
-        error instanceof Error ? error.message : String(error),
-      );
-      handoffPending = true;
-    }
-    applied.push({ plan, handoffPending });
-  }
-  return applied;
-}
-
 /**
  * 上一轮交接未完成的旧评论,在这一轮收尾时重试 resolve(ADR 0025)。成功即清掉标记;
  * 再失败只记日志,标记留着等下一轮。在发布之前做:这一轮自己新记的「交接未完成」不该
@@ -1097,18 +1049,6 @@ async function retryPendingHandoffs(
     }
     await store.completeHandoff(event.owner, event.repo, event.number, pending.findingId);
   }
-}
-
-/**
- * 发布 review 失败时写在轮次上的那句原因(ADR 0025、ADR 0026)。结果不确定的那一档
- * 点明不自动重发:review 可能已经在 Forge 上,已取得的 review id 在适配层的信息里,
- * 留给人核对。
- */
-function publishFailureReason(error: unknown): string {
-  const detail = error instanceof Error ? error.message : String(error);
-  return error instanceof PublishUncertainError
-    ? `发布 review 失败,结果不确定、不自动重发:${detail}`
-    : `发布 review 失败:${detail}`;
 }
 
 /**
@@ -1672,35 +1612,6 @@ function sameSpotHints(
     }
   }
   return hints;
-}
-
-/** 一条行级评论的身份:同一轮里 `路径 + 行号 + 正文` 三者相同的草稿只有一条。 */
-function commentKey(comment: { path: string; line: number; body: string }): string {
-  return `${comment.path}\n${comment.line}\n${comment.body}`;
-}
-
-/**
- * 把发布回来的评论标识对回本轮的合并组。
- *
- * 平台读不回标识(GitHub 已封存,ADR 0014)时返回空数组,那一轮的 Finding 两项留空。
- */
-function commentRefs(
-  drafts: readonly ReviewCommentDraft[],
-  groups: readonly number[],
-  published: readonly PublishedReviewComment[],
-): FindingCommentRef[] {
-  const byKey = new Map(published.map((comment) => [commentKey(comment), comment]));
-  return drafts.flatMap((draft, index) => {
-    const comment = byKey.get(commentKey(draft));
-    if (comment === undefined) return [];
-    return [
-      {
-        groupIndex: groups[index]!,
-        commentId: comment.id,
-        commentHtmlUrl: comment.htmlUrl,
-      },
-    ];
-  });
 }
 
 /**
@@ -2925,9 +2836,10 @@ export async function runReview(
           }
         }
       }
-      const comments: ReviewCommentDraft[] = commentGroups.map((groupIndex) => {
+      const comments: PendingPublish["comments"] = commentGroups.map((groupIndex) => {
         const { finding, fingerprint } = groups[groupIndex]!;
         return {
+          groupIndex,
           path: finding.file,
           line: finding.line,
           body: findingBody(
@@ -2938,9 +2850,6 @@ export async function runReview(
           ),
         };
       });
-
-      // 上一轮交接未完成的旧评论在这里重试(ADR 0025),与本轮发布成不成无关。
-      await retryPendingHandoffs(forge, event, store);
 
       // review 正文、计数与返回值只关心每个合并组的那条 Finding。
       const findings = groups.map((group) => group.finding);
@@ -2954,77 +2863,43 @@ export async function runReview(
       const hasSomethingToSay =
         !verdictOnlySilent &&
         (findings.length > 0 || absent.length > 0 || partial.length > 0);
+      // 草稿先落库再发布(ADR 0037),而且紧跟着收尾那一笔:进程死在发布途中时,补发只有
+      // 这一份可凭。
+      const pending: PendingPublish | undefined =
+        failed || !hasSomethingToSay
+          ? undefined
+          : {
+              body: reviewBody(findings, absent, partial, carried),
+              commitSha: pullRequest.headSha,
+              comments,
+              continuations: continuations.map(({ groupIndex, candidate, criterion }) => {
+                const { file, line, title } = groups[groupIndex]!.finding;
+                const { findingId, commentId, commentHtmlUrl } = candidate;
+                return {
+                  groupIndex,
+                  candidate: { findingId, commentId, commentHtmlUrl },
+                  criterion,
+                  file,
+                  line,
+                  title,
+                };
+              }),
+              findingCount: findings.length,
+            };
+      if (pending !== undefined) await store.recordPendingPublish(runId, pending);
+
+      // 上一轮交接未完成的旧评论在这里重试(ADR 0025),与本轮发布成不成无关。
+      await retryPendingHandoffs(forge, event, store);
+
       if (verdictOnlySilent) {
         trace.run("review_skipped", { reason: "本轮只复核,未发 review" });
       }
       // 发布失败与否决定这一轮怎么收场(ADR 0025):Reviewer 结果与 Finding 已经落库,
       // `failed` 按 Reviewer 结果算,发布没成只写轮次级的失败原因(ADR 0026)。
-      let publishFailure: string | undefined;
-      if (!failed && hasSomethingToSay) {
-        let published: PublishedReviewComment[] | undefined;
-        try {
-          published = await forge.createReview(event, {
-            body: reviewBody(findings, absent, partial, carried),
-            commitSha: pullRequest.headSha,
-            comments,
-          });
-        } catch (error) {
-          // 明确失败与结果不确定同一条路:不 resolve、不记延续,旧行留在未处置。不确定
-          // 那一档禁止重发——review 可能已经在 Forge 上;轮次有结束时间,启动续跑也不会
-          // 再选中它。
-          // 先定形再用(issue #436):这一句同时进 `review_run.failure` 与轨迹事件。
-          publishFailure = runFailureText(publishFailureReason(error));
-          console.error("[review] 发布 review 失败,本轮结果已落库:", publishFailure);
-          await store.recordRunFailure(runId, publishFailure);
-          trace.run("run_failed", { reason: publishFailure });
-        }
-        if (published !== undefined) {
-          const refs = commentRefs(comments, commentGroups, published);
-          await store.recordFindingComments(runId, refs);
-          trace.run("review_posted", { findingCount: findings.length });
-
-          // 新评论的标识与链接读回来了,交接才开始:resolve 旧评论,再落库延续。承接那条
-          // 的评论没在读回的清单里就不算确认,这一条不交接——旧行留在未处置,本轮那条按
-          // 新 Finding 落库。
-          const confirmed = new Set(refs.map((ref) => ref.groupIndex));
-          for (const plan of continuations) {
-            if (confirmed.has(plan.groupIndex)) continue;
-            const carried = groups[plan.groupIndex]!.finding;
-            console.error(
-              `[review] 承接 ${carried.file}:${carried.line} 的新评论没有读回标识,这一条不延续`,
-            );
-          }
-          const applied = await applyContinuations(
-            forge,
-            event,
-            continuations.filter((plan) => confirmed.has(plan.groupIndex)),
-          );
-          // 延续落库要等本轮的行插进去:旧行的备注、处置人与处置时刻随 Identity 抄到承接
-          // 它的那一行上,旧行改记「已延续」,resolve 没成的带上「交接未完成」。
-          for (const { plan, handoffPending } of applied) {
-            await store.recordContinuation({
-              owner: event.owner,
-              repo: event.repo,
-              pullNumber: event.number,
-              runId,
-              groupIndex: plan.groupIndex,
-              candidate: plan.candidate,
-              handoffPending,
-            });
-            const carried = groups[plan.groupIndex]!.finding;
-            // 判据一并记进轨迹(issue #243):一次延续是词法配对、复核结论给的位置,还是
-            // 合并 agent 判出来的,追查误判时要分得清。交接结果同记(ADR 0025):轨迹不
-            // 声称一次没做完的交接已完成。
-            trace.run("finding_continued", {
-              file: carried.file,
-              line: carried.line,
-              title: carried.title,
-              criteria: plan.criterion,
-              handoff: handoffPending ? "pending" : "complete",
-            });
-          }
-        }
-      }
+      const publishFailure =
+        pending === undefined
+          ? undefined
+          : await publishPending({ forge, store, ref: event, runId, trace }, pending);
 
       // 跑成功却什么都没发现时,这次审查在 PR 上本来一点痕迹都不会留,与「审查根本
       // 没跑」无从区分。这个赞就是那条痕迹。
