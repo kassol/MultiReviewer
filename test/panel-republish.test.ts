@@ -183,6 +183,8 @@ test("范围审查审查完成之后不能补发", async () => {
     completedAt: "2026-12-22T00:00:00.000Z",
   });
   await refused(await h.api("POST", `/runs/${entry!.runId}/republish`), 409, /审查完成/);
+  // 点了必被拒的入口不该给出来。
+  assert.equal((await timeline(h, `rangeReviewId=${range.id}`))[0]!.republish, null);
 });
 
 test("没有权限 403,没分到仓库与没有这一轮 404,排空中 503", async () => {

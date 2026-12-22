@@ -853,7 +853,9 @@ declare module "@tanstack/react-router" {
 
 const queryClient = new QueryClient({
   // 4xx 不重试(issue #440):打开不存在或没分到的阶段不必先等约 7 秒骨架才出错误态。
-  defaultOptions: { queries: { retry: shouldRetryQuery } },
+  // 写操作断网时立刻失败:默认会排队等联网再发,界面停在「提交中」,人以为没成、走开之后
+  // 它又悄悄提交了。
+  defaultOptions: { queries: { retry: shouldRetryQuery }, mutations: { networkMode: "always" } },
   mutationCache: new MutationCache({
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: SETUP_STATUS_QUERY_KEY });

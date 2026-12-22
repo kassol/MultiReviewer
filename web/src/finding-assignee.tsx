@@ -138,7 +138,7 @@ function AssigneePicker({
               color="gray"
               highContrast
               size="1"
-              className="mr-0 max-w-full min-w-0 shrink"
+              className="-mr-1 max-w-full min-w-0 shrink"
               aria-busy={change.isPending}
               // 不用 disabled:弹层关闭后焦点要回到这颗按钮,disabled 会让它掉到 body。
               aria-disabled={change.isPending}

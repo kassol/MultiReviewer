@@ -10,14 +10,20 @@ export function apiUrl(path: string): string {
   return `/api${path}`;
 }
 
-export function api(path: string, init?: RequestInit): Promise<Response> {
-  return fetch(apiUrl(path), {
-    ...init,
-    headers: {
-      ...(init?.body === undefined ? {} : { "content-type": "application/json" }),
-      ...init?.headers,
-    },
-  });
+export async function api(path: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(apiUrl(path), {
+      ...init,
+      headers: {
+        ...(init?.body === undefined ? {} : { "content-type": "application/json" }),
+        ...init?.headers,
+      },
+    });
+  } catch (error) {
+    // 连不上时浏览器只给一句英文「Failed to fetch」,而页面把它原样摆给人看。主动取消不算失败。
+    if (error instanceof TypeError) throw new Error("网络连接失败，请重试", { cause: error });
+    throw error;
+  }
 }
 
 /** 失败响应的展示文案:优先取服务端的 error 字段，并保留可供查日志的 request id。 */

@@ -164,6 +164,8 @@
 
 ## 变更日志
 
+- 2026-12-22: **指派与补发的线上验收修正**。侧滑外壳从 `overflow-hidden` 改 `overflow-clip`:hidden 的盒子仍能被脚本滚动,390 宽下 diff 滚到锚定行时会把标题与关闭键推出去(旧问题)。写操作统一 `networkMode: "always"`:断网时立刻失败,不再停在「提交中」、联网后悄悄提交。连不上服务端时提示「网络连接失败，请重试」,不再露出浏览器的英文原文。
+
 - 2026-12-22: 落地 issue #469 与 #468 的前端。**Finding 可以指派给代码仓库的另一位提交者**:卡片在行作者下多一行「指派给」,作者筛选的首项改叫「全部作者」,已指派的归到被指派的人;访问控制页多「评审 / 指派」一格。**评论没发完看得见也补得了**:最新一轮正在发布时页头下说明还没发出的 Finding 暂时不能处置,每 10 秒续查并禁用重跑与增量评审;没发完时给「补发评论」,写明不重跑模型、不产生费用。
 
 - 2026-11-12: **会话输入区收文本文件**(issue #336 的文本那一半)。`agent-session.tsx` 在图片键之后多一颗文件键 `FileButton`(accept 是 `.md,.txt,.json,.csv,.yaml,.yml`,一次最多补到四个),待发送的是 `FileStrip` 里一张张文件名 + 大小的卡(在传时 Spinner,右上角移除),上传走 `uploadTextFile`(文件名在 `?name=` 上,`content-type: text/plain`),有附件在传时发送键禁用并写「附件上传中」;发消息多带 `files`(id 数组),成功清空、失败放回。`UserMessage` 里这条消息带的附件是一张张可下载的文件卡(`GET …/files/{fileId}`,`download` 带原文件名),**气泡里不铺全文**。新 `lib/agent-session-files.ts`:`splitAttachments` 按记录里那枚 `<!-- multireviewer-file:{…} -->` 标记把附件段从正文里切出来,`fileSize` / `attachmentCaption` / `SESSION_FILE_ACCEPT` 一并放在这里,纯函数带单测。投影 `lib/agent-session-records.ts` 的用户消息多一格 `files`。服务端见 `src/AGENTS.md`。部署后浏览器 E2E 补一处文案:删会话与删产品的确认框写成「记录、图片与文本附件一并删除」,不再只说图片。

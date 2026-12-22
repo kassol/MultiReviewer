@@ -983,7 +983,9 @@ function StageDrawer({
           }}
           onCloseAutoFocus={onCloseAutoFocus}
           style={{ backdropFilter: "var(--v8-drawer-blur)" }}
-          className="fixed inset-x-0 bottom-0 z-50 flex h-[86dvh] w-full flex-col overflow-hidden rounded-t-3xl bg-[color:var(--v8-drawer-bg)] shadow-overlay outline-none md:inset-y-3.5 md:right-3.5 md:left-auto md:h-auto md:w-[min(920px,calc(100vw-28px))] md:rounded-3xl"
+          // 用 clip 不用 hidden:hidden 的盒子仍能被脚本滚动,diff 滚到锚定行那一下会把外壳
+          // 一起推上去,窄屏上标题就被裁掉一截。
+          className="fixed inset-x-0 bottom-0 z-50 flex h-[86dvh] w-full flex-col overflow-clip rounded-t-3xl bg-[color:var(--v8-drawer-bg)] shadow-overlay outline-none md:inset-y-3.5 md:right-3.5 md:left-auto md:h-auto md:w-[min(920px,calc(100vw-28px))] md:rounded-3xl"
         >
           {/* 标题与动作一行,headline 另起一行铺满:文件路径与右侧那排键并排时,390px 上路径
               只剩半宽、折成五行。 */}

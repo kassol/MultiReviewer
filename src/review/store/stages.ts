@@ -374,7 +374,12 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
           finished_at: reviewRun.finishedAt,
           failed: reviewRun.failed,
           failure: reviewRun.failure,
-          publish_pending: sql<boolean>`${reviewRun.pendingPublishJson} IS NOT NULL`,
+          // 审查完成的范围审查不再补发(容器 PR 已关、分支已删),草稿还在也不算没发完:
+          // 给出入口,点了也必被端点回绝。
+          publish_pending: sql<boolean>`${reviewRun.pendingPublishJson} IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM ${rangeReview} ${RR}
+                             WHERE ${RR}.id = ${reviewRun.rangeReviewId}
+                               AND ${RR}.state = 'completed')`,
           mode: reviewRun.mode,
           trigger_source: reviewRun.triggerSource,
         })

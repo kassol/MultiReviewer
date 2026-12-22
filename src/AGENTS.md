@@ -361,6 +361,8 @@ store 没有 `close`,池由 `closeStorePools()` 关(服务退出一次、测试�
 
 ## 变更日志
 
+- 2026-12-22: **审查完成的范围审查不再给补发入口**:`stageSummary` 判「有草稿」时排除已完成的范围审查,时间线的 `republish` 回 null。此前完成之后仍回 `available`,面板给出一颗点了必回 409 的按钮。回归在 `test/panel-republish.test.ts`。
+
 - 2026-12-22: 落地 issue #468 后端(ADR 0037)。**review 分批发布,没发完的对账后补发**:每批最多 50 条;没拿到成功响应先对账、只补缺的;草稿随轮次落库,`POST /runs/{id}/republish` 补发最新一轮;启动时把死在发布途中的轮次记成收尾失败;正在发布时重跑、推进、审查完成一律 409。补发交接时旧条已被人处置的,新条沿用那次处置。发布与交接从 `run.ts` 抽到 `publish.ts`。测试:新增 `gitea-publish`、`panel-republish` 与有状态的假 Gitea(`support/fake-gitea-reviews.ts`),`continuation-handoff` 补部分发出与处置沿用。已知边界:`finishRun` 与草稿落库是两笔写入,进程恰好死在中间的那一轮没有草稿、补发不了;补发期间来了新投递,新一轮可能读不到随后才发出的评论。
 - 2026-12-22: 落地 issue #469 后端。**Finding 可指派给本阶段出现过的行作者**:新端点 `PUT /findings/{id}/assignee`,指派随折叠与延续带到新一轮,取消后不复活。测试:新增 `panel-finding-assignee.test.ts`,PR 与范围审查两种阶段都覆盖。
 
