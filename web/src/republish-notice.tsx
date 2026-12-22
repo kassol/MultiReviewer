@@ -155,9 +155,11 @@ export function RepublishNotice({
           <Button
             type="button"
             variant="solid"
+            // 不写 color 会跟着 Callout 变成琥珀或红;写了 blue,Radix 又在这一层换回它自带的蓝,
+            // 盖掉根上覆写的主色,所以实底与 hover 两档在这里指回令牌。
             color="blue"
             size={{ initial: "3", sm: "2" }}
-            className="max-sm:w-full"
+            className="[--accent-10:var(--v8-accent-hover)] [--accent-9:var(--v8-accent)] max-sm:w-full"
             disabled={republish.isPending}
             onClick={() => {
               onFeedback(null);
