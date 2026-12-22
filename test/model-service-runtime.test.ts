@@ -377,11 +377,15 @@ test("models.dev 在禁网与离线时零请求,HTTP、网络与非法 JSON 失�
   } as const;
   const offline = process.env["PI_OFFLINE"];
   const originalFetch = globalThis.fetch;
+  const originalError = console.error;
+  const reasons = { disabled: [], offline: [], http: [/HTTP 503/u], network: [/请求失败/u], json: [/解析失败/u], shape: [/解析失败/u] };
   try {
     for (const mode of ["disabled", "offline", "http", "network", "json", "shape"] as const) {
       delete process.env["PI_OFFLINE"];
       if (mode === "offline") process.env["PI_OFFLINE"] = "1";
       let supplements = 0;
+      const logs: string[] = [];
+      console.error = (...args: unknown[]) => void logs.push(args.join(" "));
       let discoverySignal: AbortSignal | null | undefined;
       globalThis.fetch = async (input, init) => {
         if (String(input).endsWith("/v1/models")) {
@@ -390,7 +394,7 @@ test("models.dev 在禁网与离线时零请求,HTTP、网络与非法 JSON 失�
         }
         supplements++;
         assert.equal(String(input), "https://models.dev/api.json");
-        assert.equal(init?.signal, discoverySignal);
+        assert.notEqual(init?.signal, discoverySignal, "补缺不与上游发现共用时限");
         assert.equal(init?.redirect, "error");
         assert.deepEqual(init?.headers, { accept: "application/json" });
         if (mode === "network") throw new Error("network unavailable");
@@ -402,12 +406,116 @@ test("models.dev 在禁网与离线时零请求,HTTP、网络与非法 JSON 失�
       assert.equal(result.ok, true, mode);
       if (result.ok) assert.deepEqual(result.models[0]!.fields, { api: candidate.api, baseUrl: candidate.baseUrl });
       assert.equal(supplements, mode === "disabled" || mode === "offline" ? 0 : 1, mode);
+      assert.equal(logs.length, reasons[mode].length, mode);
+      for (const [index, reason] of reasons[mode].entries()) assert.match(logs[index]!, reason);
+      assert.doesNotMatch(logs.join(), /private-key|gateway\.example/u);
     }
   } finally {
+    console.error = originalError;
     globalThis.fetch = originalFetch;
     if (offline === undefined) delete process.env["PI_OFFLINE"];
     else process.env["PI_OFFLINE"] = offline;
   }
+});
+
+const supplementCandidate = {
+  kind: "custom", provider: "corp-gateway", baseUrl: "https://gateway.example.test/v1",
+  api: "openai-completions", credential: "private-key",
+} as const;
+
+/** 等一段真实时间,信号中断时按它的原因拒绝,与 fetch 的行为一致。 */
+function abortableDelay(ms: number, signal: AbortSignal | null | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(resolve, ms);
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+/** 上游与 models.dev 各按给定时长应答,收下这次发现打出的日志。 */
+async function discoverWithDelays(
+  delays: { upstream: number; supplement: number },
+  options: Parameters<typeof discoverModels>[1],
+  onSupplement?: () => void,
+) {
+  const originalFetch = globalThis.fetch;
+  const originalError = console.error;
+  const offline = process.env["PI_OFFLINE"];
+  delete process.env["PI_OFFLINE"];
+  const logs: string[] = [];
+  console.error = (...args: unknown[]) => void logs.push(args.join(" "));
+  globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith("/v1/models")) {
+      await abortableDelay(delays.upstream, init?.signal);
+      return Response.json({ data: [{ id: "unknown-model" }] });
+    }
+    onSupplement?.();
+    await abortableDelay(delays.supplement, init?.signal);
+    return Response.json({ a: { models: { row: {
+      id: "unknown-model", reasoning: true, modalities: { input: ["text", "image"] },
+      limit: { context: 1_000_000, output: 384_000 },
+    } } } });
+  };
+  try {
+    return { result: await discoverModels(supplementCandidate, { ...privateCatalog(), ...options }), logs };
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalError;
+    if (offline !== undefined) process.env["PI_OFFLINE"] = offline;
+  }
+}
+
+test("models.dev 按自己的时限补缺:上游耗掉大半发现时限也补得上", async () => {
+  const { result, logs } = await discoverWithDelays(
+    { upstream: 200, supplement: 600 }, { timeoutMs: 500, supplementTimeoutMs: 10_000 },
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const { fields, fieldSources } = result.models[0]!;
+  assert.deepEqual(fields, {
+    api: supplementCandidate.api, baseUrl: supplementCandidate.baseUrl,
+    input: ["text", "image"], reasoning: true, contextWindow: 1_000_000, maxTokens: 384_000,
+  });
+  for (const field of ["input", "reasoning", "contextWindow", "maxTokens"] as const) {
+    assert.equal(fieldSources?.[field], "models-dev");
+  }
+  assert.deepEqual(logs, []);
+});
+
+test("models.dev 超过自己的时限:发现仍成功,字段未知,留一行日志", async () => {
+  const { result, logs } = await discoverWithDelays(
+    { upstream: 0, supplement: 10_000 }, { supplementTimeoutMs: 50 },
+  );
+  assert.equal(result.ok, true);
+  if (result.ok) {
+    assert.deepEqual(result.models[0]!.fields, {
+      api: supplementCandidate.api, baseUrl: supplementCandidate.baseUrl,
+    });
+  }
+  assert.equal(logs.length, 1);
+  assert.match(logs[0]!, /models\.dev.*超时/u);
+  assert.doesNotMatch(logs[0]!, /private-key|gateway\.example/u);
+});
+
+test("调用方取消时 models.dev 补缺立即停止,发现结果照旧返回,不记成补缺失败", async () => {
+  const caller = new AbortController();
+  let cancelledAt = 0;
+  const { result, logs } = await discoverWithDelays(
+    { upstream: 0, supplement: 10_000 }, { signal: caller.signal },
+    () => setTimeout(() => {
+      cancelledAt = performance.now();
+      caller.abort();
+    }, 20),
+  );
+  assert.ok(cancelledAt > 0);
+  assert.ok(performance.now() - cancelledAt < 2_000);
+  assert.equal(result.ok, true);
+  if (result.ok) assert.equal(result.models[0]!.fields.contextWindow, undefined);
+  assert.deepEqual(logs, []);
 });
 
 test("自定义服务按全目录匹配:官方厂商优先,id 自带厂商次之,容量按多数,并列即未知", () => {
