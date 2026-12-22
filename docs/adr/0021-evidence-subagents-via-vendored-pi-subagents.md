@@ -1,6 +1,6 @@
 # 取证子代理:vendor pi-subagents,对空 agentDir 开受控例外
 
-> 2026-12-22 附记(Pi 1.11.0、pi-subagents 0.91.0):上游把一个大工具拆成 `subagent`(只管派单)、八个管理工具、`contact_supervisor` 与一批经 `tool_search` 加载的少用工具。会话的 `tools` 允许清单只列 `subagent`,其余 Pi 一概不注册,这是主防线;`config.json` 另关掉定时、斜杠命令与全部可选功能。调用参数的钉法随新形状改:放行 `agent` / `task` / `timeoutMs`,钉死 `async: false`、`cwd` 与整份 `options: { agentScope: "user" }`,`tasks` 等其余键剥掉。下文 `intercomBridge` 的逐次覆盖不复存在,桥只由 `config.json` 关;schema 外的顶层键由 Pi 的参数校验先拒。能力天花板只按会话 id 登记。报告一律换成 `finalOutput` 全文,上游附在末尾的续跑提示不留给模型。铺进会话的是包的扩展入口文件,包里自带的 skill 与提示模板不再进会话。
+> 2026-12-22 附记(Pi 1.11.0、pi-subagents 0.91.0):上游把一个大工具拆成 `subagent`(只管派单)、八个管理工具、`contact_supervisor` 与一批经 `tool_search` 加载的少用工具。会话的 `tools` 允许清单只列 `subagent`,其余 Pi 一概不注册,这是主防线;`config.json` 另关掉定时、斜杠命令与全部可选功能。调用参数的钉法随新形状改:放行 `agent` / `task` / `timeoutMs`,钉死 `async: false`、`cwd` 与整份 `options: { agentScope: "user" }`,`tasks` 等其余键剥掉。下文 `intercomBridge` 的逐次覆盖不复存在,桥只由 `config.json` 关;schema 外的顶层键由 Pi 的参数校验先拒。能力天花板只按会话 id 登记。报告一律换成 `finalOutput` 全文,上游附在末尾的续跑提示不留给模型。四条链路的会话与子会话一律不信任项目设置;watchdog 读设置不看信任状态,由铺装的 `settings.json` 让它整份失效;子会话记录落在私有 agentDir。铺进会话的是包的扩展入口文件,包里自带的 skill 与提示模板不再进会话。
 
 > 2026-10-20 附记(backlog #466):「单次调用扇出上限 8」(`PI_SUBAGENT_MAX_SPAWNS_PER_RUN`)不再成立,这一格已删掉。pi-subagents 0.71 起顶层 `tasks` / `chain` / `concurrency` 只在 `disabledFeatures` 含 `workflow-scripts` 时才被执行器接受(`normalizePublicSubagentExecution` 的 `structuredWorkflows`),本项目的 config 不写这一项,这类调用整次被打回;替代入口 `workflow*` 又被放行清单剥掉。线上 1197 次派单里一次都没带过它们。工具边界从此把这几个键与其他清单外的键一样剥掉,一次调用只派一个 agent,单次调用内的扇出不存在,只剩会话级上限。并行取证与这里说的「同时买到并行」一并作废;要并行另作产品决策。
 

@@ -84,6 +84,30 @@ function silenceClock(): {
   };
 }
 
+test("真子进程的环境里只有自己那份模型凭据,没有数据库地址与服务自己的别的变量", async () => {
+  const saved = process.env["MULTIREVIEWER_DATABASE_URL"];
+  process.env["MULTIREVIEWER_DATABASE_URL"] = "postgres://u:p@db.example.test/app";
+  let env: Record<string, string> = {};
+  try {
+    const result = await runWorkerChild<{ kind: string; env?: Record<string, string> }>({
+      workerPath: worker(`process.on('message', () => { process.send({ kind: 'done', env: process.env }, () => process.exit(0)); });`),
+      worktreePath: tmpdir(),
+      apiKey: "k",
+      timeoutSubject: "Reviewer",
+      payload: {},
+      onMessage: (message) => {
+        env = message.env ?? {};
+      },
+    });
+    assert.equal(result.failure, undefined);
+  } finally {
+    if (saved === undefined) delete process.env["MULTIREVIEWER_DATABASE_URL"];
+    else process.env["MULTIREVIEWER_DATABASE_URL"] = saved;
+  }
+  assert.deepEqual(Object.keys(env).filter((name) => name.startsWith("MULTIREVIEWER_")), ["MULTIREVIEWER_MODEL_API_KEY"]);
+  assert.ok(!JSON.stringify(env).includes("db.example.test"));
+});
+
 test("worker 强杀后父进程删除私有 agentDir", async () => {
   const clock = silenceClock();
   let agentDir = "";

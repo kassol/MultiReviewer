@@ -313,14 +313,14 @@ test("取证一次会话默认最多 3 次", () => {
 test("会话上限按运行计划冻结的那一格设,只动这一个环境变量(issue #258)", () => {
   const byDefault = install();
   const defaults = ["settings.json", "extensions/subagent/config.json", "models.json", `agents/${EVIDENCE_AGENT}.md`, "evidence-tools.ts"]
-    .map((file) => read(byDefault, ...file.split("/")));
+    .map((file) => read(byDefault, ...file.split("/")).replaceAll(byDefault, "<agentDir>"));
 
   const tuned = install({ sessionBudget: 1 });
   assert.equal(process.env["PI_SUBAGENT_MAX_SPAWNS_PER_SESSION"], "1");
-  // 铺进 agentDir 的每个文件都与默认铺装逐字相同:策略只改会话总量。
+  // 铺进 agentDir 的每个文件除了 agentDir 自己的路径都与默认铺装逐字相同:策略只改会话总量。
   assert.deepEqual(
     ["settings.json", "extensions/subagent/config.json", "models.json", `agents/${EVIDENCE_AGENT}.md`, "evidence-tools.ts"]
-      .map((file) => read(tuned, ...file.split("/"))),
+      .map((file) => read(tuned, ...file.split("/")).replaceAll(tuned, "<agentDir>")),
     defaults,
   );
 

@@ -464,7 +464,7 @@ export async function prepareAgentRuntime(options: {
 
   options.installKit?.(agentDir);
 
-  const settingsManager = SettingsManager.inMemory({
+  const settings: Parameters<typeof SettingsManager.inMemory>[0] = {
     compaction: { enabled: options.compaction === true },
     // 上游模型服务时有 429 / 5xx / 网关 502,只重试一次时线上 14 天里 12 个批次因此失败。
     // Pi 自带指数退避(2s 起每次翻倍,封顶 60s),十次的间隔依次是 2、4、8、16、32、60、
@@ -474,7 +474,11 @@ export async function prepareAgentRuntime(options: {
     // Pi 默认在两次请求之间(空闲时最长 30 分钟)重发请求保住提示缓存,每次都花钱。注册的
     // 运行模型不带缓存时长,今天走不到;写死是不跟着上游的默认值变。
     cacheWarming: "off",
-  });
+  };
+  // cwd 是半可信的仓库内容,项目一律不信任:不信任时 Pi 不读 `.pi/settings.json`(它的 `npmCommand`
+  // 与 `packages` 能在这个持有模型凭据的进程里执行命令),也不加载 `.pi` 下的扩展、提示模板与主题。
+  // 取证与会话子代理另建的 SettingsManager 沿用父会话的这一格。
+  const settingsManager = SettingsManager.inMemory(settings, { projectTrusted: false });
   const resourceLoader = new DefaultResourceLoader({
     cwd: options.worktreePath,
     agentDir,

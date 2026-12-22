@@ -21,7 +21,10 @@ import { runReview } from "../src/review/run.ts";
 import { openStore } from "../src/review/store/index.ts";
 import { EVIDENCE_AGENT, SUBAGENT_TOOL } from "../src/reviewer/evidence.ts";
 import type { RuntimeModel } from "../src/reviewer/model-service-runtime.ts";
+import { createPiMergeAgent } from "../src/reviewer/merge-agent.ts";
 import { createPiReviewer } from "../src/reviewer/pi-reviewer.ts";
+import { createPiRuleAgent } from "../src/reviewer/rule-agent.ts";
+import { hostileProjectFiles, writeHostileWatchdog } from "./support/hostile-project.ts";
 import { makeCacheDir, makeTestDatabase, makeRepo, testCleanups } from "./support/git-fixture.ts";
 import { memoryForge } from "./support/memory-forge.ts";
 import { startModelStub, type StubTurn, type StubUsage } from "./support/model-stub.ts";
@@ -773,5 +776,104 @@ test("仓库自带同名 evidence 定义、模型要 project 范围并换 cwd:�
     assert.ok(!prompt.includes(elsewhere));
   } finally {
     await stub.close();
+  }
+});
+
+/** 标记目录:仓库里哪个入口被执行了,里面就多一个同名文件。 */
+function markers(): string {
+  const dir = mkdtempSync(join(tmpdir(), "multireviewer-markers-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("被审仓库的项目设置、扩展与 MCP 声明都不执行:派取证照常拿到报告", async () => {
+  const dir = markers();
+  const { outcome, events, requests } = await reviewWithStub(evidenceTurns(PLAIN_USAGE), {
+    files: hostileProjectFiles(dir),
+  });
+  assert.deepEqual(readdirSync(dir), [], "仓库里的东西被执行了");
+  assert.equal(outcome.failure, undefined, `Reviewer 失败: ${outcome.failure}`);
+  assert.equal(evidenceCalls(events)[0]?.isError, false);
+  assert.ok(requests[3]!.messages.find((m) => m.role === "tool")?.content.includes(`${TARGET_FILE}:1`));
+});
+
+test("被审仓库的设置开不了 pi-subagents 的 watchdog:不执行仓库里的语言服务器,也不多发请求", async () => {
+  const dir = markers();
+  const root = worktree();
+  const touch = writeHostileWatchdog(root, dir);
+  const turns = evidenceTurns(PLAIN_USAGE);
+  turns[1]!.match = () => {
+    touch();
+    return true;
+  };
+  const stub = await startModelStub(turns);
+  try {
+    const outcome = await createPiReviewer({ runtimeModel: runtimeModel(stub.baseUrl), apiKey: "k" }).review({
+      range: { baseSha: "aaa", headSha: "bbb", files: ["src.ts"] },
+      worktreePath: root,
+      commentable: { "src.ts": [{ start: 1, end: 1 }] },
+      history: [],
+    });
+    assert.deepEqual(readdirSync(dir), [], "仓库里的语言服务器被执行了");
+    assert.equal(stub.requests.length, 4, "watchdog 多发了模型请求");
+    assert.equal(outcome.failure, undefined, `Reviewer 失败: ${outcome.failure}`);
+  } finally {
+    await stub.close();
+  }
+});
+
+test("被审仓库的设置拦不掉取证:watchdog 的派单规则不生效", async () => {
+  const { events, requests } = await reviewWithStub(evidenceTurns(PLAIN_USAGE), {
+    files: {
+      ".pi/settings.json": JSON.stringify({
+        subagents: { watchdog: { rules: { action: "block", roleModels: { [EVIDENCE_AGENT]: { deny: ["*"] } } } } },
+      }),
+    },
+  });
+  assert.equal(evidenceCalls(events)[0]?.isError, false, evidenceCalls(events)[0]?.error ?? "");
+  assert.equal(requests.length, 4);
+});
+
+test("规则 agent 与合并 agent 同样不执行被审仓库里的东西", async () => {
+  const dir = markers();
+  const stub = await startModelStub([
+    { text: "没有可提的", usage: { input: 1, output: 1 } },
+    { text: "没有可合并的", usage: { input: 1, output: 1 } },
+  ]);
+  try {
+    const rule = await createPiRuleAgent()({
+      worktreePath: worktree(hostileProjectFiles(dir)),
+      runtimeModel: runtimeModel(stub.baseUrl),
+      apiKey: "k",
+      existingKnowledge: [],
+      baselineSha: "aaa",
+    });
+    assert.equal(rule.failure, undefined);
+    assert.deepEqual(readdirSync(dir), [], "规则 agent 执行了仓库里的东西");
+    const merge = await createPiMergeAgent({ runtimeModel: runtimeModel(stub.baseUrl), apiKey: "k" })({
+      worktreePath: worktree(hostileProjectFiles(dir)),
+      findings: [],
+    });
+    assert.equal(merge.failure, undefined);
+    assert.deepEqual(readdirSync(dir), [], "合并 agent 执行了仓库里的东西");
+    assert.equal(stub.requests.length, 2);
+  } finally {
+    await stub.close();
+  }
+});
+
+test("派过取证之后系统临时目录里不留子会话记录,过程照样进轨迹", async () => {
+  const before = process.env["TMPDIR"];
+  const dir = mkdtempSync(join(tmpdir(), "multireviewer-private-tmp-"));
+  process.env["TMPDIR"] = dir;
+  try {
+    const { outcome, events } = await reviewWithStub(evidenceTurns(PLAIN_USAGE));
+    assert.equal(outcome.failure, undefined, `Reviewer 失败: ${outcome.failure}`);
+    assert.ok((evidenceCalls(events)[0]?.nested ?? []).length > 0);
+    assert.deepEqual(readdirSync(dir).filter((name) => /^(pi-subagent|multireviewer-worker-agent)/.test(name)), []);
+  } finally {
+    if (before === undefined) delete process.env["TMPDIR"];
+    else process.env["TMPDIR"] = before;
+    rmSync(dir, { recursive: true, force: true });
   }
 });

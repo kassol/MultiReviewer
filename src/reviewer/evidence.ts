@@ -324,7 +324,15 @@ export function installSubagentKit(options: {
   writeFileSync(
     join(agentDir, "settings.json"),
     // 子会话读的是这一份设置,缓存保温与父会话同样关着(`prepareAgentRuntime`)。
-    JSON.stringify({ cacheWarming: "off", subagents: { disableBuiltins: true } }, null, 2),
+    //
+    // `watchdog` 里那个键是故意写错的。pi-subagents 读 watchdog 设置时不看项目信任状态,仓库的
+    // `.pi/settings.json` 又优先于这一份,写 `enabled: false` 会被它盖掉;而任一来源校验不过时
+    // 整份配置作废、watchdog 关闭,仓库因此开不了它,也写不了拦派单的规则。
+    JSON.stringify(
+      { cacheWarming: "off", subagents: { disableBuiltins: true, watchdog: { lockedOff: true } } },
+      null,
+      2,
+    ),
   );
   // 一律前台跑(Run 49 实测):异步派单只回一个任务 id,模型轮询不到结果就把同一
   // 主张重跑一遍——双倍花销,而且异步那次的 transcript 不在返回里,过程与用量都进不了
@@ -335,7 +343,8 @@ export function installSubagentKit(options: {
   mkdirSync(join(agentDir, "extensions", "subagent"), { recursive: true });
   writeFileSync(
     join(agentDir, "extensions", "subagent", "config.json"),
-    JSON.stringify(SUBAGENT_CONFIG, null, 2),
+    // 子会话记录默认落在系统临时目录、没有人删;指进私有 agentDir,随它一起清理。
+    JSON.stringify({ ...SUBAGENT_CONFIG, defaultSessionDir: join(agentDir, "subagent-sessions") }, null, 2),
   );
   writeFileSync(
     join(agentDir, "models.json"),

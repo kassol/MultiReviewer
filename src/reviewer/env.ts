@@ -5,7 +5,20 @@
  */
 
 /** 变量名命中其一即视为凭据,不传给子进程。 */
-const CREDENTIAL_PATTERN = /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?|AUTH)(?:_|$)/i;
+const CREDENTIAL_PATTERN = /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?|AUTH)(?:_|$)|^PGPASSWORD$/i;
+
+/**
+ * 服务自己的变量整组不传:数据库地址、data 目录、Forge 地址都在这个前缀下,新加的变量因此
+ * 默认也到不了子进程。没有放行名单——子进程只读 `MODEL_API_KEY_ENV` 这一个,它由调用方经
+ * `vendorEnv` 写入,父进程里的同名值同样不继承。
+ */
+const SERVICE_PREFIX = "MULTIREVIEWER_";
+
+/** 值是带用户信息的 URL(`scheme://user:pass@host`):数据库地址、DSN 之类,变量名看不出来。 */
+const URL_WITH_USERINFO = /^\s*[a-z][a-z0-9+.-]*:\/\/[^/?#\s]*@/i;
+
+/** 代理地址允许带用户信息:剥掉它,走代理的部署就连不上模型服务。 */
+const PROXY_NAME = /^(?:https?|all)_proxy$/i;
 
 /**
  * Anthropic SDK 的凭据链变量整组不传(`@anthropic-ai/sdk` 的 `core/credentials.js`):
@@ -39,7 +52,9 @@ export function reviewerEnv(
 
   for (const [name, value] of Object.entries(parentEnv)) {
     if (value === undefined) continue;
-    if (CREDENTIAL_PATTERN.test(name) || name.startsWith(ANTHROPIC_PREFIX)) continue;
+    if (CREDENTIAL_PATTERN.test(name)) continue;
+    if (name.startsWith(ANTHROPIC_PREFIX) || name.startsWith(SERVICE_PREFIX)) continue;
+    if (URL_WITH_USERINFO.test(value) && !PROXY_NAME.test(name)) continue;
     env[name] = value;
   }
 

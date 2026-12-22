@@ -358,6 +358,40 @@ test("父进程环境里的同名变量不会覆盖显式给定的厂商凭据",
   assert.equal(env["ANTHROPIC_API_KEY"], "the-one-for-this-reviewer");
 });
 
+test("服务自己的变量与带凭据的 URL 不进子进程,代理与普通地址照传", () => {
+  const env = reviewerEnv(
+    {
+      PATH: "/usr/bin",
+      PI_OFFLINE: "1",
+      TZ: "Asia/Shanghai",
+      MULTIREVIEWER_DATABASE_URL: "postgres://u:p@db.example.test/app",
+      MULTIREVIEWER_DATA_DIR: "/data",
+      MULTIREVIEWER_GITEA_URL: "https://gitea.example.test",
+      MULTIREVIEWER_MODEL_API_KEY: "stale-from-parent",
+      PGPASSWORD: "p",
+      DATABASE_URL: "postgres://u:p@a.example.test,b.example.test/app",
+      REPORT_DSN: "https://token@report.example.test/1",
+      PLAIN_URL: "https://docs.example.test/a@b?c=d@e",
+      HTTP_PROXY: "http://u:p@proxy.example.test:3128",
+      https_proxy: "http://u:p@proxy.example.test:3128",
+      ALL_PROXY: "socks5://u:p@proxy.example.test:1080",
+      NO_PROXY: "localhost,.example.test",
+    },
+    { MULTIREVIEWER_MODEL_API_KEY: "k" },
+  );
+  assert.deepEqual(env, {
+    PATH: "/usr/bin",
+    PI_OFFLINE: "1",
+    TZ: "Asia/Shanghai",
+    PLAIN_URL: "https://docs.example.test/a@b?c=d@e",
+    HTTP_PROXY: "http://u:p@proxy.example.test:3128",
+    https_proxy: "http://u:p@proxy.example.test:3128",
+    ALL_PROXY: "socks5://u:p@proxy.example.test:1080",
+    NO_PROXY: "localhost,.example.test",
+    MULTIREVIEWER_MODEL_API_KEY: "k",
+  });
+});
+
 test("Anthropic SDK 凭据链的变量整组不进子进程,名字不像凭据的也一样", () => {
   const env = reviewerEnv(
     {
