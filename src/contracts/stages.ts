@@ -140,6 +140,11 @@ export type StageTimelineEntry = {
    * 未处置历史落在本轮 diff 之外、又没被「文件已回退 / 已删除」自动处置掉的那些。
    */
   uncoveredVerdicts: number;
+  /**
+   * 这一轮的 review 没发完时的补发状态(ADR 0037):`available` 是可以补发,`running` 是正在
+   * 补发。发完了、不是这个阶段的最新一轮、或者升级前失败的轮次(没存草稿)为 null。
+   */
+  republish: "available" | "running" | null;
 };
 
 /**

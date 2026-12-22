@@ -29,6 +29,13 @@
       "when": 1794467155787,
       "tag": "0003_previous_spyke",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797903738048,
+      "tag": "0004_square_santa_claus",
+      "breakpoints": true
     }
   ]
 }

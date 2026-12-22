@@ -63,6 +63,7 @@ const PERMISSION_INFO: readonly PermissionInfo[] = [
   { id: "review:complete", resource: "评审", action: "审查完成", hint: "将范围审查标记为审查完成，关闭容器 pull request 并删除两条临时分支，比较项从此不再推进。" },
   { id: "finding:dispose", resource: "评审", action: "处置", hint: "在面板处置 Finding 并填写可选处置备注；Forge 评论的 Disposition 将同步更新。" },
   { id: "finding:dispose-batch", resource: "评审", action: "批量处置", hint: "在阶段详情一次处置低于该仓库最低报告等级的全部未处置项；逐条处置权限不包含它。" },
+  { id: "finding:assign", resource: "评审", action: "指派", hint: "把一条 Finding 指派给代码仓库的另一位提交者，或取消指派；不改变谁能处置。" },
   { id: "knowledge:write", resource: "评审", action: "知识治理", hint: "新增、修改和废止这个仓库的评审规则，每次变更推进一个知识集版本。" },
   { id: "agent:chat", resource: "会话", action: "对话", hint: "在产品下建 Agent 会话并在会话里发消息，会产生模型调用费用；读会话不需要这一格，会话只有创建者看得到。" },
   { id: "model:read", resource: "模型", action: "查看", hint: "查看审查策略和模型服务。" },

@@ -36,6 +36,7 @@ function finding(overrides: Partial<StageSummaryFinding> = {}): StageSummaryFind
     continuedFrom: null,
     handoffPending: false,
     lineAuthor: null,
+    assignee: null,
     firstRunId: 3,
     firstReportedAt: "2026-10-20T10:00:00",
     lastRunId: 7,

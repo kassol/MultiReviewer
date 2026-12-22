@@ -10,6 +10,9 @@ export const PANEL_PERMISSIONS = [
   "review:advance",
   "finding:dispose",
   "finding:dispose-batch",
+  // 把一条 Finding 指派给另一位提交者(CONTEXT.md 指派)。独立一格:谁来分活与谁能处置
+  // 是两件事,处置权不因指派而变。
+  "finding:assign",
   "knowledge:write",
   // 开 Agent 会话与在里面发消息(CONTEXT.md Agent 会话,issue #332)。独立一格,不在
   // `IMPLIED_PANEL_PERMISSIONS` 里出现任何一侧:谁能花模型费由勾这一格明确决定,读会话

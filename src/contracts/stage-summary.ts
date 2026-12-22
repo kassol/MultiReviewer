@@ -10,6 +10,7 @@ import type {
   CarriedAttribution,
   Category,
   Disposition,
+  FindingAssignment,
   FindingPlacement,
   RecordedFindingAttribution,
   RecordedLineAuthor,
@@ -75,6 +76,8 @@ export type StageSummaryFinding = {
   handoffPending: boolean;
   /** 行作者(CONTEXT.md),取最新那一轮判定的结果;未判定为 null,面板显示「无法追溯」。 */
   lineAuthor: RecordedLineAuthor | null;
+  /** 指派(CONTEXT.md);null 即没有指派过,仍归行作者。按作者筛选时有指派的归到被指派的人。 */
+  assignee: FindingAssignment | null;
   firstRunId: number;
   firstReportedAt: string;
   lastRunId: number;

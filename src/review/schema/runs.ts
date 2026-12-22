@@ -42,6 +42,11 @@ export const reviewRun = pgTable(
     historyJson: jsonText("history_json"),
     /** 轮次级的失败原因(ADR 0026,issue #256)。NULL 即收尾正常,与 failed 分开记。 */
     failure: text(),
+    /**
+     * 还没发完的那份 review(ADR 0037):正文、行级评论草稿与待交接的延续。发布之前写下,
+     * 全部发完即清空;非 NULL 就是「补发」的输入。
+     */
+    pendingPublishJson: jsonText("pending_publish_json"),
     /** 开跑时冻结的完整批次计划(issue #253),JSON 数组套数组。NULL 即续跑不成立。 */
     batchPlanJson: jsonText("batch_plan_json"),
     /** 开跑时生效的最低报告等级(issue #271)。NULL 读作 P2。 */
@@ -158,6 +163,13 @@ export const finding = pgTable(
     lineAuthorAt: isoTimestamp("line_author_at"),
     /** 行作者取自相邻改动(issue #241)。NULL 读回按 false。 */
     lineAuthorAdjacent: boolean("line_author_adjacent"),
+    /**
+     * 指派(CONTEXT.md):人把这条改归哪位提交者,以及谁在什么时候指派的。三列要么一起有值、
+     * 要么一起是 NULL,NULL 即仍归行作者。行作者那几列不因指派而改。
+     */
+    assignee: text(),
+    assignedBy: text("assigned_by"),
+    assignedAt: isoTimestamp("assigned_at"),
     /** 命中的那条评审规则,没有命中或升级前落的行为 NULL。 */
     ruleId: integer("rule_id"),
     /** 此刻的位置与定下它的那一轮(issue #368)。两列同 NULL 即「与 line / run_id 相同」。 */

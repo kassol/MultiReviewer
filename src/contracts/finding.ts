@@ -63,6 +63,17 @@ export type RecordedLineAuthor = LineAuthor & {
 };
 
 /**
+ * 一条 Finding 的指派(CONTEXT.md):人把它改归另一位提交者跟进。`name` 是 git 作者姓名,
+ * 取自本阶段出现过的行作者;它不是面板用户。
+ */
+export type FindingAssignment = {
+  name: string;
+  /** 做这次指派的面板用户。 */
+  assignedBy: string;
+  assignedAt: string;
+};
+
+/**
  * 读回来的一个归属(issue #266):面板按它逐模型展示问题、影响与建议。`impact` 与
  * `suggestion` 为 null 即升级前落的行,当时没存;空串是模型没给。
  */

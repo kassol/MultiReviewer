@@ -416,6 +416,9 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
           line_author_email: finding.lineAuthorEmail,
           line_author_at: finding.lineAuthorAt,
           line_author_adjacent: finding.lineAuthorAdjacent,
+          assignee: finding.assignee,
+          assigned_by: finding.assignedBy,
+          assigned_at: finding.assignedAt,
           placed_line: finding.placedLine,
           placed_run_id: finding.placedRunId,
           fp: sql<string>`${FINDING_IDENTITY}`,
@@ -661,6 +664,14 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
                     // 升级前的行与补录路径写的那些是 NULL:那时判的就是落点自己那一行。
                     adjacent: row.line_author_adjacent === true,
                   },
+            assignee:
+              row.assignee === null
+                ? null
+                : {
+                    name: row.assignee,
+                    assignedBy: String(row.assigned_by),
+                    assignedAt: String(row.assigned_at),
+                  },
             firstRunId: identity.firstRow.runId,
             firstReportedAt: startedAt.get(identity.firstRow.runId)!,
             lastRunId: latest.runId,
@@ -712,6 +723,7 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
             missedVerdicts: 0,
             batchFailedVerdicts: 0,
             uncoveredVerdicts: 0,
+            republish: null,
           },
         ]),
       );

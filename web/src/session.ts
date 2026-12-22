@@ -8,6 +8,7 @@ export const PANEL_PERMISSIONS = [
   "review:advance",
   "finding:dispose",
   "finding:dispose-batch",
+  "finding:assign",
   "knowledge:write",
   "agent:chat",
   "model:read",

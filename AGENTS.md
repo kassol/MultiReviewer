@@ -125,7 +125,7 @@ Forge 凭据至少要配齐一组,一组都没有时启动失败——服务起�
 - **HTTPS 是门禁的前提,不是可选项。**会话 cookie 带 `Secure`,明文 HTTP 下浏览器根本不发它;`MULTIREVIEWER_BASE_URL` 是明文 http 且非 localhost 时服务直接拒绝启动(localhost 放行,浏览器把它当安全上下文)。本服务自己不终止 TLS,证书与 https 由外部反代负责,归部署方。
 - **面板挂在基地址的根路径上,没有隐匿层。**未认证的 API 请求一律 401,端点存在与否都一样;门禁是用户账号与会话 cookie。随机面板前缀在 2026-08-31 移除:它只挡扫描器枚举,内部部署下的运维摩擦大于收益。
 
-账号是本服务自己管理的本地账号,不复用 Gitea、GitHub 或其他身份源。系统管理员在访问控制页建用户、重置密码、删用户,并创建自定义角色;每个普通用户挂一个角色,角色由 13 个权限格组成(`repo:write` / `review:rerun` / `review:create` / `review:complete` / `review:advance` / `finding:dispose` / `finding:dispose-batch` / `knowledge:write` / `agent:chat` / `model:read` / `model:write` / `credential:read` / `credential:write`)。读评审记录、仓库与处置率不由权限格决定:登录即可读,读得到哪些由仓库分配决定(ADR 0018),没有角色的账号照样看得见分给它的仓库。`model:write` 与 `credential:write` 各自包含同资源的读权限,隐含关系只剩这两对;新增权限格不会自动落到已有角色上,升级不扩权;角色矩阵会把被包含的读权限显示为随写生效。系统管理员不是角色且始终全权限。口令强度在注册、自改密码与管理员重置三条路径上都**不设下限**;服务唯一兜底是失败后的登录闸门最多退避 30 秒,并在撞上闸门时留一行含账号、源 IP 与失败次数的日志。部署方若有强度要求,必须在组织流程或外围身份治理中另行约束;服务不会替部署方判定弱口令。
+账号是本服务自己管理的本地账号,不复用 Gitea、GitHub 或其他身份源。系统管理员在访问控制页建用户、重置密码、删用户,并创建自定义角色;每个普通用户挂一个角色,角色由 14 个权限格组成(`repo:write` / `review:rerun` / `review:create` / `review:complete` / `review:advance` / `finding:dispose` / `finding:dispose-batch` / `finding:assign` / `knowledge:write` / `agent:chat` / `model:read` / `model:write` / `credential:read` / `credential:write`)。读评审记录、仓库与处置率不由权限格决定:登录即可读,读得到哪些由仓库分配决定(ADR 0018),没有角色的账号照样看得见分给它的仓库。`model:write` 与 `credential:write` 各自包含同资源的读权限,隐含关系只剩这两对;新增权限格不会自动落到已有角色上,升级不扩权;角色矩阵会把被包含的读权限显示为随写生效。系统管理员不是角色且始终全权限。口令强度在注册、自改密码与管理员重置三条路径上都**不设下限**;服务唯一兜底是失败后的登录闸门最多退避 30 秒,并在撞上闸门时留一行含账号、源 IP 与失败次数的日志。部署方若有强度要求,必须在组织流程或外围身份治理中另行约束;服务不会替部署方判定弱口令。
 
 ### Gitea 的准备步骤
 

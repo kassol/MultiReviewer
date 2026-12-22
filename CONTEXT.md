@@ -217,7 +217,7 @@ _Avoid_: 操作员、成员、账户
 _Avoid_: 用户组、权限模板、管理员角色
 
 **权限格**:
-面板 API 对一类资源的一档写或动作能力,字面量形如 `repo:write`。读评审记录、仓库与处置率不由权限格决定:登录即可读,读得到哪些由仓库分配决定(ADR 0018)。角色是权限格的子集;新增权限格不会自动落到已有角色上。十三格是 `repo:write`、`review:rerun`、`review:create`、`review:complete`、`review:advance`、`finding:dispose`、`finding:dispose-batch`、`knowledge:write`、`agent:chat`、`model:read`、`model:write`、`credential:read`、`credential:write`;`model:write` 与 `credential:write` 各自包含同资源的读权限,隐含关系只剩这两对,`knowledge:write`、`review:complete`、`review:advance` 均不隐含任何其他权限。
+面板 API 对一类资源的一档写或动作能力,字面量形如 `repo:write`。读评审记录、仓库与处置率不由权限格决定:登录即可读,读得到哪些由仓库分配决定(ADR 0018)。角色是权限格的子集;新增权限格不会自动落到已有角色上。十四格是 `repo:write`、`review:rerun`、`review:create`、`review:complete`、`review:advance`、`finding:dispose`、`finding:dispose-batch`、`finding:assign`、`knowledge:write`、`agent:chat`、`model:read`、`model:write`、`credential:read`、`credential:write`;`model:write` 与 `credential:write` 各自包含同资源的读权限,隐含关系只剩这两对,`knowledge:write`、`review:complete`、`review:advance` 均不隐含任何其他权限。
 _Avoid_: scope、能力、权限点
 
 **系统管理员**:
@@ -335,6 +335,10 @@ _Avoid_: Pi 默认值、模型默认值、发现值
 **行作者**:
 一条 Finding 所在行在该轮 Review Run 的 head commit 上最后一次改动的 git author,以及那次提交。落点是本轮 diff 里的改动行时取这一行自己的判定结果;落点是 hunk 内的上下文行时取同一个 hunk 内离它最近的那处改动(同距取上方;那一处是新增就取新增行的作者,是删除就取删掉那几行的提交),这一档带**相邻改动**标记,面板在行作者之后写明——那一行本身这一轮没改,不标出来会把几个月前的提交读成这次改动的责任人。每轮 Review Run 按自己的 head 独立判定,延续过来的 Finding 不沿用上一轮的行作者。它记录 git 里的作者姓名与邮箱原样,不映射到 Forge 用户。无法判定时留空,面板显示为无法追溯。
 _Avoid_: blame、责任人、提交人、归属作者
+
+**指派**:
+人把一条 Finding 改归代码仓库的另一位提交者跟进,候选是本审查阶段出现过的行作者。被指派的是 git 作者姓名,不是面板用户;行作者照原样保留,按作者筛选时这条归到被指派的人名下。指派跟着 Finding Identity 走,折叠与延续到新一轮都带着;取消指派即归回行作者。它只记在面板,不写入 Forge,也不改变谁能处置。操作要 `finding:assign` 权限格。
+_Avoid_: 分配(那是仓库分配)、认领(那是票)、责任人、转派
 
 **知识条目**:
 知识集里的一条记录,或为评审规则,或为项目事实,由作用范围(glob,空值即全仓库)与一句陈述构成。生命周期两态:生效与废止。
