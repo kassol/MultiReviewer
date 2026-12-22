@@ -12,6 +12,7 @@ import { Badge, Skeleton, TextArea, Tooltip } from "@radix-ui/themes";
 import { Collapsible } from "radix-ui";
 
 import { CommitChip } from "@/components/commit-chip";
+import { MetaRow } from "@/components/meta-row";
 import { Statement } from "@/components/statement";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
@@ -22,6 +23,7 @@ import { localClock, localDay } from "@/lib/time";
 import { useCopyFeedback } from "@/lib/use-copy-feedback";
 
 import { fetchJson, send } from "./api.ts";
+import { AssigneeLine, type AssignControl } from "./finding-assignee.tsx";
 /*
  * 这几个组件渲染的一律是阶段汇总里的 Finding(issue #433):两个调用方(阶段汇总的列表
  * 与阶段详情的代码差异侧滑)传进来的都是它,而它带着行作者与 `placedRunId`——轮次自己
@@ -201,19 +203,6 @@ function OriginalSaid({ finding }: { finding: StageFinding }) {
  * 作者取自相邻改动时在末尾补一句「相邻改动」(issue #241):落点这一行本身这一轮没改,
  * 不说明这一点,读的人会以为责任人指的是这一行。
  */
-/**
- * 元信息的一行:左边一格定宽的标签,右边是值。几行标签对齐成一列,读的人先扫标签
- * 再读值,不用逐行找冒号。
- */
-function MetaRow({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-baseline gap-2 text-sm text-text-secondary">
-      <span className="w-14 shrink-0">{label}</span>
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-text">{children}</div>
-    </div>
-  );
-}
-
 function LineAuthorLine({ lineAuthor }: { lineAuthor: StageFinding["lineAuthor"] }) {
   if (lineAuthor === null) {
     return <MetaRow label="行作者">无法追溯</MetaRow>;
@@ -348,11 +337,14 @@ function CopyFindingBrief({
 export function FindingRow({
   finding,
   canDispose,
+  assign,
   heading = true,
   brief,
 }: {
   finding: StageFinding;
   canDispose: boolean;
+  /** 有 `finding:assign` 权限时给;不给时只显示已指派给谁。 */
+  assign?: AssignControl;
   /** 徽章与标题由卡片自己画。阶段列表的卡头已经画了这两样,那里传 false。 */
   heading?: boolean;
   /** 复制给 AI 时附带的场景信息(那一轮的 head),由调用页从阶段汇总的时间线里取。 */
@@ -429,6 +421,7 @@ export function FindingRow({
           </MetaRow>
 
           <LineAuthorLine lineAuthor={finding.lineAuthor} />
+          <AssigneeLine finding={finding} {...(assign === undefined ? {} : { assign })} />
 
           {finding.continuedFrom === null ? null : (
             <MetaRow label="延续">
@@ -485,7 +478,10 @@ export function FindingRow({
                 <CopyFindingBrief finding={finding} {...(brief === undefined ? {} : { context: brief })} />
               </div>
               <p className="text-sm text-text-secondary">
-                该 Finding 仅发布在 pull request review 正文中，未生成可处置的行级评论。
+                {/* 两种没有行级评论:本来就只进正文的,与该有而这一轮没发出去的(补发后会有)。 */}
+                {finding.placement === "body"
+                  ? "该 Finding 仅发布在 pull request review 正文中，未生成可处置的行级评论。"
+                  : "该 Finding 的行级评论没有发到 Forge，暂时不能在面板处置。"}
               </p>
             </>
           ) : (
@@ -608,11 +604,13 @@ function CodeText({ text, html }: { text: string; html: string | undefined }) {
 function FindingCells({
   findings,
   canDispose,
+  assign,
   focusFindingId,
   briefFor,
 }: {
   findings: readonly StageFinding[];
   canDispose: boolean;
+  assign?: AssignControl;
   focusFindingId?: number;
   briefFor?: (finding: StageFinding) => FindingBriefContext;
 }) {
@@ -635,6 +633,7 @@ function FindingCells({
                 <FindingRow
                   finding={finding}
                   canDispose={canDispose}
+                  {...(assign === undefined ? {} : { assign })}
                   {...(briefFor === undefined ? {} : { brief: briefFor(finding) })}
                 />
               </div>
@@ -663,6 +662,7 @@ function FindingCells({
                   <FindingRow
                     finding={finding}
                     canDispose={canDispose}
+                    {...(assign === undefined ? {} : { assign })}
                     heading={false}
                     {...(briefFor === undefined ? {} : { brief: briefFor(finding) })}
                   />
@@ -694,6 +694,7 @@ export function FilePatch({
   path,
   findings,
   canDispose,
+  assign,
   focusFindingId,
   briefFor,
 }: {
@@ -702,6 +703,8 @@ export function FilePatch({
   /** 这个文件下的全部 Finding,含锚不上的那些。 */
   findings: readonly StageFinding[];
   canDispose: boolean;
+  /** 有 `finding:assign` 权限时给,原样交给每张卡。 */
+  assign?: AssignControl;
   /** 打开侧滑时点的那一条:滚到它锚定的行并高亮它。 */
   focusFindingId?: number;
   /** 复制给 AI 时附带的场景信息,按这一轮的阶段汇总算;给不出就只复制 Finding 本身。 */
@@ -800,6 +803,7 @@ export function FilePatch({
             key={finding.id}
             finding={finding}
             canDispose={canDispose}
+            {...(assign === undefined ? {} : { assign })}
             {...(briefFor === undefined ? {} : { brief: briefFor(finding) })}
           />
         ))}
@@ -821,6 +825,7 @@ export function FilePatch({
               key={finding.id}
               finding={finding}
               canDispose={canDispose}
+              {...(assign === undefined ? {} : { assign })}
               {...(briefFor === undefined ? {} : { brief: briefFor(finding) })}
             />
           ))}
@@ -915,6 +920,7 @@ export function FilePatch({
                           <FindingCells
                             findings={byLine.get(line.newLine) ?? []}
                             canDispose={canDispose}
+                            {...(assign === undefined ? {} : { assign })}
                             {...(focusFindingId === undefined ? {} : { focusFindingId })}
                             {...(briefFor === undefined ? {} : { briefFor })}
                           />
