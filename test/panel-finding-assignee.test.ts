@@ -327,3 +327,123 @@ test("同一处两条不同 Identity 的指派互不影响", async () => {
   assert.equal((await current(h, "left")).assignee!.name, "李四");
   assert.equal((await current(h, "right")).assignee, null);
 });
+
+/** 一个范围审查阶段。容器 PR 的号与 `PULL` 不同,与线上一致。 */
+const CONTAINER = { ...PULL, pullNumber: 900 };
+
+async function startRange(h: PanelHarness): Promise<number> {
+  return await openStore(h.db.url).createRangeReview({
+    repoId: GITEA_REPO.id,
+    owner: PULL.owner,
+    repo: PULL.repo,
+    title: "指派夹具",
+    baseSha: "base-sha",
+    comparisonSha: "range-1",
+    createdBy: PANEL_ADMIN_USERNAME,
+    createdAt: AT,
+  });
+}
+
+async function rangeRound(
+  h: PanelHarness,
+  rangeReviewId: number,
+  headSha: string,
+  seeds: readonly Seed[],
+): Promise<number> {
+  return await seedRun(
+    openStore(h.db.url),
+    { ...CONTAINER, headSha, startedAt: AT, rangeReviewId },
+    seeds.map(record),
+  );
+}
+
+async function rangeCurrent(
+  h: PanelHarness,
+  rangeReviewId: number,
+  key: string,
+): Promise<StageSummaryFinding> {
+  const response = await h.api("GET", `/stage-summary?rangeReviewId=${rangeReviewId}`);
+  assert.equal(response.status, 200);
+  const found = ((await response.json()) as StageSummary).findings.filter(
+    (entry) => entry.description === key,
+  );
+  assert.equal(found.length, 1, `范围审查汇总里 ${key} 该恰好一条`);
+  return found[0]!;
+}
+
+const RANGE: readonly Seed[] = [
+  { key: "r-one", commentId: "r1", author: "赵六" },
+  { key: "r-two", commentId: "r2", author: "钱七" },
+];
+
+test("范围审查阶段:指派读得到,候选只认这个范围审查各轮的行作者", async () => {
+  const h = await harness();
+  const range = await startRange(h);
+  await rangeRound(h, range, "range-1", RANGE);
+  const other = await startRange(h);
+  await rangeRound(h, other, "other-1", [{ key: "o-one", commentId: "o1", author: "孙八" }]);
+  const { id } = await rangeCurrent(h, range, "r-one");
+
+  await assign(h, id, "钱七");
+  // 张三在同仓库的 PR 阶段,孙八在另一个范围审查。
+  for (const assignee of ["张三", "孙八"]) {
+    assert.equal((await h.api("PUT", `/findings/${id}/assignee`, { assignee })).status, 400);
+  }
+  const after = await rangeCurrent(h, range, "r-one");
+  assert.equal(after.assignee!.name, "钱七");
+  assert.equal(after.assignee!.assignedBy, PANEL_ADMIN_USERNAME);
+  assert.equal(after.lineAuthor!.name, "赵六");
+
+  // 后一轮才出现的行作者同样是候选。
+  await rangeRound(h, range, "range-2", [{ key: "r-new", commentId: "r3", author: "周九" }]);
+  await assign(h, id, "周九");
+  assert.equal((await rangeCurrent(h, range, "r-one")).assignee!.name, "周九");
+});
+
+test("范围审查增量评审推进之后,折叠到同一条评论的新行带着指派", async () => {
+  const h = await harness();
+  const range = await startRange(h);
+  await rangeRound(h, range, "range-1", RANGE);
+  const first = await rangeCurrent(h, range, "r-one");
+  await assign(h, first.id, "钱七");
+
+  await openStore(h.db.url).advanceRangeReview({
+    id: range,
+    comparisonSha: "range-2",
+    advancedBy: PANEL_ADMIN_USERNAME,
+    advancedAt: AT,
+  });
+  await rangeRound(h, range, "range-2", RANGE);
+
+  const second = await rangeCurrent(h, range, "r-one");
+  assert.notEqual(second.id, first.id);
+  assert.equal(second.assignee!.name, "钱七");
+  assert.equal((await rangeCurrent(h, range, "r-two")).assignee, null);
+  assert.equal(
+    (await h.api("PUT", `/findings/${first.id}/assignee`, { assignee: null })).status,
+    409,
+  );
+});
+
+test("同仓库 PR 阶段与范围审查阶段并存:指派、取消与推进互不影响", async () => {
+  // 两边同一个文件、同一个指纹、同一对行作者,只有评论与阶段不同。
+  const seeds = (prefix: string): Seed[] => [
+    { key: `${prefix}-one`, commentId: `${prefix}1`, author: "张三", fingerprint: "same" },
+    { key: `${prefix}-two`, commentId: `${prefix}2`, author: "李四" },
+  ];
+  const h = await harness(seeds("p"));
+  const range = await startRange(h);
+  await rangeRound(h, range, "range-1", seeds("r"));
+
+  await assign(h, (await current(h, "p-one")).id, "李四");
+  assert.equal((await rangeCurrent(h, range, "r-one")).assignee, null);
+
+  await rangeRound(h, range, "range-2", seeds("r"));
+  assert.equal((await rangeCurrent(h, range, "r-one")).assignee, null);
+  await assign(h, (await rangeCurrent(h, range, "r-one")).id, "李四");
+
+  await assign(h, (await current(h, "p-one")).id, null);
+  await round(h, seeds("p"));
+  assert.equal((await current(h, "p-one")).assignee, null);
+  assert.equal((await rangeCurrent(h, range, "r-one")).assignee!.name, "李四");
+});

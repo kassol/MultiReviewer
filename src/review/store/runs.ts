@@ -1478,6 +1478,7 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
         );
         // 指派也跟着交接。新行已有指派的不盖:发布没成的那一轮,新行在补发之前就看得见、
         // 指派得了,补发时才交接,人在这中间对新行做的指派比旧行那一份新。
+        // 已知边界:人在交接前取消了新行的指派,空值与「没指派过」分不开,旧行那份仍会抄回来。
         await orm.execute(
           sql`UPDATE ${finding}
                  SET (${columnName(finding.assignee)}, ${columnName(finding.assignedBy)},
