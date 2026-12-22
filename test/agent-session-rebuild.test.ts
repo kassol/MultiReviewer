@@ -179,6 +179,81 @@ test("同型号运行规格变化:空闲后重建一次,相同规格继续复用
   }
 });
 
+/** Pi 1.4.0 落下的一段会话条目(版本 3),原样抄自那一版的产出。系统提示里还没有 `model` 那一段。 */
+const PI_1_4_ENTRIES = [
+  { type: "model_change", id: "d42fb7a8", parentId: null, timestamp: "2026-12-22T04:14:07.934Z", provider: "gw", modelId: "m" },
+  { type: "thinking_level_change", id: "26ab42b9", parentId: "d42fb7a8", timestamp: "2026-12-22T04:14:07.934Z", thinkingLevel: "off" },
+  {
+    type: "message",
+    id: "58a41547",
+    parentId: "26ab42b9",
+    timestamp: "2026-12-22T04:14:07.956Z",
+    message: {
+      role: "system",
+      content: "",
+      sections: { preamble: "OLD-PREAMBLE", cwd: "<cwd>\n/tmp/old-root\n</cwd>" },
+      timestamp: 1797912847956,
+      toolsAdded: [{ name: "bg_old_tool", description: "旧版注册过、新版没有的工具", parameters: { type: "object", properties: {} } }],
+    },
+  },
+  {
+    type: "message",
+    id: "92320d20",
+    parentId: "58a41547",
+    timestamp: "2026-12-22T04:14:07.956Z",
+    message: { role: "user", content: [{ type: "text", text: "旧版里问的那句" }], timestamp: 1797912847955 },
+  },
+  {
+    type: "message",
+    id: "e4cb948e",
+    parentId: "92320d20",
+    timestamp: "2026-12-22T04:14:08.350Z",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "旧版里答的那句" }],
+      api: "openai-completions",
+      provider: "gw",
+      model: "m",
+      usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: "stop",
+      timestamp: 1797912847960,
+    },
+  },
+];
+
+test("升级前落下的会话条目照常重建:历史全在上下文里,系统提示与工具面换成当前这一份", async () => {
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness([
+    { text: "接着答", usage: { input: 11, output: 2 } },
+  ]);
+  try {
+    const store = openStore(h.db.url);
+    for (const entry of PI_1_4_ENTRIES) {
+      await store.appendAgentSessionEntry(sessionId, {
+        type: entry.type,
+        at: entry.timestamp,
+        entry,
+        usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 },
+      });
+    }
+    assert.equal(await droppedFromContext(h, cookie, sessionId), 0);
+    assert.equal((await send(h, cookie, sessionId, "c1", "接着说")).status, 202);
+    await requestsAtLeast(requests, 1);
+    await idle(h, cookie, sessionId);
+
+    const request = requests[0]!;
+    assert.deepEqual(request.messages.map((message) => message.role), ["system", "user", "assistant", "user"]);
+    assert.match(request.messages[1]!.content, /旧版里问的那句/);
+    assert.match(request.messages[2]!.content, /旧版里答的那句/);
+    assert.ok(!request.messages[0]!.content.includes("OLD-PREAMBLE"));
+    assert.match(request.messages[0]!.content, /You are a senior engineer in a continuing conversation/);
+    assert.ok(request.tools.includes("subagent"));
+    assert.ok(!request.tools.includes("bg_old_tool"));
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
 test("记录缺了中间一条:重建按截断续得下去,会话上报得出前几条不在上下文", async () => {
   const turns: StubTurn[] = [
     { text: "第一轮", usage: { input: 10, output: 2 } },

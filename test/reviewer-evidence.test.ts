@@ -7,11 +7,13 @@
  * 由 `reviewer-evidence-session.test.ts` 守。
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+// 包的 exports 不含这一份,按文件路径取:它是「可选功能有哪些」唯一的定义处。
+import { SUBAGENT_FEATURES } from "../node_modules/pi-subagents/src/shared/disabled-features.js";
 import { MODEL_API_KEY_ENV } from "../src/reviewer/env.ts";
 import {
   EVIDENCE_AGENT,
@@ -188,23 +190,22 @@ function toolCallHook(): (event: { toolName: string; input: Record<string, unkno
   return (event, ctx) => handler!(event, ctx);
 }
 
-test("工具边界钉死取证契约:intercomBridge 与 async 按契约改写,天花板按会话登记,别的工具不动(issue #262)", () => {
+test("工具边界钉死取证契约:async、cwd 与 options 按契约改写,天花板按会话 id 登记,别的工具不动(issue #262)", () => {
   const hook = toolCallHook();
   const ctx = { sessionManager: { getSessionFile: () => undefined, getSessionId: () => "session-hook" } };
 
-  // 模型显式要求开桥、走后台:两项都被改回契约值,任务本身原样保留。
+  // 模型显式要求走后台、改 options:都被改回契约值,任务本身原样保留。
   const evidence = {
     toolName: SUBAGENT_TOOL,
-    input: { agent: EVIDENCE_AGENT, task: "查调用方", intercomBridge: { mode: "always" }, async: true },
+    input: { agent: EVIDENCE_AGENT, task: "查调用方", async: true, options: { agentScope: "project", share: true } },
   };
   assert.equal(hook(evidence, ctx), undefined, "不拒调用,只改参数");
   assert.deepEqual(evidence.input, {
     agent: EVIDENCE_AGENT,
     task: "查调用方",
-    intercomBridge: { mode: "off" },
     async: false,
-    agentScope: "user",
     cwd: WORKTREE,
+    options: { agentScope: "user" },
   });
   assert.equal(ceilingRegistrations("session-hook").length, 1);
 
@@ -214,15 +215,15 @@ test("工具边界钉死取证契约:intercomBridge 与 async 按契约改写,�
   assert.deepEqual(plain.input, {
     agent: EVIDENCE_AGENT,
     task: "查调用方",
-    intercomBridge: { mode: "off" },
     async: false,
-    agentScope: "user",
     cwd: WORKTREE,
+    options: { agentScope: "user" },
   });
 
-  // 有会话文件时登记在文件路径名下:pi-subagents 查表用的就是它。
-  hook(plain, { sessionManager: { getSessionFile: () => "/tmp/s.jsonl", getSessionId: () => "id" } });
-  assert.equal(ceilingRegistrations("/tmp/s.jsonl").length, 1);
+  // 有会话文件时照样登记在 id 名下:pi-subagents 0.83 起只按 id 查表。
+  hook(plain, { sessionManager: { getSessionFile: () => "/tmp/s.jsonl", getSessionId: () => "id-with-file" } });
+  assert.equal(ceilingRegistrations("id-with-file").length, 1);
+  assert.equal(ceilingRegistrations("/tmp/s.jsonl").length, 0);
 
   // 别的工具的参数原样通过。
   const read = { toolName: "read", input: { path: "a.ts", async: true } };
@@ -246,25 +247,23 @@ test("工具边界钉死取证契约:intercomBridge 与 async 按契约改写,�
   assert.deepEqual(management.input, {
     agent: EVIDENCE_AGENT,
     task: "查",
-    intercomBridge: { mode: "off" },
     async: false,
-    agentScope: "user",
     cwd: WORKTREE,
+    options: { agentScope: "user" },
   });
   assert.equal(ceilingRegistrations("session-stripped").length, 1);
 });
 
 test("取证调用的发现范围与 cwd 钉死,并行扇出的键与管理入口一起剥掉(issue #328、#404、backlog #466)", () => {
-  const pinnedTop = { intercomBridge: { mode: "off" }, async: false, agentScope: "user", cwd: WORKTREE };
+  const pinnedTop = { async: false, cwd: WORKTREE, options: { agentScope: "user" } };
 
   // 单任务:模型要 project 范围、换目录,一律改回。
   assert.deepEqual(
-    pinSubagentCall({ agent: EVIDENCE_AGENT, task: "查", agentScope: "project", cwd: "/etc" }, WORKTREE),
+    pinSubagentCall({ agent: EVIDENCE_AGENT, task: "查", options: { agentScope: "project" }, cwd: "/etc" }, WORKTREE),
     { params: { agent: EVIDENCE_AGENT, task: "查", ...pinnedTop }, stripped: [] },
   );
 
-  // 并行扇出(pi-subagents 在本项目配置下整次打回)、管理动作与 workflow 脚本(钉不住发现
-  // 范围)都剥掉,调用照常只派那一个 agent;入参不被改写,钉好的那一份里一个都不剩。
+  // 并行扇出、换模型与上下文、往仓库写东西的几项、管理动作与 workflow 脚本都剥掉,调用照常只派那一个 agent;入参不被改写,钉好的那一份里一个都不剩。
   const fanout = {
     tasks: [{ agent: EVIDENCE_AGENT, task: "a", cwd: "../" }],
     chain: [{ parallel: [{ agent: EVIDENCE_AGENT, cwd: "/tmp" }] }],
@@ -273,7 +272,7 @@ test("取证调用的发现范围与 cwd 钉死,并行扇出的键与管理入�
   };
   for (const [key, value] of [
     ...Object.entries(fanout),
-    ...["action", "workflow", "workflowScript", "workflowScriptPath", "config"].map((k) => [k, "x"] as const),
+    ...["context", "model", "worktree", "output", "label", "action", "workflow", "intercomBridge"].map((k) => [k, "x"] as const),
   ]) {
     const params = { agent: EVIDENCE_AGENT, task: "查", [key]: value };
     const result = pinSubagentCall(params, WORKTREE);
@@ -356,14 +355,26 @@ test("取证 agent 不产 Finding,只交带 file:line 的证据", () => {
 });
 
 test("vendor 的 pi-subagents 在镜像里解析得到", () => {
-  const root = vendoredSubagentsPath();
-  const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
-    name: string;
-    pi?: { extensions?: unknown };
+  const entry = vendoredSubagentsPath();
+  // 给的是扩展入口文件,不是包根目录:给目录会连包里自带的 skill 与提示模板一起收进会话。
+  assert.ok(statSync(entry).isFile());
+  assert.match(entry, /\/pi-subagents\/bundle\/index\.js$/);
+});
+
+test("pi-subagents 的配置:前台、无父子通话,用不到的功能从注册起就关掉", () => {
+  const config = JSON.parse(read(install(), "extensions", "subagent", "config.json")) as {
+    asyncByDefault: unknown;
+    intercomBridge: unknown;
+    scheduledRuns: unknown;
+    enableSlashCommands: unknown;
+    disabledFeatures: string[];
   };
-  assert.equal(manifest.name, "pi-subagents");
-  // 它是一个 pi 包,整个目录交给资源加载器即可发现其中的扩展。
-  assert.ok(manifest.pi?.extensions);
+  assert.equal(config.asyncByDefault, false);
+  assert.deepEqual(config.intercomBridge, { mode: "off" });
+  assert.deepEqual(config.scheduledRuns, { enabled: false });
+  assert.equal(config.enableSlashCommands, false);
+  // 上游新增一项可选功能时这里红:要么关掉它,要么写明为什么留着。
+  assert.deepEqual([...config.disabledFeatures].sort(), Object.keys(SUBAGENT_FEATURES).sort());
 });
 
 /**

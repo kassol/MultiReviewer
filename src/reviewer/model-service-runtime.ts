@@ -554,17 +554,20 @@ async function supplementModelsDev(
  * beta 头——这一位只对官方 Anthropic 地址成立,自定义地址后面的兼容网关不认它,整轮请求
  * 400。Pi 0.86.0 的 `supportsMidConvoSystemMessages` 同律(issue #403):提示在会话途中变了
  * (Agent 会话重建)时 Pi 据它发原生的会话途中 system 消息,剥掉即退回整段替换开头那份提示,
- * 哪家网关都认。目录里其余 compat(adaptive thinking 等)照抄;剥完一项不剩就当没有。
+ * 哪家网关都认。`allowedFallbackModels`(1.11.0 的 `claude-fable-5-2` 带着)让请求多一项
+ * `fallbacks` 与服务端回退的 beta 头,同样只有官方地址认。目录里其余 compat(adaptive thinking 等)照抄;剥完一项不剩就当没有。
  */
 function gatewayCompat(compat: RuntimeModelCompat | undefined): RuntimeModelCompat | undefined {
   if (compat === undefined) return undefined;
   const {
     supportsMidConvoEffort: _effort,
     supportsMidConvoSystemMessages: _system,
+    allowedFallbackModels: _fallbacks,
     ...rest
   } = compat as RuntimeModelCompat & {
     supportsMidConvoEffort?: boolean;
     supportsMidConvoSystemMessages?: boolean;
+    allowedFallbackModels?: unknown;
   };
   return Object.keys(rest).length === 0 ? undefined : (rest as RuntimeModelCompat);
 }

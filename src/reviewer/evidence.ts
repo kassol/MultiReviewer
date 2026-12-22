@@ -15,9 +15,8 @@
  * - **spawn 预算**:`PI_SUBAGENT_MAX_SPAWNS_PER_SESSION` 限一个 Reviewer 子进程一次会话
  *   累计派几次取证(即每批每模型),取证是针对存疑 Finding 的定向动作,一批派太多次就是在
  *   滥派;它的值是审查策略的一格(issue #258),默认 3,随运行计划在开跑时冻结、经
- *   `ReviewerRequest.maxEvidenceCallsPerBatch` 进到这里。一次调用只派一个 agent:顶层
- *   `tasks` / `chain` 在本项目的配置下被 pi-subagents 打回,放行清单也不收它们,单次调用
- *   内的扇出因此不存在,不另设上限(backlog #466)。
+ *   `ReviewerRequest.maxEvidenceCallsPerBatch` 进到这里。一次调用只派一个 agent:放行
+ *   清单不收 `tasks`,单次调用内的扇出因此不存在,不另设上限(backlog #466)。
  *
  * 子会话与 Reviewer 同模型同凭据同思考档位。pi-subagents 0.65 起前台子代理是 Reviewer
  * 子进程内的原生 `AgentSession`(issue #262,ADR 0021 附记),不再另起 pi 进程;但它的模型
@@ -28,9 +27,12 @@
  * 前台子会话与父会话同进程带来一道新的扩权口子:pi-subagents 的 intercom 桥默认开着
  * (`intercomBridge.mode: "always"`),会给子会话追加 `contact_supervisor` 工具——它是父子
  * 会话通话用的,不在只读四件套里,能力天花板也拦不住它(它由子会话的运行时钩子注册,
- * 不走 `tools` 允许清单)。两处一起关:`config.json` 把桥关掉,而这份 config 只在扩展注册时
- * 读一次,所以铺装必须在扩展首次加载之前;调用参数又能整份覆盖这份 config,因此
- * `subagentContractExtension` 在工具边界把覆盖钉死。
+ * 不走 `tools` 允许清单)。`config.json` 把桥关掉,而这份 config 只在扩展注册时读一次,所以
+ * 铺装必须在扩展首次加载之前。0.91 起桥不再有逐次覆盖,调用参数里没有这一格。
+ *
+ * 0.91 把一个大工具拆成 `subagent`、八个管理工具与一批按需加载的少用工具。会话的 `tools`
+ * 允许清单只列 `subagent`,其余的 Pi 一概不注册,这是主防线;`config.json` 另关掉定时、斜杠
+ * 命令与全部可选功能,多数少用工具因此在 pi-subagents 那一侧就不存在。
  *
  * 子会话的 token 用量不在这里读(issue #260):pi-subagents 把子会话的汇总 Usage 挂在
  * `subagent` 工具返回上,Pi 父会话的 `getSessionStats` 按 toolResult 消息一并累加,
@@ -42,8 +44,7 @@
  * 一层,`installEvidenceKit` 是取证在它上面的那一薄层;会话那一层在 `session-subagent.ts`。
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { findPackageJSON } from "node:module";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
@@ -137,10 +138,13 @@ export function registerSubagentCeiling(sessionId: string, agent: string): void 
   );
 }
 
-/** vendor 进镜像的 pi-subagents 包根目录。它是一个 pi 包,整个目录交给资源加载器。 */
+/**
+ * vendor 进镜像的 pi-subagents 扩展入口。给的是入口文件而不是包根目录:给目录时 Pi 按 pi 包
+ * 加载,连它自带的 skill 与提示模板一起收进会话——那些写的是派本项目没有的 agent,正文又在
+ * `read` 圈定的根之外,模型只看得见名字。
+ */
 export function vendoredSubagentsPath(): string {
-  // 包入口自 0.81 起在 bundle/ 下,由包清单定位根目录,不依赖入口文件的层级。
-  return dirname(findPackageJSON("pi-subagents", import.meta.url)!);
+  return fileURLToPath(import.meta.resolve("pi-subagents"));
 }
 
 /**
@@ -263,6 +267,35 @@ export default function (pi) {
 }
 
 /**
+ * pi-subagents 的配置。前两项是契约(前台、无父子通话),其余把用不到的功能从注册起就关掉。
+ * 功能名写错或上游改名时 pi-subagents 拒绝加载这份配置,升级当场看得见。
+ */
+const SUBAGENT_CONFIG = {
+  asyncByDefault: false,
+  intercomBridge: { mode: "off" },
+  scheduledRuns: { enabled: false },
+  enableSlashCommands: false,
+  disabledFeatures: [
+    "agent-management",
+    "watchdog",
+    "panes",
+    "missions",
+    "lane-management",
+    "spawn-budget-grants",
+    "preflight",
+    "lane-metadata",
+    "gates",
+    "usage-budgets",
+    "tool-budgets",
+    "control-overrides",
+    "extension-bindings",
+    "external-machines",
+    "session-sharing",
+    "workflow-scripts",
+  ],
+} as const;
+
+/**
  * 把一个子代理铺进这个会话的临时 agentDir,并设好它的 spawn 预算环境变量
  * (issue #226、#358)。取证与 Agent 会话的子代理共用这一份:按 agent 名区分的是 agent
  * 定义与它的只读工具扩展,其余几样两条链路逐字相同。
@@ -290,7 +323,8 @@ export function installSubagentKit(options: {
   process.env.PI_SUBAGENTS_TEMP_ROOT = agentDir;
   writeFileSync(
     join(agentDir, "settings.json"),
-    JSON.stringify({ subagents: { disableBuiltins: true } }, null, 2),
+    // 子会话读的是这一份设置,缓存保温与父会话同样关着(`prepareAgentRuntime`)。
+    JSON.stringify({ cacheWarming: "off", subagents: { disableBuiltins: true } }, null, 2),
   );
   // 一律前台跑(Run 49 实测):异步派单只回一个任务 id,模型轮询不到结果就把同一
   // 主张重跑一遍——双倍花销,而且异步那次的 transcript 不在返回里,过程与用量都进不了
@@ -301,7 +335,7 @@ export function installSubagentKit(options: {
   mkdirSync(join(agentDir, "extensions", "subagent"), { recursive: true });
   writeFileSync(
     join(agentDir, "extensions", "subagent", "config.json"),
-    JSON.stringify({ asyncByDefault: false, intercomBridge: { mode: "off" } }, null, 2),
+    JSON.stringify(SUBAGENT_CONFIG, null, 2),
   );
   writeFileSync(
     join(agentDir, "models.json"),
@@ -346,45 +380,28 @@ export function installEvidenceKit(options: {
 }
 
 /**
- * 取证调用参数里不归模型定的两项(issue #262)。`intercomBridge` 是 pi-subagents 的
- * 逐次覆盖:给了就整份替换 config 里的桥配置,`mode: "always"` 会把 `contact_supervisor`
- * 加回子会话;`async` 决定前台还是后台,后台那次的过程与用量进不了轨迹。
- */
-const EVIDENCE_PINNED_PARAMS = { intercomBridge: { mode: "off" }, async: false } as const;
-
-/**
- * 取证调用放行的参数(issue #328):派单与超时要用的几项,加上钉死的四项。其余一律剥掉——
- * `action`(能新建或改写 agent 定义)、`workflow` / `workflowScript*`(子任务各自带发现范围与
- * cwd,钉不到)这类入口在关掉 `denyExtensions` 之后都能把仓库里的扩展带进 Reviewer 进程。
- * 并行扇出的 `tasks` / `chain` / `concurrency` 也不放(backlog #466):pi-subagents 0.71 起
- * 它们只在 `disabledFeatures` 含 `workflow-scripts` 时才被接受,本项目的 config 不写这一项,
- * 带上只会整次被打回。一次调用只派一个 agent。
- * 放行清单比拦截清单短,pi-subagents 加了新参数也默认不放。
+ * 取证调用放行的参数(issue #328):派单与超时要用的三项。其余一律剥掉——`tasks` 会在一次
+ * 调用里扇出(backlog #466),`context: "fork"` 把父会话的历史带进子会话,`model` 换掉本轮
+ * 固定的模型,`worktree` / `output` 往被审仓库里写东西。放行清单比拦截清单短,pi-subagents
+ * 加了新参数也默认不放。
  *
- * 剥掉而不是整次打回(issue #404):模型看得到 pi-subagents 工具的 schema,第一次调用
- * 常带上几个清单外的键,打回之后它去掉那几项重试一遍就过——一次往返白花。被剥的键到不了
- * pi-subagents,与打回等价。
+ * 剥掉而不是整次打回(issue #404):打回之后模型去掉那几项重试一遍就过,一次往返白花。
+ * 这道只管得到 schema 里有的键:0.91 的顶层不收未声明的键,`intercomBridge`、顶层
+ * `agentScope` 这类由 Pi 的参数校验先拒,走不到这里。
  */
-const EVIDENCE_CALL_KEYS = new Set([
-  "agent",
-  "task",
-  "timeoutMs",
-  "maxRuntimeMs",
-  "toolTimeoutMs",
-  "agentScope",
-  "cwd",
-  "intercomBridge",
-  "async",
-]);
+const SUBAGENT_CALL_KEYS = new Set(["agent", "task", "timeoutMs"]);
+
+/** 由我们写死的那几项:模型给了什么都换掉,不算剥掉的键。 */
+const SUBAGENT_PINNED_KEYS = new Set(["async", "cwd", "options"]);
 
 /**
  * 一次取证调用钉成契约形状(issue #262、#328、#404)。纯函数:给出钉好的参数,与被剥掉的
  * 那些键名。
  *
- * 钉四项:`intercomBridge` 与 `async` 见上;`agentScope` 钉 `user`,发现只读 agentDir——
- * 默认 `both` 时仓库 `.pi/agents` 里同名的 `evidence.md` 优先,带上 `extensions` 就是在
- * Reviewer 进程里跑仓库的代码;`cwd` 钉工作副本——cwd 决定项目发现从哪读,也是子会话的
- * 工作目录。清单外的键剥掉:调用照常派出,那几项到不了 pi-subagents。
+ * 钉三项:`async` 钉前台,后台那次的过程与用量进不了轨迹;`cwd` 钉工作副本——它决定项目
+ * 发现从哪读,也是子会话的工作目录;`options` 整份由这里写,只有 `agentScope: "user"`,发现
+ * 只读 agentDir——默认 `both` 时仓库 `.pi/agents` 里同名的 `evidence.md` 优先,带上
+ * `extensions` 就是在 Reviewer 进程里跑仓库的代码。
  */
 export function pinSubagentCall(
   params: Readonly<Record<string, unknown>>,
@@ -393,11 +410,11 @@ export function pinSubagentCall(
   const stripped: string[] = [];
   const kept: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(params)) {
-    if (EVIDENCE_CALL_KEYS.has(key)) kept[key] = value;
-    else stripped.push(key);
+    if (SUBAGENT_CALL_KEYS.has(key)) kept[key] = value;
+    else if (!SUBAGENT_PINNED_KEYS.has(key)) stripped.push(key);
   }
   return {
-    params: { ...kept, ...EVIDENCE_PINNED_PARAMS, agentScope: "user", cwd: worktreePath },
+    params: { ...kept, async: false, cwd: worktreePath, options: { agentScope: "user" } },
     stripped,
   };
 }
@@ -411,9 +428,8 @@ export function pinSubagentCall(
  * 这一层不再校验。被剥的键在审查轨迹上照样看得见:轨迹记的 `args` 取自
  * `tool_execution_start`,而那一帧带的是模型写下的原始参数,在这道钩子之前就发出去了。
  *
- * 天花板挂在这里而不是会话启动时:pi-subagents 派出前按「当前会话 id」查表,而这个 id
- * 在 `tool_call` 的 ctx 里就是它查表用的那一个(有会话文件用文件路径,内存会话用 id),
- * 在派出之前登记就一定查得到。能力天花板管不到另外两项:天花板筛的是 `tools` 允许清单
+ * 天花板挂在这里而不是会话启动时:pi-subagents 派出前按 `ctx.sessionManager.getSessionId()`
+ * 查表(0.83 起一律是 id,按会话文件路径登记的查不到),在派出之前登记就一定查得到。能力天花板管不到另外两项:天花板筛的是 `tools` 允许清单
  * 与 agent 名,而 `contact_supervisor` 由子会话的运行时钩子按桥的开关注册,不经允许清单。
  */
 export function subagentContractExtension(
@@ -435,17 +451,14 @@ export function subagentContractExtension(
             reason: `subagent has no ${pinned.stripped.join(", ") || "management"} action here; call it with agent "${agent}" and task`,
           };
         }
-        registerSubagentCeiling(
-          ctx.sessionManager.getSessionFile() ?? ctx.sessionManager.getSessionId(),
-          agent,
-        );
+        registerSubagentCeiling(ctx.sessionManager.getSessionId(), agent);
         for (const key of Object.keys(input)) delete input[key];
         Object.assign(input, pinned.params);
         return undefined;
       });
       pi.on("tool_result", (event) => {
         if (event.toolName !== SUBAGENT_TOOL || event.isError) return undefined;
-        const full = fullSubagentOutput(event.content, event.details);
+        const full = fullSubagentOutput(event.details);
         return full === undefined ? undefined : { content: [{ type: "text", text: full }] };
       });
     },
@@ -453,20 +466,17 @@ export function subagentContractExtension(
 }
 
 /**
- * pi-subagents 0.77 起前台单派的结果超过 2000 字时,工具正文只留前 2000 字加一行
- * `Full output: <宿主 tmp 路径>`(`src/runs/shared/single-output.js` 的 `capInlineOutput`),而父会话的
- * `read` 圈在工作副本或会话根里,读不到那个文件。被截的那一种换回 `details.results[0].finalOutput`
- * 全文(本项目的调用形状下它就是截断前的正文),与 0.76 的行为一致;其余原样不动。
+ * 前台单派成功时交给父会话的正文:一律换成 `details.results[0].finalOutput`,即子代理的报告
+ * 全文。pi-subagents 自己给的正文有两处用不得——超过 2000 字时只留前 2000 字加一行
+ * `Full output: <宿主 tmp 路径>`(0.77 起),而父会话的 `read` 读不到那个文件;末尾另有一块
+ * 「要续跑就调 `subagent_resume`」(0.91 起),会话里没有那个工具。
  */
-function fullSubagentOutput(content: unknown, details: unknown): string | undefined {
+function fullSubagentOutput(details: unknown): string | undefined {
   const results = (details as { results?: unknown } | null)?.results;
   if (!Array.isArray(results) || results.length !== 1) return undefined;
   const finalOutput = (results[0] as { finalOutput?: unknown } | null)?.finalOutput;
   if (typeof finalOutput !== "string") return undefined;
-  const blocks = Array.isArray(content) ? content : [];
-  const text = blocks.length === 1 ? (blocks[0] as { type?: unknown; text?: unknown }).text : undefined;
-  if (typeof text !== "string" || text === finalOutput || !text.includes("\nFull output: ")) return undefined;
-  return finalOutput;
+  return finalOutput === "" ? "(no output)" : finalOutput;
 }
 
 /**

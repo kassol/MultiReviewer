@@ -471,6 +471,9 @@ export async function prepareAgentRuntime(options: {
     // 60、60、60、60 秒,累计约 362 秒,超过子进程 5 分钟的静默判死阈值——重试的开始与
     // 结束因此各发一次心跳(`streamHeartbeat`);用量与配额类报错 Pi 判为不可重试,不会白等。
     retry: { enabled: true, maxRetries: 10 },
+    // Pi 默认在两次请求之间(空闲时最长 30 分钟)重发请求保住提示缓存,每次都花钱。注册的
+    // 运行模型不带缓存时长,今天走不到;写死是不跟着上游的默认值变。
+    cacheWarming: "off",
   });
   const resourceLoader = new DefaultResourceLoader({
     cwd: options.worktreePath,

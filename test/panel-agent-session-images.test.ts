@@ -28,7 +28,7 @@ import {
   startPanelHarness,
   type PanelHarness,
 } from "./support/panel-harness.ts";
-import { pngBytes, pngSize } from "./support/png.ts";
+import { imageMimeType, imageSize, pngBytes, pngSize } from "./support/png.ts";
 import { putGlobalSettings } from "./support/store-seed.ts";
 
 const PASSWORD = "agent-session-image-password";
@@ -174,13 +174,22 @@ test("传一张图:文件落 data 目录,库里只有路径与 mimeType,取图�
   assert.deepEqual(await missing.json(), { error: "没有这张图片" });
 });
 
-test("超过 2000px 的图按 Pi 的缩放默认缩到阈值内再落盘", async () => {
+test("超过 2000px 的图缩到阈值内再落盘:换了格式时扩展名、库里与取图的类型都跟着字节走", async () => {
   const { h, cookie, sessionId } = await startImageHarness();
   const image = await uploaded(h, cookie, sessionId, pngBytes(2400, 1200));
   // 长边缩到 2000,比例不变。
   assert.deepEqual({ width: image.width, height: image.height }, { width: 2000, height: 1000 });
-  const path = join(imageDir(h, sessionId), `${image.imageId}.${image.mimeType === "image/png" ? "png" : "jpg"}`);
-  assert.deepEqual(pngSize(readFileSync(path)), { width: 2000, height: 1000 });
+  // Pi 1.5 起先取体积小的那种编码:传的是 PNG,这一张缩完是 JPEG。
+  const row = await openStore(h.db.url).getAgentSessionImage(sessionId, image.imageId);
+  assert.ok(row);
+  const bytes = readFileSync(row.path);
+  assert.equal(imageMimeType(bytes), "image/jpeg");
+  assert.equal(image.mimeType, "image/jpeg");
+  assert.equal(row.mimeType, "image/jpeg");
+  assert.equal(row.path, join(imageDir(h, sessionId), `${image.imageId}.jpg`));
+  assert.deepEqual(imageSize(bytes), { width: 2000, height: 1000 });
+  const fetched = await as(h, cookie, "GET", `/agent-sessions/${sessionId}/images/${image.imageId}`);
+  assert.equal(fetched.headers.get("content-type"), "image/jpeg");
 });
 
 test("一条消息最多带四张图:第 5 张被拒,认不出的图片 id 也被拒", async () => {

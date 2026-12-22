@@ -22,7 +22,7 @@ import { openStore } from "../src/review/store/index.ts";
 import { MISSING_IMAGE_TEXT } from "../src/reviewer/session-images.ts";
 import { disposeAgentSessions } from "../src/webhook/agent-session.ts";
 import { GITEA_REPO, type PanelHarness } from "./support/panel-harness.ts";
-import { pngBytes, pngSize } from "./support/png.ts";
+import { imageMimeType, imageSize, pngBytes, pngSize } from "./support/png.ts";
 import { frameReader } from "./support/sse.ts";
 import { type StubTurn } from "./support/model-stub.ts";
 import {
@@ -255,12 +255,40 @@ test("带图的消息:base64 进了模型请求,记录里只剩文件引用", as
   }
 });
 
-/** 上传一张 24×16 的 PNG,回它的图片 id。带图的几条用例共用这一件。 */
-async function uploadImage(h: PanelHarness, cookie: string, sessionId: number): Promise<string> {
+test("缩放换了格式的图:发给模型的 media type 与真实字节一致", async () => {
+  const turns: StubTurn[] = [{ text: "看到了", usage: { input: 40, output: 8 } }];
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness(turns, {
+    input: ["text", "image"],
+  });
+  try {
+    const imageId = await uploadImage(h, cookie, sessionId, pngBytes(2400, 1200));
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE, undefined, [imageId])).status, 202);
+    await messagesAtLeast(h.db.url, sessionId, 2);
+    await idle(h, cookie, sessionId);
+
+    const image = requests[0]!.messages.find((message) => message.role === "user")?.images?.[0];
+    assert.ok(image);
+    const sent = Buffer.from(image.data, "base64");
+    assert.equal(imageMimeType(sent), "image/jpeg");
+    assert.equal(image.mimeType, "image/jpeg");
+    assert.deepEqual(imageSize(sent), { width: 2000, height: 1000 });
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+/** 上传一张图(默认 24×16 的 PNG),回它的图片 id。带图的几条用例共用这一件。 */
+async function uploadImage(
+  h: PanelHarness,
+  cookie: string,
+  sessionId: number,
+  bytes: Buffer = pngBytes(24, 16),
+): Promise<string> {
   const upload = await fetch(`${h.serverUrl}/api/agent-sessions/${sessionId}/images`, {
     method: "POST",
     headers: { cookie, "content-type": "image/png" },
-    body: pngBytes(24, 16),
+    body: bytes,
   });
   const text = await upload.text();
   assert.equal(upload.status, 201, text);

@@ -164,14 +164,20 @@ test("取证真跑一遍:文件内容回到子会话的模型请求,过程嵌进
   assert.equal(requests.length, 4, "父会话两次、子会话两次,多一次都是多派");
 
   // 父会话的两次请求带着取证工具与 report_finding;子会话的工具面恰是只读四件套——
-  // 取证工具、report_finding 与 pi-subagents 自己的 contact_supervisor / bg_wait 一个都
+  // 取证工具、report_finding 与 pi-subagents 自己的 contact_supervisor / subagent_wait 一个都
   // 不在。单层靠工具面构造出来,不靠深度计数(issue #262)。
   const [parentFirst, childFirst, childSecond, parentSecond] = requests;
-  assert.ok(parentFirst!.tools.includes(SUBAGENT_TOOL));
-  // pi-subagents 0.71 起 subagent 可改为经 subagents_enable 按需加载;Reviewer 必须一开始
-  // 就拿得到 subagent,加载器不能出现在工具面上。
-  assert.ok(!parentFirst!.tools.includes("subagents_enable"));
-  assert.ok(parentFirst!.tools.includes("report_finding"));
+  // 父会话的工具面整份比对:0.91 注册的另外八个管理工具、contact_supervisor 与 tool_search
+  // 一个都不在,而 subagent 一开始就拿得到。
+  assert.deepEqual([...parentFirst!.tools].sort(), [
+    "find",
+    "git",
+    "grep",
+    "ls",
+    "read",
+    "report_finding",
+    SUBAGENT_TOOL,
+  ]);
   assert.deepEqual([...childFirst!.tools].sort(), ["find", "grep", "ls", "read"]);
 
   // 子会话第二次请求里那条工具返回就是文件内容:证明 read 真读到了工作副本。
@@ -181,7 +187,8 @@ test("取证真跑一遍:文件内容回到子会话的模型请求,过程嵌进
   // 父会话第二次请求里那条工具返回是子会话交回的报告。
   const evidenceResult = parentSecond!.messages.find((m) => m.role === "tool");
   assert.ok(evidenceResult, "父会话第二次请求没带取证的返回");
-  assert.ok(evidenceResult.content.includes(`${TARGET_FILE}:1`), evidenceResult.content);
+  // 恰是报告全文:pi-subagents 在末尾附的「要续跑就调 subagent_resume」不能留给模型。
+  assert.equal(evidenceResult.content, `${TARGET_FILE}:1 写着 ${TARGET_CONTENT.trim()}`);
 
   // 子会话的过程嵌在派出它的那次调用下面(issue #227)。
   const evidence = events.filter(
@@ -216,7 +223,7 @@ test("子代理报告超过 2000 字时父会话收到全文,不是截断加宿�
   const evidenceResult = requests[3]!.messages.find((m) => m.role === "tool");
   assert.ok(evidenceResult, "父会话第二次请求没带取证的返回");
   assert.ok(evidenceResult.content.includes(tail), "报告尾部没回到父会话");
-  assert.ok(!evidenceResult.content.includes("Full output:"), evidenceResult.content.slice(-300));
+  assert.equal(evidenceResult.content, report, "模型看到的恰是报告全文");
   const call = events.find(
     (event): event is Extract<ReviewerEvent, { kind: "tool_call" }> =>
       event.kind === "tool_call" && event.tool === SUBAGENT_TOOL,
@@ -399,7 +406,98 @@ test("不给上限时沿用默认 3,同一批第 2 次取证照常派出", async
   for (const call of calls) assert.equal(call.isError, false, `取证被拒: ${call.error}`);
 });
 
-test("模型显式开桥、要求后台:子会话仍是前台的只读四件套,证据照常带回(issue #262)", async () => {
+/**
+ * pi-subagents 0.91 注册的其余工具:八个管理工具、父子通话、内部派发,以及经 tool_search
+ * 按需加载的少用工具。允许清单只列 subagent,这些 Pi 一概不该认。
+ */
+const CLOSED_TOOLS = [
+  "subagent_agents",
+  "subagent_status",
+  "subagent_steer",
+  "subagent_resume",
+  "subagent_stop",
+  "subagent_wait",
+  "subagent_reply",
+  "subagent_workflow",
+  "contact_supervisor",
+  "subagent_launch",
+  "tool_search",
+  "codemode",
+  "subagent_schedule",
+  "subagent_mission",
+  "subagent_lane",
+  "subagent_worktree",
+  "subagent_agent_edit",
+  "subagent_refine",
+  "subagent_watchdog",
+  "subagent_inspector",
+  "subagent_project",
+  "subagent_spawn_budget",
+  "subagent_child_command",
+  "subagent_dismiss",
+];
+
+test("pi-subagents 的其余工具硬调也调不动:逐个回 not found", async () => {
+  const { outcome, events, requests } = await reviewWithStub([
+    { toolCalls: CLOSED_TOOLS.map((name) => ({ name, args: {} })), usage: { input: 20, output: 5 } },
+    { text: "没有这些工具,收尾", usage: { input: 10, output: 3 } },
+  ]);
+
+  assert.equal(outcome.failure, undefined, `Reviewer 失败: ${outcome.failure}`);
+  assert.equal(requests.length, 2, "一个子会话都不该起");
+  for (const name of CLOSED_TOOLS) {
+    const call = events.find((event) => event.kind === "tool_call" && event.tool === name);
+    assert.ok(call?.kind === "tool_call", `轨迹里没有 ${name}`);
+    assert.equal(call.isError, true, name);
+    assert.match(call.error ?? "", new RegExp(`Tool ${name} not found`));
+  }
+  // 硬调之后工具面也没有多出什么。
+  assert.deepEqual(requests[1]!.tools, requests[0]!.tools);
+});
+
+test("schema 之外的参数由 Pi 先拒:开桥与顶层 agentScope 都起不了子会话", async () => {
+  const { outcome, events, requests } = await reviewWithStub([
+    {
+      toolCalls: [{ intercomBridge: { mode: "always" } }, { agentScope: "project" }].map((extra) => ({
+        name: SUBAGENT_TOOL,
+        args: { agent: EVIDENCE_AGENT, task: "查", ...extra },
+      })),
+      usage: { input: 20, output: 5 },
+    },
+    { text: "收尾", usage: { input: 10, output: 3 } },
+  ]);
+
+  assert.equal(outcome.failure, undefined, `Reviewer 失败: ${outcome.failure}`);
+  assert.equal(requests.length, 2);
+  const calls = evidenceCalls(events);
+  assert.equal(calls.length, 2);
+  for (const call of calls) assert.match(call.error ?? "", /unknown field/);
+});
+
+test("Reviewer 的系统提示写出模型名与服务名,不带地址与凭据", async () => {
+  const stub = await startModelStub([{ text: "没有问题", usage: { input: 10, output: 2 } }]);
+  try {
+    const outcome = await createPiReviewer({
+      runtimeModel: runtimeModel(stub.baseUrl),
+      apiKey: "stub-key-7c1e",
+    }).review({
+      range: { baseSha: "aaa", headSha: "bbb", files: ["src.ts"] },
+      worktreePath: worktree(),
+      commentable: { "src.ts": [{ start: 1, end: 1 }] },
+      history: [],
+    });
+    assert.equal(outcome.failure, undefined, `Reviewer 失败: ${outcome.failure}`);
+    const text = stub.requests[0]!.messages.map((message) => message.content).join("\n");
+    // Pi 1.9.1 起自定义系统提示也带这一段。
+    assert.match(text, /<model>\nYou are powered by the model Stub Model \(id: stub-model, provider: stub\)\.\n<\/model>/);
+    assert.ok(!text.includes("stub-key-7c1e"));
+    assert.ok(!text.includes(new URL(stub.baseUrl).host));
+  } finally {
+    await stub.close();
+  }
+});
+
+test("模型要求后台、换上下文与模型、往 options 里塞覆盖:子会话仍是前台的只读四件套,证据照常带回(issue #262)", async () => {
   const [first, childRead, childReport, parentLast] = evidenceTurns(PLAIN_USAGE);
   const { outcome, events, requests } = await reviewWithStub([
     {
@@ -409,10 +507,14 @@ test("模型显式开桥、要求后台:子会话仍是前台的只读四件套,
         args: {
           agent: EVIDENCE_AGENT,
           task: `读 ${TARGET_FILE},把第 1 行原样带回来`,
-          // 两项都是 pi-subagents 的逐次覆盖:开桥会给子会话加 contact_supervisor,后台
-          // 那次的过程与用量进不了轨迹。工具边界把它们改回契约值。
-          intercomBridge: { mode: "always" },
+          // 都是 schema 里有的键,Pi 放行:后台那次的过程与用量进不了轨迹,fork 会带上父会话
+          // 的历史,share 会把会话传到外面。工具边界剥掉它们,options 整份换成契约值。
           async: true,
+          context: "fork",
+          model: "other/model",
+          worktree: true,
+          output: "report.md",
+          options: { agentScope: "project", share: true, machine: "local" },
         },
       },
     },
@@ -425,6 +527,8 @@ test("模型显式开桥、要求后台:子会话仍是前台的只读四件套,
   assert.equal(requests.length, 4, "前台一次取证就是父两次、子两次");
   assert.deepEqual([...requests[1]!.tools].sort(), ["find", "grep", "ls", "read"]);
   assert.deepEqual([...requests[2]!.tools].sort(), ["find", "grep", "ls", "read"]);
+  assert.equal(requests[1]!.model, "stub-model");
+  assert.ok(!JSON.stringify(requests[1]!.messages).includes("You are a code reviewer"), "父会话的历史进了子会话");
   const evidence = evidenceCalls(events);
   assert.equal(evidence.length, 1);
   assert.equal(evidence[0]!.isError, false, `取证被拒: ${evidence[0]!.error}`);
@@ -636,7 +740,7 @@ test("仓库自带同名 evidence 定义、模型要 project 范围并换 cwd:�
       ...first!,
       toolCall: {
         name: SUBAGENT_TOOL,
-        args: { agent: EVIDENCE_AGENT, task: `读 ${TARGET_FILE}`, agentScope: "project", cwd: elsewhere },
+        args: { agent: EVIDENCE_AGENT, task: `读 ${TARGET_FILE}`, options: { agentScope: "project" }, cwd: elsewhere },
       },
     },
     childRead!,

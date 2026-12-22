@@ -95,7 +95,7 @@ function piProviderCatalog(provider: PiRuntimeProvider): PiProviderCatalog {
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
       // 内置表里这两项可能是 null(如 opus-4-5 的 thinkingLevelMap),null 即没有。
-      ...(model.thinkingLevelMap == null ? {} : { thinkingLevelMap: model.thinkingLevelMap }),
+      ...(model.thinkingLevelMap == null ? {} : { thinkingLevelMap: model.thinkingLevelMap as RuntimeThinkingLevelMap }),
       ...(model.compat == null ? {} : { compat: model.compat }),
     })),
   };

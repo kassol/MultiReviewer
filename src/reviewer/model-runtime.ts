@@ -22,7 +22,11 @@ type RegisterProviderModel = Extract<
  * 靠 `compat.forceAdaptiveThinking` 在启用思考时走 adaptive 而不是 budget。缺了它们,
  * 对 anthropic 协议的最小真实推理与 Review Run 会被这类模型以 400 拒掉。
  */
-export type RuntimeThinkingLevelMap = NonNullable<RegisterProviderModel["thinkingLevelMap"]>;
+type PiThinkingLevelMap = NonNullable<RegisterProviderModel["thinkingLevelMap"]>;
+// Pi 1.11 的键类型带显式 `undefined`;快照与覆盖是 JSON,没有这个值。
+export type RuntimeThinkingLevelMap = {
+  [Level in keyof PiThinkingLevelMap]?: Exclude<PiThinkingLevelMap[Level], undefined>;
+};
 export type RuntimeModelCompat = NonNullable<RegisterProviderModel["compat"]>;
 
 export const CACHE_DIR_ENV = "MULTIREVIEWER_CACHE_DIR";

@@ -22,7 +22,7 @@ import {
   validateMinimalInference,
   type DiscoveredModel,
 } from "../src/reviewer/model-service-runtime.ts";
-import { isolatedPinnedModelRuntime } from "../src/reviewer/model-runtime.ts";
+import { isolatedPinnedModelRuntime, type RuntimeModelCompat } from "../src/reviewer/model-runtime.ts";
 import { applyModelSpecOverrides, validModelSpecOverrides } from "../src/reviewer/model-spec-overrides.ts";
 import { stubFetch } from "./support/stub-fetch.ts";
 
@@ -732,7 +732,8 @@ test("自定义服务按全目录命中 deepseek-v4.1-flash:容量与思考档�
     const synthesized = synthesizeRuntimeModel(candidate, model);
     assert.equal(synthesized.ok, true);
     if (!synthesized.ok) return;
-    assert.deepEqual(supportedThinkingLevels(synthesized.value.runtime), ["low", "high", "max"]);
+    // Pi 1.11 的 Qwen Token Plan 各行不再把 off 标成不可用,多数票因此多出「关闭思考」。
+    assert.deepEqual(supportedThinkingLevels(synthesized.value.runtime), ["off", "low", "high", "max"]);
     assert.equal(
       stub.calls.length,
       1,
@@ -768,6 +769,7 @@ test("自定义服务的 OpenAI、Anthropic、Google 精确 ID 继续采用各�
       const compat: Record<string, unknown> = { ...expected.compat };
       delete compat.supportsMidConvoEffort;
       delete compat.supportsMidConvoSystemMessages;
+      delete compat.allowedFallbackModels;
       assert.deepEqual(fields.compat, Object.keys(compat).length === 0 ? undefined : compat);
     }
     assert.equal(stub.calls.length, 1);
@@ -787,7 +789,12 @@ test("自定义服务不继承 supportsMidConvoEffort：兼容网关不认 outpu
     fields: {
       api: "anthropic-messages",
       baseUrl: "https://gateway.example.test/v1",
-      compat: { supportsMidConvoEffort: true, supportsMidConvoSystemMessages: true, forceAdaptiveThinking: true },
+      compat: {
+        supportsMidConvoEffort: true,
+        supportsMidConvoSystemMessages: true,
+        allowedFallbackModels: [{ provider: "anthropic", model: "claude-opus-5" }],
+        forceAdaptiveThinking: true,
+      } as RuntimeModelCompat,
     },
     fieldSources: { api: "service-target" as const, baseUrl: "service-target" as const, compat: "pi-catalog" as const },
   };
@@ -800,7 +807,7 @@ test("自定义服务不继承 supportsMidConvoEffort：兼容网关不认 outpu
   }, discovery);
   assert.equal(custom.ok, true);
   if (custom.ok) {
-    assert.deepEqual(custom.value.runtime.compat, { forceAdaptiveThinking: true }, "剥掉 supportsMidConvoEffort,其余 compat 保留");
+    assert.deepEqual(custom.value.runtime.compat, { forceAdaptiveThinking: true }, "剥掉网关不认的三项,其余 compat 保留");
   }
   const builtin = synthesizeRuntimeModel(
     { kind: "builtin", provider: "anthropic", credential: "candidate-secret-must-not-leak" },
@@ -810,6 +817,30 @@ test("自定义服务不继承 supportsMidConvoEffort：兼容网关不认 outpu
   assert.equal(builtin.ok, true);
   if (builtin.ok) {
     assert.equal((builtin.value.runtime.compat as { supportsMidConvoEffort?: boolean })?.supportsMidConvoEffort, true, "内置官方地址照常");
+    assert.ok((builtin.value.runtime.compat as { allowedFallbackModels?: unknown })?.allowedFallbackModels, "内置官方地址照常");
+  }
+});
+
+test("自定义服务发现 claude-fable-5-2:目录带着服务端回退模型,快照里没有它", async () => {
+  const entry = (await loadPiProviderCatalog("anthropic", { allowNetwork: false, ...privateCatalog() }))
+    ?.models.find((model) => model.id === "claude-fable-5-2");
+  assert.ok(
+    (entry?.compat as { allowedFallbackModels?: unknown } | undefined)?.allowedFallbackModels,
+    "Pi 目录里这一行不再带 allowedFallbackModels,这条用例没有对象了",
+  );
+  const stub = stubFetch({ "GET /v1/models?limit=1000": { body: { data: [{ id: "claude-fable-5-2" }] } } });
+  try {
+    const result = await discoverModels({
+      kind: "custom", provider: "corp-gateway", baseUrl: "https://gateway.example.test/v1",
+      api: "anthropic-messages", credential: "key",
+    }, { allowNetwork: false, ...privateCatalog() });
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    const compat = result.models[0]!.fields.compat;
+    assert.equal((compat as { forceAdaptiveThinking?: boolean }).forceAdaptiveThinking, true);
+    assert.ok(!Object.hasOwn(compat ?? {}, "allowedFallbackModels"));
+  } finally {
+    stub.restore();
   }
 });
 

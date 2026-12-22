@@ -60,6 +60,25 @@ export function pngBytes(
   ]);
 }
 
+/** 这几个字节实际是哪种图,按文件头认。Pi 缩放时可能换格式,声明的类型要与它对得上。 */
+export function imageMimeType(bytes: Buffer): string {
+  if (bytes.subarray(0, 4).toString("hex") === "89504e47") return "image/png";
+  if (bytes.subarray(0, 3).toString("hex") === "ffd8ff") return "image/jpeg";
+  return "unknown";
+}
+
+/** PNG 或 JPEG 的宽高。JPEG 从 SOF 段读,别的段按长度跳过。 */
+export function imageSize(bytes: Buffer): { width: number; height: number } {
+  if (imageMimeType(bytes) === "image/png") return pngSize(bytes);
+  for (let at = 2; at < bytes.length; at += 2 + bytes.readUInt16BE(at + 2)) {
+    const marker = bytes[at + 1]!;
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      return { width: bytes.readUInt16BE(at + 7), height: bytes.readUInt16BE(at + 5) };
+    }
+  }
+  throw new Error("认不出这张图的宽高");
+}
+
 /** 这张 PNG 的宽高,从 IHDR 读回来。缩放之后那一张缩到多少就看它。 */
 export function pngSize(bytes: Buffer): { width: number; height: number } {
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
