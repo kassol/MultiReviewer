@@ -25,7 +25,9 @@ const NO_COST = "不会重跑模型，也不产生模型费用。";
 
 /**
  * 最新一轮的评论没发完时的补发(ADR 0037):原因、后果与动作摆在一处,两个 tab 都看得到,
- * 补完自己消失。不弹确认——补发可以重复执行、不花模型费用,后果已经写在按钮上方。
+ * 发完自己消失。首次发布与补发在这里是同一档「正在发布」:大批评论要发一分多钟,轮次此时
+ * 已经结束,不说的话人会以为那些还不能处置的 Finding 就是最终结果。补发不弹确认:它可以重复
+ * 执行、不花模型费用,后果已经写在按钮上方。
  *
  * 没有可说的时候什么都不画,但组件一直挂着:「又失败了」与「发完了」都要靠它记得上一次
  * 看到的状态。
@@ -40,7 +42,7 @@ export function RepublishNotice({
   stageId: string;
   scope: StageScope;
   groups: StageRunGroup[];
-  /** 有 `review:rerun` 才补发得了;没有的人只看得到正在补发。 */
+  /** 有 `review:rerun` 才补发得了;没有的人只看得到正在发布。 */
   canRerun: boolean;
   onFeedback: (feedback: StageFeedback) => void;
 }) {
@@ -133,9 +135,9 @@ export function RepublishNotice({
       </Callout.Icon>
       <Callout.Text className="font-semibold">
         {running
-          ? `正在补发${roundLabel(entry.runId)}的评论`
+          ? `正在发布${roundLabel(entry.runId)}的评论`
           : again
-            ? "补发没有完成，还有评论没发到 Forge"
+            ? "发布没有完成，还有评论没发到 Forge"
             : `${roundLabel(entry.runId)}的评论没有全部发到 Forge`}
       </Callout.Text>
       {running || entry.failure === null ? null : (
@@ -144,11 +146,11 @@ export function RepublishNotice({
       )}
       <Callout.Text>
         {running
-          ? "可以离开这一页，补发会在后台继续。"
+          ? "可以离开这一页，发布会在后台继续。发完之前，还没发出的 Finding 暂时不能处置。"
           : again
-            ? "可以再补发一次，只发还缺的评论。"
+            ? "可以补发，只发还缺的评论。"
             : "补发只发还缺的评论，已发出的不会重复。"}
-        {NO_COST}
+        {running ? null : NO_COST}
       </Callout.Text>
       {running ? null : (
         <div>
@@ -166,7 +168,7 @@ export function RepublishNotice({
               republish.mutate(entry.runId);
             }}
           >
-            {republish.isPending ? "提交中…" : again ? "再补发一次" : "补发评论"}
+            {republish.isPending ? "提交中…" : "补发评论"}
           </Button>
         </div>
       )}

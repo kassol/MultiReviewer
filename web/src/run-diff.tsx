@@ -478,10 +478,10 @@ export function FindingRow({
                 <CopyFindingBrief finding={finding} {...(brief === undefined ? {} : { context: brief })} />
               </div>
               <p className="text-sm text-text-secondary">
-                {/* 两种没有行级评论:本来就只进正文的,与该有而这一轮没发出去的(补发后会有)。 */}
+                {/* 两种没有行级评论:本来就只进正文的,与该有而这一轮还没发出去的(正在发布,或等补发)。 */}
                 {finding.placement === "body"
                   ? "该 Finding 仅发布在 pull request review 正文中，未生成可处置的行级评论。"
-                  : "该 Finding 的行级评论没有发到 Forge，暂时不能在面板处置。"}
+                  : "该 Finding 的行级评论还没有发到 Forge，暂时不能在面板处置。"}
               </p>
             </>
           ) : (

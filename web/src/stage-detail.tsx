@@ -194,7 +194,7 @@ export function StageDetailPage({
   const detail = useQuery({
     // 路由在页面代码到齐之前就按同一份工厂预取过它(issue #439),这里直接命中那一份。
     ...stageDetailQuery<StageDetailBody>(stageId),
-    // 还有轮次没跑完、刚推进的比较项还没有轮次、正在补发评论、或刚触发过动作,就每 10 秒
+    // 还有轮次没跑完、刚推进的比较项还没有轮次、正在发布评论、或刚触发过动作,就每 10 秒
     // 续查,全部结束即停:人最想看结果的正是这几分钟。
     refetchInterval: (query) =>
       isRepublishing(query.state.data?.groups ?? []) ||
@@ -489,7 +489,7 @@ function StageActions({
   canAdvance: boolean;
   canRerun: boolean;
   canDisposeBatch: boolean;
-  /** 正在补发评论:服务端此时拒绝开新一轮,重跑与增量评审先禁用。 */
+  /** 正在发布评论:服务端此时拒绝开新一轮,重跑与增量评审先禁用。 */
   republishing: boolean;
   onFeedback: (feedback: { text: string; isError: boolean } | null) => void;
   /** 重跑或推进已被服务端接下:新一轮还要过一会才出现,外层据此续查。 */

@@ -6,12 +6,12 @@ import type { StageRunGroup, StageTimelineEntry } from "../../../src/contracts/s
 
 type Groups = readonly { runs: readonly Pick<StageTimelineEntry, "runId" | "republish">[] }[];
 
-/** 能补发或正在补发的那一轮。服务端只给最新一轮这一格,因此最多一条。 */
+/** 能补发或正在发布的那一轮(首次发布与补发是同一档 `running`)。服务端只给最新一轮这一格,因此最多一条。 */
 export function republishEntry(groups: readonly StageRunGroup[]): StageTimelineEntry | null {
   return groups.flatMap((group) => group.runs).find((run) => run.republish !== null) ?? null;
 }
 
-/** 正在补发:阶段详情据它续查,重跑与增量评审据它禁用(服务端此时一律 409)。 */
+/** 正在发布:阶段详情据它续查,重跑与增量评审据它禁用(服务端此时一律 409)。 */
 export function isRepublishing(groups: Groups): boolean {
   return groups.some((group) => group.runs.some((run) => run.republish === "running"));
 }

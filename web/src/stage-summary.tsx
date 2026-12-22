@@ -1087,7 +1087,7 @@ export function StageRound({ entry }: { entry: StageTimelineEntry }) {
               收场——与「Reviewer 失败」分开写,读的人才知道 Finding 还在不在。 */}
           {entry.failure === null ? null : <span className="text-danger">本轮收尾失败</span>}
           {entry.republish !== "running" ? null : (
-            <span className="text-text-secondary">正在补发评论…</span>
+            <span className="text-text-secondary">正在发布评论…</span>
           )}
           {cells.length === 0 ? (
             <span className="text-text-secondary">本轮未产生 Finding 状态变化</span>
