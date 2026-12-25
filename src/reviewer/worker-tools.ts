@@ -346,7 +346,7 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
  *
  * 第一条立即发:上一次真消息之后可能已经沉默了一会儿,等满一个间隔才发会白丢那段时间。
  *
- * Pi 的自动重试(`auto_retry_start` / `auto_retry_end`)也算活着:十次退避加上失败的请求
+ * Pi 的自动重试(`auto_retry_start` / `auto_retry_end`)也算活着:十二次退避加上失败的请求
  * 可能超过 5 分钟,而这期间一条 `message_update` 都没有。这两个事件稀疏,不节流。
  */
 export function streamHeartbeat(
@@ -467,10 +467,11 @@ export async function prepareAgentRuntime(options: {
   const settings: Parameters<typeof SettingsManager.inMemory>[0] = {
     compaction: { enabled: options.compaction === true },
     // 上游模型服务时有 429 / 5xx / 网关 502,只重试一次时线上 14 天里 12 个批次因此失败。
-    // Pi 自带指数退避(2s 起每次翻倍,封顶 60s),十次的间隔依次是 2、4、8、16、32、60、
-    // 60、60、60、60 秒,累计约 362 秒,超过子进程 5 分钟的静默判死阈值——重试的开始与
-    // 结束因此各发一次心跳(`streamHeartbeat`);用量与配额类报错 Pi 判为不可重试,不会白等。
-    retry: { enabled: true, maxRetries: 10 },
+    // 网关 502 多半隔一会儿就好,退避因此从 0.5s 起(Pi 默认 2s),每次翻倍、封顶 60s:十二次的
+    // 间隔依次是 0.5、1、2、4、8、16、32、60×5 秒,累计约 363 秒,超过子进程 5 分钟的
+    // 静默判死阈值——重试的开始与结束因此各发一次心跳(`streamHeartbeat`);用量与配额类报错
+    // Pi 判为不可重试,不会白等。
+    retry: { enabled: true, maxRetries: 12, baseDelayMs: 500 },
     // Pi 默认在两次请求之间(空闲时最长 30 分钟)重发请求保住提示缓存,每次都花钱。注册的
     // 运行模型不带缓存时长,今天走不到;写死是不跟着上游的默认值变。
     cacheWarming: "off",

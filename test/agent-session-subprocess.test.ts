@@ -715,7 +715,7 @@ test("模型服务出错时 Pi 的自动重试走瞬时帧:先有重试帧,再�
     const [waiting, settled] = retries;
     assert.ok(waiting !== undefined && waiting !== null, `没收到重试帧: ${JSON.stringify(retries)}`);
     assert.equal(waiting.attempt, 1);
-    assert.equal(waiting.maxAttempts, 10);
+    assert.equal(waiting.maxAttempts, 12);
     assert.ok(waiting.delayMs > 0);
     assert.match(waiting.errorMessage, /upstream temporarily unavailable/);
     assert.equal(settled, null, "重试落定之后该有一条清掉它的帧");
