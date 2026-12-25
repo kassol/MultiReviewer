@@ -62,7 +62,7 @@ export type TimelineSegment =
       runIds: number[];
     };
 
-/** 跑完、没出岔子、八个数全为 0 的一轮。「折叠」不为 0 说明模型又报了一次,有数可看。 */
+/** 跑完、没出岔子、七个数全为 0 的一轮。「折叠」不为 0 说明模型又报了一次,有数可看。 */
 function isQuiet(entry: StageTimelineEntry): boolean {
   return (
     entry.finishedAt !== null &&

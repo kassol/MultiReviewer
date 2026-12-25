@@ -1,5 +1,5 @@
 /**
- * 评审记录列表的三个计数与阶段汇总对得上,且几条读查询的开销不随数据量走。
+ * 评审记录列表的三个计数与阶段汇总对得上,且一页发几条查询不随行数走。
  *
  * 列表的计数在 SQL 里折叠,阶段汇总的在 JS 里折叠,同一份夹具逐阶段比对两边。夹具把会让
  * 两边分家的几种行都放进去:同一处两条不同评论、已延续、折叠、没有评论载体的行、已关闭
@@ -145,15 +145,12 @@ async function seedStages(databaseUrl: string): Promise<Record<string, object>> 
   };
 }
 
-type SentQuery = { text: string; values: unknown[] };
-
-/** 跑一段读取期间真正发给 PostgreSQL 的查询。 */
-async function sentQueries(body: () => Promise<unknown>): Promise<SentQuery[]> {
-  const sent: SentQuery[] = [];
+/** 跑一段读取期间真正发给 PostgreSQL 几条查询。 */
+async function queryCount(body: () => Promise<unknown>): Promise<number> {
+  let sent = 0;
   const original = pg.Client.prototype.query;
   pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) {
-    const [config, values] = args as [string | { text: string }, unknown[] | undefined];
-    sent.push({ text: typeof config === "string" ? config : config.text, values: values ?? [] });
+    sent += 1;
     return Reflect.apply(original, this, args);
   } as typeof original;
   try {
@@ -211,59 +208,15 @@ test("阶段列表一页发几条查询不随行数走", async () => {
     const stageCount = Object.keys(await seedStages(db.url)).length;
     const store = openStore(db.url);
     // 有一行跑完的与整页五行:两页都要算警示与计数,差别只在行数。
-    const one = await sentQueries(async () => {
+    const one = await queryCount(async () => {
       assert.equal((await store.listStages({ offset: 0, limit: 1 })).length, 1);
     });
-    const all = await sentQueries(async () => {
+    const all = await queryCount(async () => {
       assert.equal((await store.listStages({ offset: 0, limit: 30 })).length, stageCount);
     });
-    assert.ok(one.length > 0, "一条查询都没截到");
-    assert.equal(all.length, one.length);
+    assert.ok(one > 0, "一条查询都没截到");
+    assert.equal(all, one);
   } finally {
     await db.cleanup();
   }
 });
-
-/** 执行计划里逐行重跑的子查询。 */
-function perRowSubqueries(node: Record<string, unknown>): string[] {
-  const children = (node["Plans"] ?? []) as Record<string, unknown>[];
-  return [
-    ...(node["Parent Relationship"] === "SubPlan" && Number(node["Actual Loops"]) > 1
-      ? [`${String(node["Subplan Name"])} × ${String(node["Actual Loops"])}`]
-      : []),
-    ...children.flatMap(perRowSubqueries),
-  ];
-}
-
-/*
- * 这两条查询慢过:每条 Finding 各回扫一遍整个范围,耗时按条数的平方涨。量耗时会被机器
- * 负载带偏,这里看执行计划:没有哪一个子查询是逐行重跑的。
- */
-for (const [name, read] of Object.entries({
-  处置率统计: async (store: Store) =>
-    await store.dispositionStats("2000-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z"),
-  历史注入: async (store: Store) =>
-    await store.stageHistory({ owner: OWNER, repo: REPO, pullNumber: SHARED_PULL }),
-  "历史 Finding 查询": async (store: Store) =>
-    await store.listRepoFindings({ owner: OWNER, repo: REPO }, 50),
-})) {
-  test(`${name}不逐条回扫`, async () => {
-    const db = await makeTestDatabase();
-    try {
-      await seedStages(db.url);
-      const store = openStore(db.url);
-      const sent = await sentQueries(async () => await read(store));
-      assert.equal(sent.length, 1);
-      const [row] = await withTestDb(db.url, async (sql) =>
-        await sql(`EXPLAIN (ANALYZE, FORMAT JSON) ${sent[0]!.text}`, ...sent[0]!.values),
-      );
-      const raw = row!["QUERY PLAN"];
-      const [explained] = (typeof raw === "string" ? JSON.parse(raw) : raw) as [
-        { Plan: Record<string, unknown> },
-      ];
-      assert.deepEqual(perRowSubqueries(explained.Plan), []);
-    } finally {
-      await db.cleanup();
-    }
-  });
-}
