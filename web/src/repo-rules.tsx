@@ -1214,7 +1214,9 @@ function IntentSection({
               {/* 第一行:原文靠左(自己折行),动作靠右钉住;放不下时动作整体折到标题
                   下面一行(flex-wrap 的默认行为,不必另写 max-sm 覆盖)。 */}
               <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
-                <Text as="p" size="2" className="min-w-0 flex-1 wrap-anywhere">{intent.text}</Text>
+                <Text as="p" size="2" className="min-w-0 flex-1 wrap-anywhere">
+                  <Statement text={intent.text} />
+                </Text>
                 <div className="flex shrink-0 flex-wrap items-center gap-4">
                   {/* 反哺那一行的 Finding 引用(issue #296):走提案出处上那个既有的
                       `?finding=` 侧滑,人点进去就是那条 Finding 的 diff。 */}
@@ -1329,7 +1331,7 @@ function IntentSection({
               </div>
               {intent.state === "completed" && intent.summary !== null ? (
                 <Text as="p" size="1" color="gray" className="wrap-anywhere">
-                  {intent.summary}
+                  <Statement text={intent.summary} />
                 </Text>
               ) : null}
               {/* 产出逐条可点(issue #294、#298):数一句「产出 N 条」之后人还得自己去队列里
