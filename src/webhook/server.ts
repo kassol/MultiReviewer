@@ -1898,6 +1898,11 @@ function parseRepoIds(value: unknown): number[] | null | "invalid" {
   return value as number[];
 }
 
+/** 写用户失败之后回头看:是不是指向了一个已经不在的角色。 */
+async function panelRoleMissing(deps: WebhookServerDeps, roleId: number | null): Promise<boolean> {
+  return roleId !== null && !(await deps.store.listPanelRoles()).some((role) => role.id === roleId);
+}
+
 async function handlePanelUsers(req: IncomingMessage, res: ServerResponse, deps: WebhookServerDeps) {
   if (req.method === "GET") {
     return sendJson(res, 200, {
@@ -1908,6 +1913,7 @@ async function handlePanelUsers(req: IncomingMessage, res: ServerResponse, deps:
     username?: unknown;
     password?: unknown;
     displayName?: unknown;
+    roleId?: unknown;
     repoIds?: unknown;
   } | null>(req, res);
   if (value === undefined) return;
@@ -1918,6 +1924,11 @@ async function handlePanelUsers(req: IncomingMessage, res: ServerResponse, deps:
     !PANEL_USERNAME.test(value.username) ||
     (value.displayName !== undefined && typeof value.displayName !== "string")
   ) return sendJson(res, 400, { error: "用户名或密码形状不对" });
+  // 缺省与 null 同义:不分配角色。
+  const roleId = value.roleId ?? null;
+  if (roleId !== null && (typeof roleId !== "number" || !Number.isSafeInteger(roleId))) {
+    return sendJson(res, 400, { error: "roleId 要是整型或 null" });
+  }
   const repoIds = parseRepoIds(value.repoIds);
   if (repoIds === "invalid") return sendJson(res, 400, { error: "repoIds 要是整型数组" });
   const displayName = value.displayName === undefined ? null : value.displayName;
@@ -1934,10 +1945,15 @@ async function handlePanelUsers(req: IncomingMessage, res: ServerResponse, deps:
       mustChangePassword: true,
       createdAt: new Date((deps.now ?? Date.now)()).toISOString(),
       isSystemAdmin: false,
-      roleId: null,
+      roleId,
     });
     if (repoIds !== null) await deps.store.setPanelUserAssignment(username, repoIds);
   } catch {
+    // 角色在不在由外键判,不先查再插:选好之后、提交之前角色可能刚被别人删掉。
+    // 插不进去才回头看是角色没了还是重名。
+    if (await panelRoleMissing(deps, roleId)) {
+      return sendJson(res, 404, { error: "角色不存在" });
+    }
     return sendJson(res, 409, { error: "用户名已存在" });
   }
   return sendJson(res, 201, { username });
@@ -1967,7 +1983,7 @@ async function handlePanelUser(
   if (
     value === null ||
     (value.displayName !== null && typeof value.displayName !== "string") ||
-    (value.roleId !== null && typeof value.roleId !== "number") ||
+    (value.roleId !== null && (typeof value.roleId !== "number" || !Number.isSafeInteger(value.roleId))) ||
     typeof value.isSystemAdmin !== "boolean"
   ) return sendJson(res, 400, { error: "用户更新形状不对" });
   const repoIds = parseRepoIds(value.repoIds);
@@ -1975,7 +1991,14 @@ async function handlePanelUser(
   const displayName = value.displayName;
   const roleId = value.roleId;
   const isSystemAdmin = value.isSystemAdmin;
-  const result = await deps.store.updatePanelUser(username, { displayName, roleId, isSystemAdmin });
+  let result: Awaited<ReturnType<typeof deps.store.updatePanelUser>>;
+  try {
+    result = await deps.store.updatePanelUser(username, { displayName, roleId, isSystemAdmin });
+  } catch (error) {
+    // 与建用户同一判法:外键拦下之后才看是不是角色没了,别的错照旧往外抛。
+    if (await panelRoleMissing(deps, roleId)) return sendJson(res, 404, { error: "角色不存在" });
+    throw error;
+  }
   if (result === "updated" && repoIds !== null) await deps.store.setPanelUserAssignment(username, repoIds);
   if (result === "missing") return sendJson(res, 404, { error: "用户不存在" });
   if (result === "last-system-admin") return sendJson(res, 409, { error: "不能降级最后一个系统管理员" });

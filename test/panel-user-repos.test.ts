@@ -107,6 +107,111 @@ test("repoIds 形状不对时创建与更新都回 400", async () => {
   assert.equal(updated.status, 400);
 });
 
+test("创建用户带角色:列表回显,有效权限第一次登录就正确", async () => {
+  const h = await startReadyPanelHarness();
+  const role = await openStore(h.db.url).createPanelRole({
+    name: "模型管理",
+    permissions: ["model:write"],
+    createdAt: "2026-12-25T00:00:00.000Z",
+  });
+  const create = async (username: string, body: Record<string, unknown>): Promise<void> => {
+    const response = await h.api("POST", "/users", { username, password: PASSWORD, ...body });
+    assert.equal(response.status, 201, await response.text());
+  };
+  await create("omitted", {});
+  await create("cleared", { roleId: null });
+  await create("manager", { roleId: role.id });
+
+  const users = (await (await h.api("GET", "/users")).json()) as {
+    users: { username: string; roleId: number | null }[];
+  };
+  const roleOf = (username: string) => users.users.find((user) => user.username === username)?.roleId;
+  assert.equal(roleOf("omitted"), null);
+  assert.equal(roleOf("cleared"), null);
+  assert.equal(roleOf("manager"), role.id);
+
+  const permissionsOf = async (username: string): Promise<PanelPermission[]> => {
+    const cookie = await userCookie(h, username);
+    const session = await fetch(`${h.serverUrl}/api/session`, { headers: { cookie } });
+    return ((await session.json()) as { permissions: PanelPermission[] }).permissions;
+  };
+  assert.deepEqual(await permissionsOf("omitted"), []);
+  assert.deepEqual(await permissionsOf("manager"), ["model:read", "model:write"]);
+});
+
+test("创建用户的角色不存在或形状不对:回绝,用户没有被建出来", async () => {
+  const h = await startReadyPanelHarness();
+  const repo = await seedRepo(h, 101, "acme", "alpha");
+  const attempt = (roleId: unknown): Promise<Response> =>
+    h.api("POST", "/users", { username: "ghost", password: PASSWORD, roleId, repoIds: [repo] });
+
+  // 后一个超出列的整型范围:同样是不存在,不该被说成重名。
+  for (const roleId of [999_999, 9_000_000_000]) {
+    const response = await attempt(roleId);
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { error: "角色不存在" });
+  }
+  for (const roleId of ["1", 1.5, [1], true]) {
+    assert.equal((await attempt(roleId)).status, 400, JSON.stringify(roleId));
+  }
+  assert.equal((await listUsers(h)).some((user) => user.username === "ghost"), false);
+
+  // 名字没有被占住;带着有效角色重名仍说重名。
+  const role = await openStore(h.db.url).createPanelRole({
+    name: "空角色",
+    permissions: [],
+    createdAt: "2026-12-25T00:00:00.000Z",
+  });
+  assert.equal((await attempt(role.id)).status, 201);
+  const duplicate = await attempt(role.id);
+  assert.equal(duplicate.status, 409);
+  assert.deepEqual(await duplicate.json(), { error: "用户名已存在" });
+});
+
+test("给已有用户换成不存在的角色:回 404,角色、仓库分配与其他字段都不变", async () => {
+  const h = await startReadyPanelHarness();
+  const alpha = await seedRepo(h, 101, "acme", "alpha");
+  const beta = await seedRepo(h, 102, "acme", "beta");
+  const role = await openStore(h.db.url).createPanelRole({
+    name: "空角色",
+    permissions: [],
+    createdAt: "2026-12-25T00:00:00.000Z",
+  });
+  const created = await h.api("POST", "/users", {
+    username: "reviewer",
+    password: PASSWORD,
+    displayName: "原名",
+    roleId: role.id,
+    repoIds: [alpha],
+  });
+  assert.equal(created.status, 201);
+  const row = async () => (await listUsers(h)).find((user) => user.username === "reviewer");
+  const before = await row();
+  const update = (username: string, roleId: unknown): Promise<Response> =>
+    h.api("PUT", `/users/${username}`, {
+      displayName: "新名",
+      roleId,
+      isSystemAdmin: false,
+      repoIds: [beta],
+    });
+
+  for (const roleId of [999_999, 9_000_000_000]) {
+    const response = await update("reviewer", roleId);
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { error: "角色不存在" });
+    assert.deepEqual(await row(), before);
+  }
+  assert.equal((await update("reviewer", 1.5)).status, 400);
+  assert.deepEqual(await row(), before);
+
+  // 用户不存在仍先说用户;有效角色照常写入。
+  const missing = await update("nobody", 999_999);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { error: "用户不存在" });
+  assert.equal((await update("reviewer", role.id)).status, 204);
+  assert.deepEqual(await row(), { ...before, displayName: "新名", repoIds: [beta] });
+});
+
 test("会话带上仓库分配:普通用户是自己的集合,系统管理员是 null", async () => {
   const h = await startReadyPanelHarness();
   const alpha = await seedRepo(h, 101, "acme", "alpha");
