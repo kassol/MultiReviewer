@@ -237,6 +237,9 @@
   --accent-a5: var(--v8-accent-track);
   --accent-a11: var(--v8-accent-text);
   --accent-a12: #0a2540;
+  /* 显式写 color="blue" 的组件改读 --blue-*,上面那组管不到;只接文字这一档。 */
+  --blue-11: var(--v8-accent-text);
+  --blue-a11: var(--v8-accent-text);
 
   /*
    * 语义色三族。Radix 自带的绿/琥珀/红比这套设计艳一档,直接覆写组件真正读的几档,
