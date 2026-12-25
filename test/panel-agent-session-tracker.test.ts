@@ -25,7 +25,7 @@ const PURPOSE = "requirement-breakdown";
 /** 会话页右栏读到的那一份。 */
 type Wrote = {
   specs: { id: number; title: string }[];
-  tickets: { id: number; title: string }[];
+  tickets: { id: number; title: string; specId: number }[];
 };
 
 function as(h: PanelHarness, cookie: string, method: string, path: string): Promise<Response> {
@@ -84,7 +84,7 @@ async function seedTracker(
   return { specId: spec.id, ticketId: ticket.id };
 }
 
-test("读会话回得出它写的 spec 与票:别的会话写的、没有会话写的都不算", async () => {
+test("读会话回得出它写的 spec 与票:票带所属 spec,别的会话写的、没有会话写的都不算", async () => {
   const h = await startReadyPanelHarness({ registerRepo: true });
   const productId = await productWithRepo(h, "报销系统");
   const cookie = await scopedUser(h, "member", PASSWORD, AT, [GITEA_REPO.id], ["agent:chat"]);
@@ -100,7 +100,7 @@ test("读会话回得出它写的 spec 与票:别的会话写的、没有会话�
 
   assert.deepEqual(await wrote(h, cookie, sessionId), {
     specs: [{ id: mine.specId, title: "报销单可以撤回" }],
-    tickets: [{ id: mine.ticketId, title: "报销单可以撤回 · 第一张票" }],
+    tickets: [{ id: mine.ticketId, title: "报销单可以撤回 · 第一张票", specId: mine.specId }],
   });
   // 那一场只看得到自己写的那一条。
   assert.deepEqual(

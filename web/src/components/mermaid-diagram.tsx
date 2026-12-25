@@ -9,7 +9,15 @@ import {
 } from "@radix-ui/react-icons";
 import { IconButton, Skeleton } from "@radix-ui/themes";
 import { Collapsible, Dialog } from "radix-ui";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import {
   fitView,
@@ -95,6 +103,21 @@ function placeholderHeight(code: string) {
   return Math.min(Math.max(lines, 4), 24) * 22;
 }
 
+/** 离滚动视口还有这么远就开始画:约一屏,正常速度滚过去时图已经在了。 */
+const NEAR_VIEWPORT = "800px 0px";
+
+/** 最近的那个纵向滚动容器(对话流、阅读视图、spec 弹窗各有自己的);没有即视口。 */
+function scrollParent(element: HTMLElement): HTMLElement | null {
+  for (let at = element.parentElement; at !== null; at = at.parentElement) {
+    const { overflowY } = getComputedStyle(at);
+    if (overflowY === "auto" || overflowY === "scroll") return at;
+  }
+  return null;
+}
+
+/** 占位换成图的前一刻量下的位置,换完据它把滚动位置补回去。 */
+type Before = { scroller: HTMLElement; height: number; above: boolean; atBottom: boolean };
+
 /** mermaid 的 front matter 写了 title 就用它,否则统一叫「图表预览」。 */
 function diagramTitle(code: string) {
   const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(code.trimStart());
@@ -115,23 +138,62 @@ function naturalSize(svg: string) {
  * Markdown 里的 ```mermaid 围栏(spec #329 的会话页里,agent 常用它画流程)。原样当代码块摊出来
  * 读不动,这里渲染成图卡:卡内 SVG 自适应宽度,右上角进全屏预览,卡底「源码」折叠回原代码块。
  * 渲染失败就退回原代码块并把报错第一行写在上面——图画不出来时,原文比一句「失败」有用。
+ *
+ * 近视口才画:一场长会话有十几张图,打开时停在最底,上面那些一张都看不见,全画一遍却要占住
+ * 主线程几秒。画出来的高度与占位对不上,换上去那一下因此要补滚动位置。
  */
 export function MermaidDiagram({ code, source }: { code: string; source: ReactNode }) {
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [near, setNear] = useState(false);
+  const box = useRef<HTMLElement | null>(null);
+  const before = useRef<Before | null>(null);
+  const hold = (element: HTMLElement | null): void => {
+    box.current = element;
+  };
 
   useEffect(() => {
+    const element = box.current;
+    if (near || element === null) return;
+    // root 要给到那个滚动容器自己:rootMargin 只外扩 root,内层容器照样按自己的边裁掉。
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setNear(true);
+      },
+      { root: scrollParent(element), rootMargin: NEAR_VIEWPORT },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [near]);
+
+  useEffect(() => {
+    if (!near) return;
     let live = true;
+    const measure = (): void => {
+      const element = box.current;
+      const scroller = element === null ? null : scrollParent(element);
+      if (element === null || scroller === null) return;
+      const rect = element.getBoundingClientRect();
+      before.current = {
+        scroller,
+        height: rect.height,
+        above: rect.top < scroller.getBoundingClientRect().top,
+        atBottom: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 4,
+      };
+    };
     // 流式生成时围栏是一行行长出来的,每一帧都去解析只会把半截语法的报错闪一遍。
     const timer = setTimeout(() => {
       void draw(code).then(
         (next) => {
           if (!live) return;
+          measure();
           setSvg(next);
           setError(null);
         },
         (reason: unknown) => {
-          if (live) setError(firstLine(reason));
+          if (!live) return;
+          measure();
+          setError(firstLine(reason));
         },
       );
     }, 120);
@@ -139,11 +201,22 @@ export function MermaidDiagram({ code, source }: { code: string; source: ReactNo
       live = false;
       clearTimeout(timer);
     };
-  }, [code]);
+  }, [code, near]);
+
+  // 停在最底的仍停在最底;图在视口上沿之上时,人正在读的那一段留在原处。后一样浏览器的滚动
+  // 锚定本来就做,再补一次会补重,还会打断正在走的平滑滚动,因此只在它不支持时自己补。
+  useLayoutEffect(() => {
+    const was = before.current;
+    before.current = null;
+    if (was === null || box.current === null) return;
+    if (was.atBottom) was.scroller.scrollTop = was.scroller.scrollHeight;
+    else if (was.above && !CSS.supports("overflow-anchor", "auto"))
+      was.scroller.scrollTop += box.current.getBoundingClientRect().height - was.height;
+  }, [svg, error]);
 
   if (error !== null) {
     return (
-      <div className="my-2 flex min-w-0 flex-col first:mt-0 last:mb-0">
+      <div ref={hold} className="my-2 flex min-w-0 flex-col first:mt-0 last:mb-0">
         <p className="text-xs text-danger">{error}</p>
         {source}
       </div>
@@ -153,6 +226,7 @@ export function MermaidDiagram({ code, source }: { code: string; source: ReactNo
   if (svg === null) {
     return (
       <Skeleton
+        ref={hold}
         aria-hidden
         className="my-2 w-full first:mt-0 last:mb-0"
         style={{ height: `${placeholderHeight(code)}px` }}
@@ -161,7 +235,10 @@ export function MermaidDiagram({ code, source }: { code: string; source: ReactNo
   }
 
   return (
-    <figure className="group/diagram relative my-2 min-w-0 overflow-hidden rounded-lg border border-card-line bg-surface first:mt-0 last:mb-0">
+    <figure
+      ref={hold}
+      className="group/diagram relative my-2 min-w-0 overflow-hidden rounded-lg border border-card-line bg-surface first:mt-0 last:mb-0"
+    >
       <div
         className="overflow-x-auto p-3 [&_svg]:h-auto [&_svg]:max-w-full"
         dangerouslySetInnerHTML={{ __html: svg }}
@@ -173,7 +250,7 @@ export function MermaidDiagram({ code, source }: { code: string; source: ReactNo
             color="gray"
             size="1"
             aria-label="放大预览"
-            className="absolute top-1.5 right-1.5 transition-opacity md:opacity-0 md:group-hover/diagram:opacity-100 md:group-focus-within/diagram:opacity-100 md:focus-visible:opacity-100"
+            className="absolute top-1.5 right-1.5 transition-opacity pointer-fine:md:opacity-0 pointer-fine:md:group-hover/diagram:opacity-100 pointer-fine:md:group-focus-within/diagram:opacity-100 pointer-fine:md:focus-visible:opacity-100"
           >
             <EnterFullScreenIcon />
           </IconButton>

@@ -43,7 +43,17 @@ import {
   Tooltip,
 } from "@radix-ui/themes";
 import { Collapsible } from "radix-ui";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { CardShell } from "@/components/card-shell";
 import { CommitChip } from "@/components/commit-chip";
@@ -60,6 +70,7 @@ import { Button } from "@/components/theme-button";
 import { useDialogReturnFocus } from "@/components/use-dialog-return-focus";
 import {
   conversation,
+  dayBreaks,
   describeTool,
   groupConversation,
   subagentTaskLabel,
@@ -399,8 +410,10 @@ const recordsQueryKey = (sessionId: number) => ["agent-session-records", session
  *
  * 不带 `seq` 的瞬时帧(流式 delta 与在跑的工具)不进那份数组:文字渲染成末尾一条临时的 agent
  * 消息,工具名挂在最后一组工具调用的末尾,落库条目一到就清掉——那一段此刻已经是记录里的一条。
+ *
+ * 包一层 `memo`:草稿在外层,每敲一个字外层都重渲染一次,对话流不该跟着走一遍。
  */
-function Conversation({
+const Conversation = memo(function Conversation({
   sessionId,
   running,
   onAnswerRound,
@@ -430,14 +443,14 @@ function Conversation({
   /** 摊开了的长回复,按 `seq` 记。长回复默认收起,展开只是内容高度变化,不是
       新消息,不进「最新」跟随判定。 */
   const [expandedReplies, setExpandedReplies] = useState<Set<number>>(new Set());
-  const toggleReplyExpanded = (seq: number): void => {
+  const toggleReplyExpanded = useCallback((seq: number): void => {
     setExpandedReplies((prev) => {
       const next = new Set(prev);
       if (next.has(seq)) next.delete(seq);
       else next.add(seq);
       return next;
     });
-  };
+  }, []);
   const recordsKey = recordsQueryKey(sessionId);
   const { events, hasMore, query, stream } = useTrace<AgentSessionRecord>({
     queryKey: recordsKey,
@@ -473,7 +486,17 @@ function Conversation({
       });
     },
   });
-  const groups = groupConversation(conversation(events));
+  /**
+   * 最后一个回合还没跑完。刚发出去的那一条还没落库时不算:此刻末尾那次失败属于上一个回合,
+   * 已经说出来的那一行不该因为人又发了一条就消失、等记录到了再冒出来。
+   */
+  const turnOpen = running && !(pending !== null && pending.afterSeq >= lastSeq(events));
+  // 投影按记录记住:流式文字一帧一帧来时记录没变,各行拿到的还是同一份 `item`,不重渲染。
+  const groups = useMemo(
+    () => groupConversation(conversation(events, { turnOpen })),
+    [events, turnOpen],
+  );
+  const days = useMemo(() => dayBreaks(groups), [groups]);
   const pendingState = pendingView(pending, events, running);
   // 落库条目到了就把临时块清掉:它说的那段话已经在对话流里。
   useEffect(() => setLive(null), [events.length]);
@@ -517,7 +540,7 @@ function Conversation({
     if (!away) toBottom();
   }, [events.length, live?.text, live?.tool, away, pendingState]);
   useEffect(trackTurn, [groups.length]);
-  const turns = turnOutline(groups);
+  const turns = useMemo(() => turnOutline(groups), [groups]);
 
   const lastGroup = groups.at(-1);
   const liveTool = running ? live?.tool : undefined;
@@ -593,32 +616,39 @@ function Conversation({
         ) : (
           <ol className="flex min-w-0 flex-col gap-3" aria-label="对话">
             {groups.map((item, index) => (
-              // 一轮对话从一条用户消息起。轮内保持原来的密度,轮与轮之间多留一档:一屏里
-              // 二三十条消息连着排时,看不出一次提问带出的那几条回复到哪里为止。
-              <li
-                key={`${item.seq}-${item.kind}`}
-                data-turn={item.kind === "user" ? item.seq : undefined}
-                className={item.kind === "user" && index > 0 ? "mt-3 min-w-0" : "min-w-0"}
-              >
-                <ConversationRow
-                  item={item}
-                  sessionId={sessionId}
-                  canAnswerRound={canSend}
-                  onAnswerRound={onAnswerRound}
-                  // 最后一组工具调用在跑时摊开着,正在跑的那一个挂在它末尾。
-                  {...(item.kind === "tools" && index === groups.length - 1
-                    ? { liveTool, open: running }
-                    : {})}
-                  // 长回复的展开状态按 `seq` 记在 `Conversation` 里,折叠/展开不重挂这一行。
-                  {...(item.kind === "assistant"
-                    ? {
-                        question: questionBefore(groups, index),
-                        expanded: expandedReplies.has(item.seq),
-                        onToggleExpand: () => toggleReplyExpanded(item.seq),
-                      }
-                    : {})}
-                />
-              </li>
+              <Fragment key={`${item.seq}-${item.kind}`}>
+                {/* 消息上只有「时:分:秒」,跨天那一处用一行日期隔开。 */}
+                {days[index] === undefined ? null : (
+                  <li className="mt-3 text-center text-sm text-text-muted tabular-nums">
+                    {days[index]}
+                  </li>
+                )}
+                {/* 一轮对话从一条用户消息起。轮内保持原来的密度,轮与轮之间多留一档:一屏里
+                    二三十条消息连着排时,看不出一次提问带出的那几条回复到哪里为止。 */}
+                <li
+                  data-turn={item.kind === "user" ? item.seq : undefined}
+                  className={item.kind === "user" && index > 0 ? "mt-3 min-w-0" : "min-w-0"}
+                >
+                  <ConversationRow
+                    item={item}
+                    sessionId={sessionId}
+                    canAnswerRound={canSend}
+                    onAnswerRound={onAnswerRound}
+                    onToggleExpand={toggleReplyExpanded}
+                    // 最后一组工具调用在跑时摊开着,正在跑的那一个挂在它末尾。
+                    {...(item.kind === "tools" && index === groups.length - 1
+                      ? { liveTool, open: running }
+                      : {})}
+                    // 长回复的展开状态按 `seq` 记在 `Conversation` 里,折叠/展开不重挂这一行。
+                    {...(item.kind === "assistant"
+                      ? {
+                          question: questionBefore(groups, index),
+                          expanded: expandedReplies.has(item.seq),
+                        }
+                      : {})}
+                  />
+                </li>
+              </Fragment>
             ))}
           </ol>
         )}
@@ -691,10 +721,13 @@ function Conversation({
       ) : null}
     </div>
   );
-}
+});
 
-/** 对话流里的一行:人的气泡、agent 的正文、一组工具调用、系统一句、子代理卡片、提问卡片。 */
-function ConversationRow({
+/**
+ * 对话流里的一行:人的气泡、agent 的正文、一组工具调用、系统一句、子代理卡片、提问卡片。
+ * 包一层 `memo`:流式文字一秒来几帧,只有正在变的那一条该重渲染。
+ */
+const ConversationRow = memo(function ConversationRow({
   item,
   sessionId,
   canAnswerRound,
@@ -714,7 +747,7 @@ function ConversationRow({
   open?: boolean;
   /** 长回复此刻是摊开还是收着,只对 `kind === "assistant"` 有意义(`Conversation` 按 `seq` 记)。 */
   expanded?: boolean;
-  onToggleExpand?: () => void;
+  onToggleExpand: (seq: number) => void;
   /** 这条回复答的问题,只对 `kind === "assistant"` 有意义,阅读视图拿它当标题。 */
   question?: string | undefined;
 }) {
@@ -725,9 +758,13 @@ function ConversationRow({
     /* 系统消息(停止、中止、静默死亡、切模型)不是对话的一方,胶囊居中一行(ADR 0031)。 */
     return (
       <div className="flex justify-center">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-sunken px-3 py-1 text-sm text-text-secondary">
-          <InfoCircledIcon aria-hidden />
-          {localSecond(item.at)} · {item.text}
+        {/* 失败原因是上游原样的报错,可能很长、也可能整段没有空格:在对话列里折行,折行后
+            圆角仍是一行时那一档,不拉成一个大椭圆。 */}
+        <span className="inline-flex max-w-full items-center gap-1.5 rounded-2xl bg-sunken px-3 py-1 text-sm text-text-secondary">
+          <InfoCircledIcon aria-hidden className="shrink-0" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            {localSecond(item.at)} · {item.text}
+          </span>
         </span>
       </div>
     );
@@ -746,10 +783,10 @@ function ConversationRow({
       item={item}
       question={question}
       expanded={expanded}
-      onToggleExpand={onToggleExpand!}
+      onToggleExpand={() => onToggleExpand(item.seq)}
     />
   );
-}
+});
 
 /** 第 `index` 条之前最近的一条用户消息:一轮里 agent 的回复答的就是它。 */
 function questionBefore(groups: readonly ConversationGroup[], index: number): string | undefined {
@@ -1018,12 +1055,12 @@ function AssistantReply({
       )}
       {/* 时刻与动作 `md` 起浮在卡片右上沿(指到卡片才现),不在卡底占一行:一句话的回复此前
           下面空着半张卡。折叠态例外——「展开」是找回全文的唯一入口,常显,留在卡底那一行。
-          `md` 以下没有 hover,照旧在卡底。 */}
+          `md` 以下与触屏(不论多宽)没有 hover,照旧在卡底常显。 */}
       <div
         className={
           long && !expanded
             ? "mt-1 flex min-h-6 items-center justify-between gap-2 text-sm text-text-muted"
-            : "mt-1 flex min-h-6 items-center justify-between gap-2 text-sm text-text-muted md:absolute md:-top-3 md:right-0 md:mt-0 md:gap-4 md:rounded-md md:border md:border-overlay-line md:bg-surface md:px-3 md:opacity-0 md:shadow-control md:transition-opacity md:group-focus-within:opacity-100 md:group-hover:opacity-100"
+            : "mt-1 flex min-h-6 items-center justify-between gap-2 text-sm text-text-muted pointer-fine:md:absolute pointer-fine:md:-top-3 pointer-fine:md:right-0 pointer-fine:md:mt-0 pointer-fine:md:gap-4 pointer-fine:md:rounded-md pointer-fine:md:border pointer-fine:md:border-overlay-line pointer-fine:md:bg-surface pointer-fine:md:px-3 pointer-fine:md:opacity-0 pointer-fine:md:shadow-control pointer-fine:md:transition-opacity pointer-fine:md:group-focus-within:opacity-100 pointer-fine:md:group-hover:opacity-100"
         }
       >
         {/* 折叠态:「展开」贴正文左缘(它接着被截断的那一段),时刻与其余动作靠右。 */}
@@ -1042,7 +1079,7 @@ function AssistantReply({
             只留图标,文字用 `sr-only` 留给读屏,键距同步收一档(issue #384)。 */}
         <div className="flex items-center gap-5 max-sm:gap-3">
           {long && !expanded ? <MessageTime at={item.at} /> : null}
-          <div className="flex items-center gap-5 transition-opacity max-sm:gap-3 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+          <div className="flex items-center gap-5 transition-opacity max-sm:gap-3 pointer-fine:md:opacity-0 pointer-fine:md:group-hover:opacity-100 pointer-fine:md:group-focus-within:opacity-100">
             {long && expanded ? (
               <Button type="button" variant="ghost" color="gray" size="1" onClick={onToggleExpand}>
                 <ChevronDownIcon aria-hidden />
@@ -1209,10 +1246,10 @@ function UserMessage({
   );
 }
 
-/** 消息下面的时刻。平时不占注意力,指到那条消息才显出来;布局不变,读屏照样读得到。 */
+/** 消息下面的时刻。平时不占注意力,指到那条消息才显出来(触屏没有 hover,常显);布局不变,读屏照样读得到。 */
 function MessageTime({ at }: { at: string }) {
   return (
-    <span className="text-sm text-text-muted transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+    <span className="text-sm text-text-muted transition-opacity pointer-fine:md:opacity-0 pointer-fine:md:group-hover:opacity-100 pointer-fine:md:group-focus-within:opacity-100">
       {localSecond(at)}
     </span>
   );
@@ -1533,7 +1570,8 @@ function QueueBlock({
 /** 这个会话写进产品 tracker 的 spec 与票(issue #366)。读会话那一份带着它一起回。 */
 type SessionWrote = {
   specs: readonly { id: number; title: string }[];
-  tickets: readonly { id: number; title: string }[];
+  /** `specId` 是票所属的 spec。发版前后那一小段里旧服务端不回这一格。 */
+  tickets: readonly { id: number; title: string; specId?: number }[];
 };
 
 const EMPTY_WROTE: SessionWrote = { specs: [], tickets: [] };
@@ -1546,11 +1584,10 @@ const EMPTY_WROTE: SessionWrote = { specs: [], tickets: [] };
  */
 function WrotePanel({ productId, wrote }: { productId: number; wrote: SessionWrote }) {
   /*
-   * spec 那几行链接带上 `?spec=`:产品页落地即展开那一条的全文弹窗,不用人在 tracker 区里
-   * 再找一遍。票那几行不带——读会话那一份只给票的 id 与标题,它属于哪条 spec 服务端没回,
-   * 点过去落在产品页的 tracker 区上。
+   * 每一行链接都带上 `?spec=`:产品页落地即展开那一条的全文弹窗,不用人在 tracker 区里再找
+   * 一遍。票展开的是它所属的那条 spec;说不出是哪一条时落到 tracker 那一页。
    */
-  const rows: { key: string; label: string; title: string; spec?: number }[] = [
+  const rows: { key: string; label: string; title: string; spec: number | undefined }[] = [
     ...wrote.specs.map((spec) => ({
       key: `spec-${spec.id}`,
       label: "spec",
@@ -1561,6 +1598,7 @@ function WrotePanel({ productId, wrote }: { productId: number; wrote: SessionWro
       key: `ticket-${ticket.id}`,
       label: `#${ticket.id}`,
       title: ticket.title,
+      spec: ticket.specId,
     })),
   ];
   return (
@@ -1577,7 +1615,7 @@ function WrotePanel({ productId, wrote }: { productId: number; wrote: SessionWro
             <Link
               to="/products/$productId"
               params={{ productId: String(productId) }}
-              search={row.spec === undefined ? {} : { spec: row.spec }}
+              search={row.spec === undefined ? { tab: "tracker" } : { spec: row.spec }}
               className="flex min-w-0 items-start gap-2 rounded-md px-2 py-2.5 transition-colors hover:bg-sunken focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
             >
               <Badge color="gray" variant="soft" className="shrink-0">
@@ -1974,6 +2012,9 @@ function BaselineUpdateDialog({
  *
  * 执行中输入框照样能写:发出去的那一条按所选模式排队或插话,停止只中止当前这一步。空闲时
  * 两种模式等同直接开跑,切换因此只在执行中才出现。
+ *
+ * 左栏在这一层、其余按会话 id 挂 `key`:切会话时草稿、待发的图片与文件、发送模式全部跟着
+ * 换新,不会把写给这一场的话发进另一场;左栏自己的滚动位置与展开状态不受影响。
  */
 export function AgentSessionPage({
   productId,
@@ -1989,9 +2030,57 @@ export function AgentSessionPage({
   canWrite: boolean;
   canChat: boolean;
 }) {
+  /** 回执记着它说的是哪个会话:切走之后才失败的那一次,不摆到另一场会话上。 */
+  const [feedback, setFeedback] = useState<{ sessionId: number; value: Feedback | null }>({
+    sessionId,
+    value: null,
+  });
+  const report = useCallback(
+    (value: Feedback | null): void => setFeedback({ sessionId, value }),
+    [sessionId],
+  );
+  // sm 以下页头留白收到 16px:390px 上顶栏、输入区与 Tab 栏已固定吃掉 245px,余下的
+  // 每一段留白都从对话流里扣(issue #384)。sm 起照常 24px。底部留白也收一档:输入区自己
+  // 是这一页的底,`PageBody` 默认那段为滚到底的最后一张卡留的空在这里只是把输入区顶上去。
+  return (
+    <PageBody className="h-full pt-4 pb-4 sm:pt-6">
+      <FeedbackCallout feedback={feedback.sessionId === sessionId ? feedback.value : null} />
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 lg:flex-row lg:gap-[18px]">
+        {/* 左栏与产品页是同一个组件、同一个位置(spec #349):整屏不滚,左栏自己滚。 */}
+        <ProductRail
+          productId={productId}
+          activeSessionId={sessionId}
+          canWrite={canWrite}
+          canChat={canChat}
+          onFeedback={report}
+          className="max-lg:hidden lg:h-full lg:overflow-y-auto lg:overscroll-y-contain"
+        />
+        <SessionWorkspace
+          key={sessionId}
+          productId={productId}
+          sessionId={sessionId}
+          username={username}
+          onFeedback={report}
+        />
+      </div>
+    </PageBody>
+  );
+}
+
+/** 中栏与右栏,连同它们的弹窗:一个会话自己的全部状态都在这里。 */
+function SessionWorkspace({
+  productId,
+  sessionId,
+  username,
+  onFeedback: setFeedback,
+}: {
+  productId: number;
+  sessionId: number;
+  username: string;
+  onFeedback: (feedback: Feedback | null) => void;
+}) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [confirming, setConfirming] = useState(false);
   /** 正在确认更新基点的那一行(issue #356)。null 即弹窗关着。 */
   const [updating, setUpdating] = useState<AgentSessionBaseline | null>(null);
@@ -2008,6 +2097,11 @@ export function AgentSessionPage({
     if (url !== undefined) URL.revokeObjectURL(url);
     previews.current.delete(imageId);
   };
+  // 切走或离开时没发出去的那几张不再有人要,本地预览一并放掉。
+  useEffect(() => {
+    const urls = previews.current;
+    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+  }, []);
   /** 这一条消息带的文本附件(issue #336 的文本那一半)。发出去就清空;移除只是不带它。 */
   const [files, setFiles] = useState<SessionFile[]>([]);
   /** `xl` 以下中栏放对话还是这个会话写下的 spec 与票。 */
@@ -2062,7 +2156,6 @@ export function AgentSessionPage({
    * 执行中的那条进排队块,已经看得见。
    */
   const [pendingMessage, setPendingMessage] = useState<PendingMessage | null>(null);
-  useEffect(() => setPendingMessage(null), [sessionId]);
   const showPending = (text: string, images: string[]): void =>
     setPendingMessage({
       text,
@@ -2143,6 +2236,13 @@ export function AgentSessionPage({
       setFeedback({ text: (error as Error).message, error: true });
     }
   };
+  // 交给 `Conversation` 的那一份引用不变,它的 `memo` 才拦得住每敲一个字的重渲染。
+  const latestAnswerRound = useRef(answerRound);
+  latestAnswerRound.current = answerRound;
+  const onAnswerRound = useCallback(
+    (text: string, roundSeq: number) => latestAnswerRound.current(text, roundSeq),
+    [],
+  );
   /**
    * 选中或粘贴的图片逐张上传(issue #336)。每张先以本地预览占位,传完即换成已落库的那一张;
    * 一张失败就停,还没传的那几张一并撤掉,由人再选一次。
@@ -2263,293 +2363,296 @@ export function AgentSessionPage({
 
   const loadError = sessionQuery.error;
   const wrotePanel = <WrotePanel productId={productId} wrote={wrote} />;
-  // sm 以下页头留白收到 16px:390px 上顶栏、输入区与 Tab 栏已固定吃掉 245px,余下的
-  // 每一段留白都从对话流里扣(issue #384)。sm 起照常 24px。底部留白也收一档:输入区自己
-  // 是这一页的底,`PageBody` 默认那段为滚到底的最后一张卡留的空在这里只是把输入区顶上去。
-  return (
-    <PageBody className="h-full pt-4 pb-4 sm:pt-6">
-      <FeedbackCallout feedback={feedback} />
-      {loadError === null ? null : (
-        <Callout.Root role="alert" color="red" size="1">
-          <Callout.Icon>
-            <CrossCircledIcon aria-hidden />
-          </Callout.Icon>
-          <Callout.Text>{(loadError as Error).message}</Callout.Text>
-        </Callout.Root>
-      )}
-
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 lg:flex-row lg:gap-[18px]">
-        {/* 左栏与产品页是同一个组件、同一个位置(spec #349):整屏不滚,左栏自己滚。 */}
-        <ProductRail
-          productId={productId}
-          activeSessionId={sessionId}
-          canWrite={canWrite}
-          canChat={canChat}
-          onFeedback={setFeedback}
-          className="max-lg:hidden lg:h-full lg:overflow-y-auto lg:overscroll-y-contain"
+  // 打不开(不存在、没有权限、读不出来):没有头部与对话可画,给一句话和回产品的路。
+  if (loadError !== null && session === undefined) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center">
+        <EmptyState
+          align="center"
+          title="打不开这个会话"
+          description={loadError.message}
+          action={
+            <Button asChild variant="soft" size="2">
+              <Link to="/products/$productId" params={{ productId: String(productId) }}>
+                回到{product === undefined ? "产品页" : ` ${product.name}`}
+              </Link>
+            </Button>
+          }
         />
-
-        <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-          {/* 分隔线占满中栏,里面的标题与动作收进对话流那一列(`CHAT_TRACK`):没有右栏时对话流
-              居中,标题原先贴着中栏左沿、「更多操作」贴着右沿,与下面的消息错开近 90px。 */}
-          <div className="shrink-0 border-b border-line pb-2 sm:pb-3">
-          <div className={`${CHAT_TRACK} flex flex-wrap items-start justify-between gap-x-3 gap-y-2 lg:items-center`}>
-            {/* 标题块占满剩余宽度,动作组才留在同一行;窄屏上动作只剩图标,文字给读屏。 */}
-            <div className="flex min-w-0 flex-1 items-start gap-1.5 lg:items-center">
-              {product === undefined ? (
-                <Skeleton aria-hidden className="h-4 w-24 shrink-0 lg:hidden" />
-              ) : (
-                // 顶栏面包屑在 lg 起已经带出产品名(DESIGN.md 7.4),这一颗只在窄屏
-                // 补一个回产品的入口——那一档左栏不显示,切会话就靠它(DESIGN.md 7.5)。
-                // 原先是一行 17px 高的面包屑文字,按不准也占一行;换成头部起始的键,触屏上
-                // 由 coarse 块撑到 44px,sm 以下只剩箭头,标题与徽章因此收在同一行(issue #384)。
-                <Button
-                  asChild
-                  variant="ghost"
-                  color="gray"
-                  size="2"
-                  className="shrink-0 lg:hidden"
-                  aria-label={`返回产品 ${product.name}`}
-                >
-                  <Link to="/products/$productId" params={{ productId: String(productId) }}>
-                    <ArrowLeftIcon aria-hidden />
-                    <span className="break-all max-sm:hidden">{product.name}</span>
-                  </Link>
-                </Button>
-              )}
-              {/* 头部只占一行。lg 以下元信息收进 disclosure:时刻、建立人、用量与基点摊开吃掉
-                  三行,390px 上对话流只剩 57% 的屏(issue #384);lg 起标题、元信息与基点排成
-                  一行,开关不出现。 */}
-              <Collapsible.Root
-                open={metaOpen}
-                onOpenChange={setMetaOpen}
-                className="group/meta flex min-w-0 flex-1 flex-col gap-0.5 lg:flex-row lg:items-center lg:gap-4"
+      </div>
+    );
+  }
+  return (
+    <>
+      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+        {/* 读到过之后又读失败(续查那几下):画面留着上一份,上面说一句。 */}
+        {loadError === null ? null : (
+          <Callout.Root role="alert" color="red" size="1" className="mb-2 shrink-0">
+            <Callout.Icon>
+              <CrossCircledIcon aria-hidden />
+            </Callout.Icon>
+            <Callout.Text>{loadError.message}</Callout.Text>
+          </Callout.Root>
+        )}
+        {/* 分隔线占满中栏,里面的标题与动作收进对话流那一列(`CHAT_TRACK`):没有右栏时对话流
+            居中,标题原先贴着中栏左沿、「更多操作」贴着右沿,与下面的消息错开近 90px。 */}
+        <div className="shrink-0 border-b border-line pb-2 sm:pb-3">
+        <div className={`${CHAT_TRACK} flex flex-wrap items-start justify-between gap-x-3 gap-y-2 lg:items-center`}>
+          {/* 标题块占满剩余宽度,动作组才留在同一行;窄屏上动作只剩图标,文字给读屏。 */}
+          <div className="flex min-w-0 flex-1 items-start gap-1.5 lg:items-center">
+            {product === undefined ? (
+              <Skeleton aria-hidden className="h-4 w-24 shrink-0 lg:hidden" />
+            ) : (
+              // 顶栏面包屑在 lg 起已经带出产品名(DESIGN.md 7.4),这一颗只在窄屏
+              // 补一个回产品的入口——那一档左栏不显示,切会话就靠它(DESIGN.md 7.5)。
+              // 原先是一行 17px 高的面包屑文字,按不准也占一行;换成头部起始的键,触屏上
+              // 由 coarse 块撑到 44px,sm 以下只剩箭头,标题与徽章因此收在同一行(issue #384)。
+              <Button
+                asChild
+                variant="ghost"
+                color="gray"
+                size="2"
+                className="shrink-0 lg:hidden"
+                aria-label={`返回产品 ${product.name}`}
               >
-                {/* 这一行不许折:标题、徽章与开关一旦换行,头部就从一行涨到两三行。标题让位
-                    截断,徽章与开关保持整颗(issue #384)。 */}
-                <div className="flex min-w-0 flex-nowrap items-center gap-2 lg:min-w-[45%] lg:flex-1">
-                  {/* 标题优先说这个会话在聊什么(`title`,服务端从首条用户消息派生);没有
-                      标题的旧会话与开放对话退回用途名。单行截断,`title=` 补全文——头部
-                      只占一行,屏幕留给对话流。 */}
-                  <h1
-                    className="min-w-0 truncate text-2xl font-bold tracking-[-0.015em]"
-                    title={
-                      session === undefined
-                        ? undefined
-                        : sessionTitle(session.title, PURPOSE_LABEL[session.purpose])
-                    }
-                  >
-                    {session === undefined
-                      ? "Agent 会话"
-                      : sessionTitle(session.title, PURPOSE_LABEL[session.purpose])}
-                  </h1>
-                  {running ? <StatusBadge tone="running">在跑</StatusBadge> : null}
-                  {surveyDone ? <StatusBadge tone="success">已谈完</StatusBadge> : null}
-                  {/* 还没读到会话时元信息整块是空的,不摆一颗开不出东西的开关。 */}
-                  {session === undefined ? null : (
-                    <Collapsible.Trigger asChild>
-                      <IconButton
-                        type="button"
-                        variant="ghost"
-                        color="gray"
-                        size="3"
-                        className="shrink-0 lg:hidden"
-                        aria-label="会话信息"
-                      >
-                        <ChevronDownIcon
-                          aria-hidden
-                          className="transition-transform group-data-[state=open]/meta:rotate-180"
-                        />
-                      </IconButton>
-                    </Collapsible.Trigger>
-                  )}
-                </div>
-                {/* `forceMount` 让这一段一直挂着,显隐交给断点:lg 起不管开合都摊开在标题右侧,
-                    lg 以下才听上面那颗开关。用 JS 按屏宽算开合的话,转屏那一下还要再算一次。 */}
-                <Collapsible.Content
-                  forceMount
-                  className="flex min-w-0 flex-col gap-0.5 max-lg:data-[state=closed]:hidden lg:flex-row lg:items-center lg:gap-3"
+                <Link to="/products/$productId" params={{ productId: String(productId) }}>
+                  <ArrowLeftIcon aria-hidden />
+                  <span className="break-all max-sm:hidden">{product.name}</span>
+                </Link>
+              </Button>
+            )}
+            {/* 头部只占一行。lg 以下元信息收进 disclosure:时刻、建立人、用量与基点摊开吃掉
+                三行,390px 上对话流只剩 57% 的屏(issue #384);lg 起标题、元信息与基点排成
+                一行,开关不出现。 */}
+            <Collapsible.Root
+              open={metaOpen}
+              onOpenChange={setMetaOpen}
+              className="group/meta flex min-w-0 flex-1 flex-col gap-0.5 lg:flex-row lg:items-center lg:gap-4"
+            >
+              {/* 这一行不许折:标题、徽章与开关一旦换行,头部就从一行涨到两三行。标题让位
+                  截断,徽章与开关保持整颗(issue #384)。 */}
+              <div className="flex min-w-0 flex-nowrap items-center gap-2 lg:min-w-[45%] lg:flex-1">
+                {/* 标题优先说这个会话在聊什么(`title`,服务端从首条用户消息派生);没有
+                    标题的旧会话与开放对话退回用途名。单行截断,`title=` 补全文——头部
+                    只占一行,屏幕留给对话流。 */}
+                <h1
+                  className="min-w-0 truncate text-2xl font-bold tracking-[-0.015em]"
+                  title={
+                    session === undefined
+                      ? undefined
+                      : sessionTitle(session.title, PURPOSE_LABEL[session.purpose])
+                  }
                 >
-                  {session === undefined ? null : (
-                    // 有右栏时中栏窄,标题至少留 45%,这一行放不下就截断(会话号在最前,截不掉)。
-                    <p className="text-sm text-text-muted lg:truncate">
-                      {/* 标题已经把用途说没了,元信息行不重复它;标题缺席时 h1 本身就是用途名。
-                          克制成一行素文字,不再用 Badge 强调用途——三行封顶,用途只是其中一项元信息。 */}
-                      {/* 日志、数据库与 API 都按会话的全局 id 索引,口头排障报的号要在
-                          面板上找得到,因此放在元信息的第一项。 */}
-                      会话 <span className="font-mono tabular-nums">#{session.id}</span> ·{" "}
-                      {session.title === null ? `${PURPOSE_LABEL[session.purpose]} · ` : null}
-                      {session.createdBy} · {localMinute(session.createdAt)} ·{" "}
-                      <span className="whitespace-nowrap">
-                        <UsageLine usage={session.usage} /> token
-                      </span>
-                    </p>
-                  )}
-                  <BaselinesSummary
-                    baselines={session?.baselines ?? []}
-                    mine={mine}
-                    baselineBusy={baselineBusy}
-                    updating={updateBaseline.isPending}
-                    onUpdate={(baseline) => {
-                      setFeedback(null);
-                      setUpdating(baseline);
-                    }}
-                  />
-                </Collapsible.Content>
-              </Collapsible.Root>
-            </div>
-            {/* sm 以下这层壳换成 `contents`:两颗控件升成头部那层 flex 的直接子项,
-                分段控件才能凭 `w-full` 自己占一行,「更多操作」留在标题这一行。sm 起壳
-                照常是一行(issue #388)。 */}
-            <div className="flex shrink-0 items-center gap-2 max-sm:contents">
-              {hasWrote ? (
-                // sm 以下分段控件让开标题行:162px 的它与返回、更多操作三件挤在一行时,
-                // 390px 上标题只剩 27px。`order-last` 把它排到「更多操作」之后,`w-full`
-                // 逼它换行,于是成为头部正下方的整行(issue #388)。
-                <SegmentedControl.Root
-                  size={{ initial: "3", sm: "1" }}
-                  value={pane}
-                  onValueChange={(next) => setPane(next as "chat" | "wrote")}
-                  aria-label="中栏内容"
-                  className="max-sm:order-last max-sm:w-full xl:hidden"
-                >
-                  <SegmentedControl.Item value="chat">对话</SegmentedControl.Item>
-                  <SegmentedControl.Item value="wrote">spec 与票</SegmentedControl.Item>
-                </SegmentedControl.Root>
-              ) : null}
-              {/* 「删会话」是这一页唯一的破坏性动作,收进溢出菜单让头部只剩常用的两个控件。 */}
-              {mine ? (
-                <DropdownMenu.Root>
-                  <DropdownMenu.Trigger>
+                  {session === undefined
+                    ? "Agent 会话"
+                    : sessionTitle(session.title, PURPOSE_LABEL[session.purpose])}
+                </h1>
+                {running ? <StatusBadge tone="running">在跑</StatusBadge> : null}
+                {surveyDone ? <StatusBadge tone="success">已谈完</StatusBadge> : null}
+                {/* 还没读到会话时元信息整块是空的,不摆一颗开不出东西的开关。 */}
+                {session === undefined ? null : (
+                  <Collapsible.Trigger asChild>
                     <IconButton
                       type="button"
                       variant="ghost"
                       color="gray"
-                      size={{ initial: "3", sm: "2" }}
-                      aria-label="更多操作"
+                      size="3"
+                      className="shrink-0 lg:hidden"
+                      aria-label="会话信息"
                     >
-                      <DotsHorizontalIcon aria-hidden />
+                      <ChevronDownIcon
+                        aria-hidden
+                        className="transition-transform group-data-[state=open]/meta:rotate-180"
+                      />
                     </IconButton>
-                  </DropdownMenu.Trigger>
-                  <DropdownMenu.Content align="end">
-                    <DropdownMenu.Item
-                      color="red"
-                      disabled={remove.isPending}
-                      onSelect={() => {
-                        setFeedback(null);
-                        setConfirming(true);
-                      }}
-                    >
-                      <TrashIcon aria-hidden />
-                      删会话
-                    </DropdownMenu.Item>
-                  </DropdownMenu.Content>
-                </DropdownMenu.Root>
-              ) : null}
-            </div>
-          </div>
-          </div>
-          {/*
-            记录有缺损时头部下面一道横幅(spec #329 的 US 14):agent 忘了哪一段要让人知道,
-            而不是默默丢掉。缺损只在重建那一刻定形,条数由服务端按记录算出来。
-          */}
-          {dropped > 0 ? (
-            <Callout.Root role="status" color="amber" size="1" className="mt-2 shrink-0 sm:mt-3">
-              <Callout.Icon>
-                <CrossCircledIcon aria-hidden />
-              </Callout.Icon>
-              <Callout.Text>
-                这个会话的记录有缺损：最早的 {dropped} 条不在 agent 的上下文里，它看不到那一段。
-              </Callout.Text>
-            </Callout.Root>
-          ) : null}
-          {session === undefined ? (
-            <Skeleton aria-hidden className="mt-3 h-40" />
-          ) : pane === "wrote" && hasWrote ? (
-            <div className="min-h-0 flex-1 overflow-y-auto py-3 xl:hidden">{wrotePanel}</div>
-          ) : null}
-          {session === undefined ? null : (
-            // 对话流与输入区同宽(`CHAT_TRACK`):正文、表格、代码块与输入框对齐在同一列上。
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div
-                className={
-                  pane === "wrote" && hasWrote
-                    ? "hidden min-h-0 flex-1 flex-col xl:flex"
-                    : "flex min-h-0 flex-1 flex-col"
-                }
+                  </Collapsible.Trigger>
+                )}
+              </div>
+              {/* `forceMount` 让这一段一直挂着,显隐交给断点:lg 起不管开合都摊开在标题右侧,
+                  lg 以下才听上面那颗开关。用 JS 按屏宽算开合的话,转屏那一下还要再算一次。 */}
+              <Collapsible.Content
+                forceMount
+                className="flex min-w-0 flex-col gap-0.5 max-lg:data-[state=closed]:hidden lg:flex-row lg:items-center lg:gap-3"
               >
-                <Conversation
-                  sessionId={sessionId}
+                {session === undefined ? null : (
+                  // 有右栏时中栏窄,标题至少留 45%,这一行放不下就截断(会话号在最前,截不掉)。
+                  <p className="text-sm text-text-muted lg:truncate">
+                    {/* 标题已经把用途说没了,元信息行不重复它;标题缺席时 h1 本身就是用途名。
+                        克制成一行素文字,不再用 Badge 强调用途——三行封顶,用途只是其中一项元信息。 */}
+                    {/* 日志、数据库与 API 都按会话的全局 id 索引,口头排障报的号要在
+                        面板上找得到,因此放在元信息的第一项。 */}
+                    会话 <span className="font-mono tabular-nums">#{session.id}</span> ·{" "}
+                    {session.title === null ? `${PURPOSE_LABEL[session.purpose]} · ` : null}
+                    {session.createdBy} · {localMinute(session.createdAt)} ·{" "}
+                    <span className="whitespace-nowrap">
+                      <UsageLine usage={session.usage} /> token
+                    </span>
+                  </p>
+                )}
+                <BaselinesSummary
+                  baselines={session?.baselines ?? []}
+                  mine={mine}
+                  baselineBusy={baselineBusy}
+                  updating={updateBaseline.isPending}
+                  onUpdate={(baseline) => {
+                    setFeedback(null);
+                    setUpdating(baseline);
+                  }}
+                />
+              </Collapsible.Content>
+            </Collapsible.Root>
+          </div>
+          {/* sm 以下这层壳换成 `contents`:两颗控件升成头部那层 flex 的直接子项,
+              分段控件才能凭 `w-full` 自己占一行,「更多操作」留在标题这一行。sm 起壳
+              照常是一行(issue #388)。 */}
+          <div className="flex shrink-0 items-center gap-2 max-sm:contents">
+            {hasWrote ? (
+              // sm 以下分段控件让开标题行:162px 的它与返回、更多操作三件挤在一行时,
+              // 390px 上标题只剩 27px。`order-last` 把它排到「更多操作」之后,`w-full`
+              // 逼它换行,于是成为头部正下方的整行(issue #388)。
+              <SegmentedControl.Root
+                size={{ initial: "3", sm: "1" }}
+                value={pane}
+                onValueChange={(next) => setPane(next as "chat" | "wrote")}
+                aria-label="中栏内容"
+                className="max-sm:order-last max-sm:w-full xl:hidden"
+              >
+                <SegmentedControl.Item value="chat">对话</SegmentedControl.Item>
+                <SegmentedControl.Item value="wrote">spec 与票</SegmentedControl.Item>
+              </SegmentedControl.Root>
+            ) : null}
+            {/* 「删会话」是这一页唯一的破坏性动作,收进溢出菜单让头部只剩常用的两个控件。 */}
+            {mine ? (
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger>
+                  <IconButton
+                    type="button"
+                    variant="ghost"
+                    color="gray"
+                    size={{ initial: "3", sm: "2" }}
+                    aria-label="更多操作"
+                  >
+                    <DotsHorizontalIcon aria-hidden />
+                  </IconButton>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Content align="end">
+                  <DropdownMenu.Item
+                    color="red"
+                    disabled={remove.isPending}
+                    onSelect={() => {
+                      setFeedback(null);
+                      setConfirming(true);
+                    }}
+                  >
+                    <TrashIcon aria-hidden />
+                    删会话
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
+            ) : null}
+          </div>
+        </div>
+        </div>
+        {/*
+          记录有缺损时头部下面一道横幅(spec #329 的 US 14):agent 忘了哪一段要让人知道,
+          而不是默默丢掉。缺损只在重建那一刻定形,条数由服务端按记录算出来。
+        */}
+        {dropped > 0 ? (
+          <Callout.Root role="status" color="amber" size="1" className="mt-2 shrink-0 sm:mt-3">
+            <Callout.Icon>
+              <CrossCircledIcon aria-hidden />
+            </Callout.Icon>
+            <Callout.Text>
+              这个会话的记录有缺损：最早的 {dropped} 条不在 agent 的上下文里，它看不到那一段。
+            </Callout.Text>
+          </Callout.Root>
+        ) : null}
+        {session === undefined ? (
+          <Skeleton aria-hidden className="mt-3 h-40" />
+        ) : pane === "wrote" && hasWrote ? (
+          <div className="min-h-0 flex-1 overflow-y-auto py-3 xl:hidden">{wrotePanel}</div>
+        ) : null}
+        {session === undefined ? null : (
+          // 对话流与输入区同宽(`CHAT_TRACK`):正文、表格、代码块与输入框对齐在同一列上。
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div
+              className={
+                pane === "wrote" && hasWrote
+                  ? "hidden min-h-0 flex-1 flex-col xl:flex"
+                  : "flex min-h-0 flex-1 flex-col"
+              }
+            >
+              <Conversation
+                sessionId={sessionId}
+                running={running}
+                canSend={session.createdBy === username}
+                hasBaselines={session.baselines.length > 0}
+                onAnswerRound={onAnswerRound}
+                pending={pendingMessage}
+              />
+            </div>
+            {/* 发消息只有创建者能做:别人读得到这个会话,发不了。 */}
+            {session.createdBy === username ? (
+              <div className={`shrink-0 ${CHAT_TRACK}`}>
+                {queue.length === 0 ? null : (
+                  <div className="shrink-0 pt-3">
+                    <QueueBlock
+                      queue={queue}
+                      busy={clearQueue.isPending}
+                      onClear={() => clearQueue.mutate()}
+                    />
+                  </div>
+                )}
+                <Composer
                   running={running}
-                  canSend={session.createdBy === username}
-                  hasBaselines={session.baselines.length > 0}
-                  onAnswerRound={answerRound}
-                  pending={pendingMessage}
+                  mode={mode}
+                  onMode={setMode}
+                  draft={draft}
+                  onDraft={setDraft}
+                  attachments={attachments}
+                  files={files}
+                  imageInput={imageInput}
+                  sending={post.isPending}
+                  stopping={stop.isPending}
+                  onSend={() =>
+                    post.mutate({ text: draft.trim(), images, files, optimistic: !running })
+                  }
+                  onStop={() => stop.mutate()}
+                  onPick={(files) => void attach(files)}
+                  onPickFiles={(picked) => void attachFiles(picked)}
+                  onRemoveFile={removeFile}
+                  onPasteImages={(files) => {
+                    if (!imageInput) return NO_IMAGE_INPUT_HINT;
+                    if (attachments.length >= MAX_SESSION_IMAGES)
+                      return `一条消息最多带 ${MAX_SESSION_IMAGES} 张图`;
+                    void attach(files.slice(0, MAX_SESSION_IMAGES - attachments.length));
+                    return null;
+                  }}
+                  onRemove={(imageId) => {
+                    dropPreview(imageId);
+                    setImages((current) => current.filter((id) => id !== imageId));
+                  }}
                 />
               </div>
-              {/* 发消息只有创建者能做:别人读得到这个会话,发不了。 */}
-              {session.createdBy === username ? (
-                <div className={`shrink-0 ${CHAT_TRACK}`}>
-                  {queue.length === 0 ? null : (
-                    <div className="shrink-0 pt-3">
-                      <QueueBlock
-                        queue={queue}
-                        busy={clearQueue.isPending}
-                        onClear={() => clearQueue.mutate()}
-                      />
-                    </div>
-                  )}
-                  <Composer
-                    running={running}
-                    mode={mode}
-                    onMode={setMode}
-                    draft={draft}
-                    onDraft={setDraft}
-                    attachments={attachments}
-                    files={files}
-                    imageInput={imageInput}
-                    sending={post.isPending}
-                    stopping={stop.isPending}
-                    onSend={() =>
-                      post.mutate({ text: draft.trim(), images, files, optimistic: !running })
-                    }
-                    onStop={() => stop.mutate()}
-                    onPick={(files) => void attach(files)}
-                    onPickFiles={(picked) => void attachFiles(picked)}
-                    onRemoveFile={removeFile}
-                    onPasteImages={(files) => {
-                      if (!imageInput) return NO_IMAGE_INPUT_HINT;
-                      if (attachments.length >= MAX_SESSION_IMAGES)
-                        return `一条消息最多带 ${MAX_SESSION_IMAGES} 张图`;
-                      void attach(files.slice(0, MAX_SESSION_IMAGES - attachments.length));
-                      return null;
-                    }}
-                    onRemove={(imageId) => {
-                      dropPreview(imageId);
-                      setImages((current) => current.filter((id) => id !== imageId));
-                    }}
-                  />
-                </div>
-              ) : (
-                /* 没有输入框时说一句,不让人对着空白猜自己能不能写。 */
-                <p className="shrink-0 border-t border-line pt-3 text-center text-sm text-text-muted">
-                  只有建立这个会话的账号能续写。
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* 一条 spec 与票都没写下的会话不渲染右栏,中栏因此占满。 */}
-        {hasWrote ? (
-          <aside
-            aria-label="本会话写的 spec 与票"
-            className="flex w-full shrink-0 flex-col gap-2.5 max-xl:hidden xl:h-full xl:w-[336px] xl:overflow-y-auto"
-          >
-            <CardShell className="px-5 py-4">{wrotePanel}</CardShell>
-          </aside>
-        ) : null}
+            ) : (
+              /* 没有输入框时说一句,不让人对着空白猜自己能不能写。 */
+              <p className="shrink-0 border-t border-line pt-3 text-center text-sm text-text-muted">
+                只有建立这个会话的账号能续写。
+              </p>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* 一条 spec 与票都没写下的会话不渲染右栏,中栏因此占满。 */}
+      {hasWrote ? (
+        <aside
+          aria-label="本会话写的 spec 与票"
+          className="flex w-full shrink-0 flex-col gap-2.5 max-xl:hidden xl:h-full xl:w-[336px] xl:overflow-y-auto"
+        >
+          <CardShell className="px-5 py-4">{wrotePanel}</CardShell>
+        </aside>
+      ) : null}
 
       <BaselineUpdateDialog
         baseline={updating}
@@ -2575,6 +2678,6 @@ export function AgentSessionPage({
           onClick: () => remove.mutate(),
         }}
       />
-    </PageBody>
+    </>
   );
 }

@@ -1,5 +1,5 @@
 import { CheckCircledIcon, CircleIcon } from "@radix-ui/react-icons";
-import type { ComponentProps } from "react";
+import { memo, type ComponentProps } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -25,6 +25,9 @@ function markdownComponents(size: "chat" | "article"): Components {
   const article = size === "article";
   const fence = cn(
     "my-2 overflow-x-auto rounded-lg border border-line bg-sunken font-mono text-xs first:mt-0 last:mb-0",
+    // 围栏里的 code 由 pre 画底:行内 code 那套灰底、内边距与缩小的字号在这里清掉。不按
+    // `language-` 前缀认围栏——没写语言的围栏没有它,每一行会各套一块灰底。
+    "[&>code]:rounded-none [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[length:inherit]",
     article ? "p-4" : "p-3",
   );
   return {
@@ -149,21 +152,18 @@ function markdownComponents(size: "chat" | "article"): Components {
       const source = mermaidSource(node);
       return source === null ? fenceEl : <MermaidDiagram code={source} source={fenceEl} />;
     },
-    // 行内 code 套灰底;围栏里的 code 已经由 pre 画底,不再套一层。
-    code: ({ node: _node, className, ...props }: ComponentProps<"code"> & { node?: unknown }) => {
-      const fenced = typeof className === "string" && className.startsWith("language-");
-      return (
-        <code
-          {...props}
-          className={cn(
-            // 行内 code 的字号跟着它所在那一行走(`0.9em`):写死一档会让它在标题里显得过小、
-            // 在小字里显得过大。`Statement` 那一处同值。
-            fenced ? "font-mono" : "rounded-chip bg-fill px-1 py-0.5 font-mono text-[0.9em]",
-            className,
-          )}
-        />
-      );
-    },
+    // 行内 code 套灰底;围栏里的那一份由上面 `fence` 清掉。
+    code: ({ node: _node, className, ...props }: ComponentProps<"code"> & { node?: unknown }) => (
+      <code
+        {...props}
+        className={cn(
+          // 行内 code 的字号跟着它所在那一行走(`0.9em`):写死一档会让它在标题里显得过小、
+          // 在小字里显得过大。`Statement` 那一处同值。
+          "rounded-chip bg-fill px-1 py-0.5 font-mono text-[0.9em]",
+          className,
+        )}
+      />
+    ),
     table: ({ node: _node, className, ...props }) => (
       <div className="my-2 min-w-0 overflow-x-auto">
         <table {...props} className={cn("border-collapse text-base", className)} />
@@ -193,10 +193,13 @@ const ARTICLE_COMPONENTS = markdownComponents("article");
  *
  * 流式生成时同一段文字每帧重渲一次,半截的代码围栏或表格 react-markdown 也能给出合法结果。
  *
+ * 包一层 `memo`:正文没变就不重新解析。会话页一屏几十条回复,外层随便一次重渲染(来一帧流式
+ * 文字、展开一条)都把每一条重解析一遍的话,主线程一次要占几百毫秒。
+ *
  * `size="article"`(阅读视图 `ReplyReader` 用):字号上提一档、行距放宽,宽度随容器
  * ——长文当文章读,不是当聊天气泡读。默认 `"chat"`,对话流里的密度不变。
  */
-export function Markdown({
+export const Markdown = memo(function Markdown({
   text,
   className,
   size = "chat",
@@ -216,4 +219,4 @@ export function Markdown({
       </ReactMarkdown>
     </div>
   );
-}
+});

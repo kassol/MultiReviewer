@@ -15,6 +15,7 @@ import {
   type QuestionRound,
 } from "./session-question-round.ts";
 import { splitAttachments, type SessionAttachment } from "./agent-session-files.ts";
+import { localDay } from "./time.ts";
 
 /** 记录表里的一行。`entry` 的形状由 Pi 定,这里只按需要往里看。 */
 export type AgentSessionRecord = {
@@ -365,8 +366,55 @@ export function groupConversation(items: readonly ConversationItem[]): Conversat
   return groups;
 }
 
-export function conversation(records: readonly AgentSessionRecord[]): ConversationItem[] {
+/**
+ * 每一组前面要不要插一行日期:与上一组不在同一个本地日的那几处给「年-月-日」,其余 undefined。
+ * 首组不给——它前面没有东西可隔,日期在会话头部已经写着。消息上只有「时:分:秒」,隔天续谈的
+ * 会话不插这一行,时刻读着像倒退。每次由整段对话流现算,「加载更早」前插之后不会多出一行。
+ */
+export function dayBreaks(groups: readonly ConversationGroup[]): (string | undefined)[] {
+  return groups.map((group, index) => {
+    const previous = groups[index - 1];
+    if (previous === undefined) return undefined;
+    const day = localDay(group.at);
+    return day === localDay(previous.at) ? undefined : day;
+  });
+}
+
+/** 一次失败的模型请求要给人看的那句:取原因里第一行有字的。 */
+function failureText(errorMessage: unknown): string {
+  const reason = str(errorMessage)
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line !== "");
+  return `这一步失败:${reason ?? "未记录原因"}`;
+}
+
+/**
+ * 中止类系统消息(人点停止、发版排空、静默判死)的共同字样,文案在服务端 `agent-session.ts` 与
+ * `session-worker.ts`。它们已经说清这一轮为什么停,停下之前那次失败不再另说一句。
+ */
+const ABORTED_MARK = "中止";
+
+/**
+ * 把记录投影成对话。`turnOpen` 为真即最后一个回合还没跑完:末尾那次失败可能正排着自动重试,
+ * 等回合结束才说。
+ */
+export function conversation(
+  records: readonly AgentSessionRecord[],
+  { turnOpen = false }: { turnOpen?: boolean } = {},
+): ConversationItem[] {
   const items: ConversationItem[] = [];
+  /**
+   * 这一回合里还没有下文的那次失败,`index` 是它该插在对话流的哪一格。后面又有 assistant 条目
+   * (重试成功、或被人中止)即作废;等到下一条用户消息或记录末尾还在,这一回合就是以它收尾的。
+   */
+  let failure: { index: number; seq: number; at: string; text: string } | undefined;
+  const settleFailure = (): void => {
+    if (failure === undefined) return;
+    const { index, seq, at, text } = failure;
+    items.splice(index, 0, { kind: "system", seq, at, text });
+    failure = undefined;
+  };
   for (const record of records) {
     if (record.type === "custom") {
       // 子代理卡片、提问卡片与系统消息灰底一行(spec #329)共用 custom 这一档,按 customType
@@ -395,6 +443,7 @@ export function conversation(records: readonly AgentSessionRecord[]): Conversati
         continue;
       }
       const text = systemText(record.entry);
+      if (text.includes(ABORTED_MARK)) failure = undefined;
       if (text !== "") items.push({ kind: "system", seq: record.seq, at: record.at, text });
       continue;
     }
@@ -442,6 +491,7 @@ export function conversation(records: readonly AgentSessionRecord[]): Conversati
       continue;
     }
     if (message.role === "user") {
+      settleFailure();
       // 附件那一段是服务端拼在正文后面的,这里按标记切走:气泡里只画文件卡。
       const { text, files } = splitAttachments(textOf(message.content));
       const images = imageIdsOf(message.content);
@@ -467,7 +517,14 @@ export function conversation(records: readonly AgentSessionRecord[]): Conversati
         step: describeTool(name, call.arguments),
       });
     }
+    // 失败的那次请求正文多半是空的,不投这一句,人分不清 agent 是失败了还是做完了。
+    const { stopReason, errorMessage } = message as { stopReason?: unknown; errorMessage?: unknown };
+    failure =
+      stopReason === "error"
+        ? { index: items.length, seq: record.seq, at, text: failureText(errorMessage) }
+        : undefined;
   }
+  if (!turnOpen) settleFailure();
   settleRounds(items);
   return items;
 }

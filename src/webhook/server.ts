@@ -3034,13 +3034,17 @@ async function visibleQueue(
  * 按它列出「本会话写的」,点一条跳产品页读全文。
  *
  * 按 `sessionId` 过产品那两份清单,不另开索引:一个产品的 spec 与票是几十行的量级,而多一条
- * 按会话查的路径就多一处要与可见性对齐的地方。正文不回——右栏只列标题。
+ * 按会话查的路径就多一处要与可见性对齐的地方。正文不回——右栏只列标题。票另带它所属 spec 的
+ * id:产品页按 spec 展开,没有它点票只能落到 tracker 列表上让人自己找。
  */
 async function agentSessionWrote(
   deps: WebhookServerDeps,
   productId: number,
   sessionId: number,
-): Promise<{ specs: { id: number; title: string }[]; tickets: { id: number; title: string }[] }> {
+): Promise<{
+  specs: { id: number; title: string }[];
+  tickets: { id: number; title: string; specId: number }[];
+}> {
   return {
     specs: (await deps.store
       .listProductSpecs(productId))
@@ -3049,7 +3053,7 @@ async function agentSessionWrote(
     tickets: (await deps.store
       .listProductTickets(productId))
       .filter((ticket) => ticket.sessionId === sessionId)
-      .map((ticket) => ({ id: ticket.id, title: ticket.title })),
+      .map((ticket) => ({ id: ticket.id, title: ticket.title, specId: ticket.specId })),
   };
 }
 
