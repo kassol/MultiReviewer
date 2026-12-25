@@ -40,7 +40,7 @@ import {
 } from "./repo-actions.tsx";
 import { RepoRules } from "./repo-rules.tsx";
 import { clearPanelSession } from "./session.ts";
-import { SummaryRate } from "./stats.tsx";
+import { SummaryRate } from "./summary-rate.tsx";
 
 export type { RunItem, UsageSummary };
 

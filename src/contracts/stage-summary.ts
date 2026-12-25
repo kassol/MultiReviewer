@@ -61,6 +61,11 @@ export type StageSummaryFinding = {
   /** 延续承接来的历史说法(issue #267),取最新那一轮那一行带的;没有延续过即空。 */
   carried: CarriedAttribution[];
   disposition: Exclude<Disposition, "continued">;
+  /**
+   * 哪一轮修好的:此刻是「已修复」时,取复核全部判已修的最后一轮,`StageTimelineEntry.fixed`
+   * 数的就是它。文件回退或删除自动处置的那些没有复核结论,为 null;不是「已修复」的一律 null。
+   */
+  fixedRunId: number | null;
   placement: FindingPlacement;
   commentId: string | null;
   commentHtmlUrl: string | null;

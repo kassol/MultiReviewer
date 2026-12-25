@@ -27,6 +27,7 @@ function finding(overrides: Partial<StageSummaryFinding> = {}): StageSummaryFind
     attributions: [],
     carried: [],
     disposition: "unresolved",
+    fixedRunId: null,
     placement: "inline",
     commentId: "100",
     commentHtmlUrl: "https://gitea.example.com/org/repo/pulls/1#issuecomment-100",

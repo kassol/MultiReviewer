@@ -103,8 +103,9 @@ export type StageListItem = {
  *
  * - `reported` / `folded` / `continued` 三类互斥,加起来就是这一轮落的 Finding 行数
  *   ——承接旧位置的算已延续,本阶段更早出现过的算折叠,其余是本轮新报出。
- * - `fixed` 是本轮复核判已修、且这一条现在仍记着「已修复」的条数(ADR 0016);人事后
- *   把它改回未处置之后就退出这个数——那一条从此是人工处置。
+ * - `fixed` 是阶段汇总里 `fixedRunId` 等于本轮的条数:本轮复核判已修、这一条现在仍记着
+ *   「已修复」(ADR 0016),几轮都判过已修的只算在最后那一轮。人事后把它改回未处置之后就
+ *   退出这个数——那一条从此是人工处置。
  * - `missedVerdicts` / `batchFailedVerdicts` / `uncoveredVerdicts` 是没拿到结论的
  *   「Reviewer × 历史 Finding」对数,按由来分三档(issue #412、#413)。
  */

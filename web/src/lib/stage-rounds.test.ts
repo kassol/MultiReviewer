@@ -8,7 +8,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { firstReportedFrom, roundFilterOptions, roundNumbers } from "./stage-rounds.ts";
+import type { StageRunGroup, StageTimelineEntry } from "../../../src/contracts/stages.ts";
+import {
+  firstReportedFrom,
+  roundFilterOptions,
+  roundNumbers,
+  roundRange,
+  timelineSegments,
+} from "./stage-rounds.ts";
 
 const TIMELINE = [
   { runId: 41, startedAt: "2026-09-16T09:00:00", reported: 7 },
@@ -65,4 +72,114 @@ test("第 1 轮报出、第 3 轮延续到新位置的那条,首次报出仍是�
 
 test("时间线上没有的那一轮在选定轮次下一律筛掉", () => {
   assert.equal(firstReportedFrom("1", 999, roundNumbers(TIMELINE)), false);
+});
+
+function run(runId: number, change: Partial<StageTimelineEntry> = {}): StageTimelineEntry {
+  return {
+    runId,
+    headSha: `sha-${runId}`,
+    startedAt: "2026-09-16T09:00:00",
+    finishedAt: "2026-09-16T09:10:00",
+    failed: false,
+    failure: null,
+    mode: "verdict-only",
+    triggerSource: "scheduled",
+    reported: 0,
+    folded: 0,
+    fixed: 0,
+    continued: 0,
+    missedVerdicts: 0,
+    batchFailedVerdicts: 0,
+    uncoveredVerdicts: 0,
+    republish: null,
+    ...change,
+  };
+}
+
+function group(...runs: StageTimelineEntry[]): StageRunGroup {
+  return { sha: runs[0]?.headSha ?? "sha-none", recordedBy: "", recordedAt: null, runs };
+}
+
+/** 照旧一组写它的轮次 id,折起的一段写成 `[…]`。 */
+function shape(groups: StageRunGroup[]): string {
+  return timelineSegments(groups)
+    .map((segment) =>
+      segment.kind === "quiet"
+        ? `[${segment.runIds.join(",")}]`
+        : segment.group.runs.map((entry) => entry.runId).join("+") || "-",
+    )
+    .join(" ");
+}
+
+test("相邻两组及以上无变化的并成一段,最新一轮与最早那组照旧", () => {
+  assert.equal(shape([5, 4, 3, 2, 1].map((id) => group(run(id)))), "5 [4,3,2] 1");
+  assert.equal(shape([3, 2, 1].map((id) => group(run(id)))), "3 2 1");
+  assert.equal(shape([group(run(2)), group(run(1))]), "2 1");
+  assert.equal(shape([group(run(1))]), "1");
+  assert.equal(shape([]), "");
+});
+
+test("任何一格说明这一轮有事可看就不折", () => {
+  const changes: Partial<StageTimelineEntry>[] = [
+    { finishedAt: null },
+    { failed: true },
+    { failure: "发布失败" },
+    { republish: "available" },
+    { republish: "running" },
+    { reported: 1 },
+    { folded: 1 },
+    { fixed: 1 },
+    { continued: 1 },
+    { missedVerdicts: 1 },
+    { batchFailedVerdicts: 1 },
+    { uncoveredVerdicts: 1 },
+  ];
+  for (const change of changes) {
+    assert.equal(
+      shape([group(run(6)), group(run(5)), group(run(4)), group(run(3, change)), group(run(2)), group(run(1))]),
+      "6 [5,4] 3 2 1",
+      JSON.stringify(change),
+    );
+  }
+});
+
+test("模式、来源与时刻不参与判断", () => {
+  assert.equal(
+    shape([
+      group(run(4)),
+      group(run(3, { mode: "full", triggerSource: "panel" })),
+      group(run(2, { triggerSource: "delivery", startedAt: "2026-01-01T00:00:00" })),
+      group(run(1)),
+    ]),
+    "4 [3,2] 1",
+  );
+});
+
+test("没跑过的比较项把前后隔开,只有部分轮次安静的组照旧", () => {
+  assert.equal(
+    shape([group(run(7)), group(run(6)), group(run(5)), group(), group(run(4)), group(run(3)), group(run(1))]),
+    "7 [6,5] - [4,3] 1",
+  );
+  assert.equal(
+    shape([group(run(6)), group(run(5)), group(run(4), run(3, { reported: 1 })), group(run(2)), group(run(1))]),
+    "6 5 4+3 2 1",
+  );
+});
+
+test("一组几轮全安静时整组算进去;段的键是最早那一轮,新的并进来不变", () => {
+  const older = [group(run(5), run(4)), group(run(3)), group(run(1))];
+  const before = timelineSegments([group(run(6)), ...older]);
+  const after = timelineSegments([group(run(7)), group(run(6)), ...older]);
+  const quiet = (segments: typeof before) => segments.find((segment) => segment.kind === "quiet");
+  assert.deepEqual(quiet(before)?.runIds, [5, 4, 3]);
+  assert.deepEqual(quiet(after)?.runIds, [6, 5, 4, 3]);
+  assert.equal(quiet(before)?.key, 3);
+  assert.equal(quiet(after)?.key, 3);
+});
+
+test("轮次范围只在序号连续时写", () => {
+  const rounds = roundNumbers([1, 3, 4, 6].map((runId) => ({ runId })));
+  assert.deepEqual(roundRange([6, 4, 3], rounds), { from: 2, to: 4 });
+  assert.equal(roundRange([6, 3], rounds), null);
+  assert.equal(roundRange([6, 99], rounds), null);
 });

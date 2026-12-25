@@ -603,6 +603,7 @@ test("阶段汇总的时间线:每轮的新报出 / 折叠 / 已修复 / 已延�
     body.timeline.map((entry) => entry.runId),
     runs,
   );
+  assertFixedMatchesTimeline(body);
   assert.deepEqual(
     body.timeline.map((entry) => ({
       reported: entry.reported,
@@ -624,6 +625,135 @@ test("阶段汇总的时间线:每轮的新报出 / 折叠 / 已修复 / 已延�
     body.timeline.map((entry) => entry.headSha),
     ["sha-1", "sha-2", "sha-3"],
   );
+});
+
+/** 每一轮的「已修复」条数都等于 `fixedRunId` 指着它的条数:时间线上点那个数筛的就是它们。 */
+function assertFixedMatchesTimeline(body: SummaryBody): void {
+  for (const entry of body.timeline) {
+    assert.equal(
+      entry.fixed,
+      body.findings.filter((finding) => finding.fixedRunId === entry.runId).length,
+      `第 ${entry.runId} 轮`,
+    );
+  }
+}
+
+test("阶段汇总的 fixedRunId:取复核全部判已修的最后一轮,没有结论或改回未处置的为 null", async () => {
+  const h = await startPanelHarness();
+  const store = openStore(h.db.url);
+  const pull = { owner: HARNESS_PR.owner, repo: HARNESS_PR.repo, pullNumber: HARNESS_PR.number };
+  const names = ["once", "again", "reopened", "reverted", "deleted", "moved", "split"];
+  const spot = (fingerprint: string, index = 0): SeedFinding => ({
+    file: `src/${fingerprint}.ts`,
+    line: index + 1,
+    fingerprint,
+    commentId: `c-${fingerprint}`,
+  });
+  const at = (hour: number) => `2026-08-20T0${hour}:00:00.000Z`;
+  const judged = (findingId: number, verdict: "present" | "fixed" | "unclear") =>
+    ["model-a", "model-b"].map((model) => ({ model, findingId, verdict }));
+  const dispose = async (findingId: number, fingerprint: string, hour: number, note?: string) =>
+    await store.recordAutoDisposition(
+      pull.owner,
+      pull.repo,
+      pull.pullNumber,
+      { findingId, commentId: `c-${fingerprint}` },
+      at(hour),
+      note,
+    );
+
+  const run1 = await seedRun(store, { ...pull, headSha: "sha-1", startedAt: at(1) }, names.map(spot));
+  const first = new Map<string, number>();
+  for (const name of names) first.set(name, await findingId(store, run1, name));
+
+  // 第二轮:三条判已修,`moved` 仍在并交接到新位置,`split` 只有一个模型判已修;文件回到 base
+  // 与被删掉的那两条开跑时就处置掉,没有复核结论。
+  await dispose(first.get("reverted")!, "reverted", 2, "文件已回退,自动处置");
+  await dispose(first.get("deleted")!, "deleted", 2, "文件已删除,自动处置");
+  const run2 = await seedRun(
+    store,
+    { ...pull, headSha: "sha-2", startedAt: at(2) },
+    [spot("moved-to")],
+    [
+      ...["once", "again", "reopened"].flatMap((name) => judged(first.get(name)!, "fixed")),
+      ...judged(first.get("moved")!, "present"),
+      { model: "model-a", findingId: first.get("split")!, verdict: "fixed" },
+      { model: "model-b", findingId: first.get("split")!, verdict: "unclear" },
+    ],
+  );
+  for (const name of ["once", "again", "reopened"]) await dispose(first.get(name)!, name, 2);
+  const [candidate] = await store.continuationCandidates([first.get("moved")!]);
+  await store.recordContinuation({
+    ...pull,
+    runId: run2,
+    groupIndex: 0,
+    candidate: candidate!,
+    handoffPending: false,
+  });
+
+  // 第三轮:`again` 又被报出;人把 `reopened` 改回未处置。
+  const run3 = await seedRun(
+    store,
+    { ...pull, headSha: "sha-3", startedAt: at(3) },
+    [{ ...spot("again"), disposition: "unresolved" }],
+  );
+  await store.recordDisposition({
+    owner: pull.owner,
+    repo: pull.repo,
+    commentId: "c-reopened",
+    disposition: "unresolved",
+    disposedBy: "operator",
+    disposedAt: at(3),
+  });
+
+  const fixedRuns = (body: SummaryBody) =>
+    Object.fromEntries(
+      body.findings.map((finding) => [finding.file.slice(4, -3), finding.fixedRunId]),
+    );
+  const query = `owner=${pull.owner}&repo=${pull.repo}&pullNumber=${pull.pullNumber}`;
+  const between = await summaryOf(h, query);
+  assert.deepEqual(fixedRuns(between), {
+    once: run2,
+    again: null,
+    reopened: null,
+    reverted: null,
+    deleted: null,
+    "moved-to": null,
+    split: null,
+  });
+  assertFixedMatchesTimeline(between);
+
+  // 第四轮:`again` 再次修好,承接 `moved` 的那条也修好。
+  const again = await findingId(store, run3, "again");
+  const movedTo = await findingId(store, run2, "moved-to");
+  const run4 = await seedRun(
+    store,
+    { ...pull, headSha: "sha-4", startedAt: at(4) },
+    [],
+    [...judged(again, "fixed"), ...judged(movedTo, "fixed")],
+  );
+  // `again` 上一次处置之后又被报出,这里直接落最终状态:自动规则碰不碰得到它不是这条用例的事。
+  await withTestDb(h.db.url, async (sql) => {
+    await sql(`UPDATE finding SET disposition = 'fixed' WHERE comment_id = 'c-again'`);
+  });
+  await dispose(movedTo, "moved-to", 4);
+  // `split` 从没被全部模型判已修,随后文件被删才处置掉:不能算到第二轮头上。
+  await dispose(first.get("split")!, "split", 4, "文件已删除,自动处置");
+
+  const body = await summaryOf(h, query);
+  assert.deepEqual(fixedRuns(body), {
+    once: run2,
+    again: run4,
+    reopened: null,
+    reverted: null,
+    deleted: null,
+    "moved-to": run4,
+    split: null,
+  });
+  // 两轮都判过已修的只算在最后那一轮;回退与删除处置的那几条此刻也是「已修复」,哪一轮都不计。
+  assert.deepEqual(body.timeline.map((entry) => entry.fixed), [0, 1, 0, 2]);
+  assert.equal(body.counts.fixed, 6);
+  assertFixedMatchesTimeline(body);
 });
 
 test("阶段汇总按 pull request 取范围:容器 PR 的轮次不混进 PR 链路", async () => {
