@@ -1150,6 +1150,7 @@ function StageDrawer({
   title,
   headline,
   actions,
+  pending = false,
   onClose,
   onCloseAutoFocus,
   children,
@@ -1159,6 +1160,8 @@ function StageDrawer({
   headline?: React.ReactNode;
   /** 头部右侧、关闭键之前的动作(Finding 侧滑的上一条 / 下一条)。 */
   actions?: React.ReactNode;
+  /** 内容还没读到。占位与内容各用一个滚动区:头部折几行要读到才知道,内容直接出现在最终位置。 */
+  pending?: boolean;
   onClose: () => void;
   onCloseAutoFocus: (event: { preventDefault: () => void }) => void;
   children: React.ReactNode;
@@ -1215,7 +1218,10 @@ function StageDrawer({
             </div>
             {headline}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-5 sm:py-4 md:pb-4">
+          <div
+            key={pending ? "pending" : "ready"}
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-5 sm:py-4 md:pb-4"
+          >
             {children}
           </div>
         </Dialog.Content>
@@ -1302,12 +1308,14 @@ function FindingDrawer({
   return (
     <StageDrawer
       title="代码差异"
+      pending={summary.isPending}
       actions={
-        order.length === 0 ? null : (
+        // 读取中也摆着(两颗都禁用):读到才出现的话,标题行会跟着长高变宽。
+        order.length === 0 && !summary.isPending ? null : (
           <div className="flex items-center gap-1">
             <span className="px-1 text-sm whitespace-nowrap text-text-secondary tabular-nums">
               {found === -1 ? "—" : <span className="font-mono">{found + 1}</span>} /{" "}
-              <span className="font-mono">{order.length}</span>
+              {summary.isPending ? "—" : <span className="font-mono">{order.length}</span>}
             </span>
             <Tooltip content="上一条 Finding（K）">
               <IconButton
@@ -1339,7 +1347,14 @@ function FindingDrawer({
         )
       }
       {...(finding === undefined
-        ? {}
+        ? summary.isPending
+          ? // 路径那一行先占住:宽屏通常一行,窄屏两行起。
+            {
+              headline: (
+                <Skeleton aria-hidden className="h-[1lh] w-96 max-w-full text-base max-sm:h-[2lh]" />
+              ),
+            }
+          : {}
         : {
             headline: (
               <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
