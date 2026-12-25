@@ -10,6 +10,7 @@ import { CommitChip } from "@/components/commit-chip";
 import { EmptyState } from "@/components/empty-state";
 import { FilterField } from "@/components/filter-field";
 import { HelpTooltip } from "@/components/help-tooltip";
+import { Note } from "@/components/note";
 import { Statement } from "@/components/statement";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
@@ -1209,15 +1210,16 @@ function IntentSection({
           {ruleSet.intents.map((intent) => (
             <li
               key={intent.id}
-              className="flex flex-col gap-1 border-t border-line px-3 py-2 first:border-t-0"
+              // 四百多条一次全画:屏幕外的由浏览器跳过布局与绘制,预留高度取一条的常见高度。
+              className="flex flex-col gap-1 border-t border-line px-3 py-2 first:border-t-0 [content-visibility:auto] [contain-intrinsic-height:auto_200px] max-sm:[contain-intrinsic-height:auto_450px]"
             >
-              {/* 第一行:原文靠左(自己折行),动作靠右钉住;放不下时动作整体折到标题
-                  下面一行(flex-wrap 的默认行为,不必另写 max-sm 覆盖)。 */}
+              {/* 第一行:原文靠左(自己折行),动作靠右钉住。窄屏原文占满一行,动作落到下一行:
+                  原文能一直缩窄,只靠 flex-wrap 不会折,会被三颗键挤成一列。 */}
               <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
-                <Text as="p" size="2" className="min-w-0 flex-1 wrap-anywhere">
+                <Text as="p" size="2" className="min-w-0 flex-1 wrap-anywhere max-sm:basis-full">
                   <Statement text={intent.text} />
                 </Text>
-                <div className="flex shrink-0 flex-wrap items-center gap-4">
+                <div className="flex shrink-0 flex-wrap items-center gap-4 max-sm:gap-6">
                   {/* 反哺那一行的 Finding 引用(issue #296):走提案出处上那个既有的
                       `?finding=` 侧滑,人点进去就是那条 Finding 的 diff。 */}
                   {intent.targetKind === "finding" &&
@@ -1330,8 +1332,9 @@ function IntentSection({
                 ) : null}
               </div>
               {intent.state === "completed" && intent.summary !== null ? (
-                <Text as="p" size="1" color="gray" className="wrap-anywhere">
-                  <Statement text={intent.summary} />
+                // agent 写的收尾带粗体与列表;人写的原文不渲染这两样。
+                <Text as="div" size="1" color="gray" className="wrap-anywhere">
+                  <Note text={intent.summary} />
                 </Text>
               ) : null}
               {/* 产出逐条可点(issue #294、#298):数一句「产出 N 条」之后人还得自己去队列里
