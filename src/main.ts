@@ -189,7 +189,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   const abandoned = await drain.settle(drainTimeoutMs);
   if (abandoned.length > 0) {
     console.warn(
-      `[drain] 等了 ${drainTimeoutMs / 1000} 秒仍没停下,放弃这些轮次:${abandoned.join("、")}`,
+      `[drain] 等了 ${drainTimeoutMs / 1000} 秒仍没停下,不再等:${abandoned.join("、")}`,
     );
   }
   server.close();
