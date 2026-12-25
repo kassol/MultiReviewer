@@ -89,7 +89,7 @@ export type StageListItem = {
   latestRunAt: string | null;
   /** 最新一轮跑完的时刻;还在跑时为 null,面板据此决定要不要续查。 */
   latestRunFinishedAt: string | null;
-  /** 阶段汇总的三个数,口径与 `GET /stage-summary` 完全一致——它们就是从那里来的。 */
+  /** 阶段汇总的三个数,口径与 `GET /stage-summary` 完全一致。 */
   counts: { pending: number; resolved: number; fixed: number };
   /**
    * 最新一轮没跑全时的警示(issue #421)。最新一轮跑得正常、还在跑、或者一轮都还没跑
