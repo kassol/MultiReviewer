@@ -2,10 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   ChevronDownIcon,
-  Cross2Icon,
   CrossCircledIcon,
   DotsHorizontalIcon,
-  MagnifyingGlassIcon,
   Pencil1Icon,
   StackIcon,
   TrashIcon,
@@ -19,16 +17,16 @@ import {
   IconButton,
   Skeleton,
   Tabs,
-  TextField,
   Tooltip,
 } from "@radix-ui/themes";
 import { Collapsible } from "radix-ui";
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 
 import { CardShell } from "@/components/card-shell";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { FeedbackCallout, type Feedback } from "@/components/feedback-callout";
+import { FilterField } from "@/components/filter-field";
 import { HelpTooltip } from "@/components/help-tooltip";
 import { PageBody } from "@/components/page-body";
 import {
@@ -631,7 +629,7 @@ function Annotations({ entry }: { entry: ProductKnowledge }) {
       <Collapsible.Trigger asChild>
         <button
           type="button"
-          className="flex min-h-9 items-center gap-1 text-sm text-text-muted pointer-coarse:min-h-11 hover:text-text-secondary"
+          className="flex min-h-9 items-center gap-1 text-sm text-text-muted pointer-coarse:min-h-11 hover:text-text"
         >
           出处 <span className="tabular-nums">{entry.annotations.length}</span> 处
           <ChevronDownIcon
@@ -714,7 +712,7 @@ function TermGroup({ topic, children, count }: { topic: string | null; children:
       <Collapsible.Trigger asChild>
         <button
           type="button"
-          className="flex min-h-9 items-center gap-1.5 self-start text-sm font-medium text-text-muted pointer-coarse:min-h-11 hover:text-text-secondary"
+          className="flex min-h-9 items-center gap-1.5 self-start text-sm font-medium text-text-muted pointer-coarse:min-h-11 hover:text-text"
         >
           <ChevronDownIcon
             aria-hidden
@@ -756,7 +754,6 @@ function KnowledgeSection({
    * id 重挂,状态跟着回到空)。
    */
   const [filter, setFilter] = useState("");
-  const input = useRef<HTMLInputElement>(null);
   const shown = filterKnowledge(knowledge, filter);
 
   const groups = groupedTerms(shown);
@@ -845,37 +842,16 @@ function KnowledgeSection({
             {!filterable && anchors.length < 2 ? null : (
               <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
                 {filterable ? (
-                  <TextField.Root
-                    ref={input}
-                    size={{ initial: "3", sm: "2" }}
-                    className="min-w-[12rem] grow basis-full sm:max-w-[20rem] sm:basis-0"
-                    aria-label="筛选产品知识"
-                    placeholder="筛选术语、关系与决策"
-                    value={filter}
-                    onChange={(event) => setFilter(event.target.value)}
-                  >
-                    <TextField.Slot side="left">
-                      <MagnifyingGlassIcon aria-hidden />
-                    </TextField.Slot>
-                    {filter === "" ? null : (
-                      <TextField.Slot side="right">
-                        <IconButton
-                          type="button"
-                          size="1"
-                          variant="ghost"
-                          color="gray"
-                          aria-label="清空筛选"
-                          // 清完焦点回输入框:人是要重打一个词,不是要离开这一格。
-                          onClick={() => {
-                            setFilter("");
-                            input.current?.focus();
-                          }}
-                        >
-                          <Cross2Icon aria-hidden />
-                        </IconButton>
-                      </TextField.Slot>
-                    )}
-                  </TextField.Root>
+                  <div className="min-w-[12rem] grow basis-full sm:basis-0">
+                    <FilterField
+                      label="筛选产品知识"
+                      placeholder="筛选术语、关系与决策"
+                      value={filter}
+                      onChange={setFilter}
+                      matched={null}
+                      total={knowledge.length}
+                    />
+                  </div>
                 ) : null}
                 {anchors.length < 2 ? null : (
                   // 有筛选框时靠右,单独一排时跟着标题靠左。

@@ -51,6 +51,7 @@ import {
   type TicketStatus,
   type TrackerCloseTarget,
   type TrackerFilter,
+  type TrackerListState,
   type TrackerTicket,
   type TrackerSpec,
   type TrackerState,
@@ -184,6 +185,17 @@ const claimerValue = (claimer: string | null | undefined): string =>
 const claimerFromValue = (value: string): string | null | undefined =>
   value === CLAIMER_ALL ? undefined : value === CLAIMER_NONE ? null : value.slice("user:".length);
 
+/** 列表工具条上的三颗计数键,次序即画出来的次序。 */
+const LIST_STATES: readonly { state: TrackerListState; label: string; empty: string }[] = [
+  { state: "open", label: "开着", empty: "没有开着的票。" },
+  { state: "ready", label: "可开工", empty: "没有可开工的票。" },
+  { state: "closed", label: "已关", empty: "没有关掉的票。" },
+];
+
+/** 工具条上当前那颗计数键:票行从列表里消失之后,焦点落到这里。 */
+const currentCountButton = (): HTMLElement | null =>
+  document.querySelector<HTMLElement>('[aria-label="按状态筛选"] [aria-pressed="true"]');
+
 /** 看板「已关」那一列默认只画这么多张:它只会越攒越多,而人来看板找的是还开着的。 */
 const CLOSED_COLUMN_LIMIT = 8;
 
@@ -217,8 +229,12 @@ function useTrackerActions(productId: number) {
     },
     onError: (error: Error) => setFailure(error.message),
   });
-  const ticket = (ticketId: number, payload: TicketPayload): void =>
+  /** 最近动过的那张票。它随重取离开列表时,由 `TrackerSection` 把焦点接住。 */
+  const actedTicket = useRef<number | null>(null);
+  const ticket = (ticketId: number, payload: TicketPayload): void => {
+    actedTicket.current = ticketId;
     act.mutate({ path: `/products/${productId}/tickets/${ticketId}`, method: "PUT", payload });
+  };
   const spec = (specId: number, state: TrackerState): void =>
     act.mutate({ path: `/products/${productId}/specs/${specId}`, method: "PUT", payload: { state } });
   const comment = (ticketId: number, text: string): void =>
@@ -233,12 +249,12 @@ function useTrackerActions(productId: number) {
   const shownClosing = closing ?? lastClosing.current;
   /**
    * 确认弹窗关掉后焦点回到按下的那颗「关掉」;它被换掉时退到 spec 弹窗的关闭键。从列表行关的
-   * 那一张会随「开着」筛选一起消失、也没有 spec 弹窗,再退到工具条上当前那颗开关计数。
+   * 那一张会随「开着」筛选一起消失、也没有 spec 弹窗,再退到工具条上当前那颗计数键。
    */
   const confirmFocus = useDialogReturnFocus(useCallback(
     () =>
       document.querySelector<HTMLElement>('[role="dialog"] [aria-label="关闭"]')
-      ?? document.querySelector<HTMLElement>('[aria-label="按开关筛选"] [aria-pressed="true"]'),
+      ?? currentCountButton(),
     [],
   ));
   const closeConfirm = shownClosing === null ? null : trackerCloseConfirm(shownClosing);
@@ -274,6 +290,7 @@ function useTrackerActions(productId: number) {
   return {
     busy: act.isPending,
     failure,
+    actedTicket,
     clearFailure: () => setFailure(null),
     ticket,
     spec,
@@ -408,7 +425,7 @@ function TicketActions({
 /**
  * 产品页右栏的产品 tracker 区(CONTEXT.md 产品 tracker,issue #361、#363)。
  *
- * 两种视图,形状照 GitHub:**列表**是 issue 式的——「开着 / 已关」两个计数切换,标签与认领人
+ * 两种视图,形状照 GitHub:**列表**是 issue 式的——「开着 / 可开工 / 已关」三个计数切换,标签与认领人
  * 筛选,一条 spec 一组、组里一张票一行;**看板**按票此刻的工作状态分四列(可开工 / 被阻塞 /
  * 已认领 / 已关),回答「现在能接哪一张」。筛选两种视图共用,视图记在地址的 `?view=` 上。
  *
@@ -438,7 +455,7 @@ export function TrackerSection({
   onView: (view: TrackerView) => void;
 }) {
   const openSpec = specs.find((spec) => spec.id === openSpecId) ?? null;
-  const [listState, setListState] = useState<TrackerState>("open");
+  const [listState, setListState] = useState<TrackerListState>("open");
   const [filter, setFilter] = useState<TrackerFilter>(NO_TRACKER_FILTER);
   const [showAllClosed, setShowAllClosed] = useState(false);
   /** 从一张票点进来时弹窗里展开并滚到这一张;点 spec 标题进来时为 null。 */
@@ -451,7 +468,11 @@ export function TrackerSection({
     lastTrigger.current = `[data-spec-trigger="${openSpecId}"]`;
   }
   const returnFocus = useDialogReturnFocus(useCallback(
-    () => (lastTrigger.current === null ? null : document.querySelector<HTMLElement>(lastTrigger.current)),
+    // 在弹窗里认领或关掉的那一张可能已经不在列表里,退到当前那颗计数键。
+    () =>
+      lastTrigger.current === null
+        ? null
+        : document.querySelector<HTMLElement>(lastTrigger.current) ?? currentCountButton(),
     [],
   ));
   const statuses = ticketStatuses(specs);
@@ -463,6 +484,18 @@ export function TrackerSection({
   const specOfTicket = new Map(tickets.map(({ spec, ticket }) => [ticket.id, spec.id]));
   const claimers = [...new Set(tickets.map(({ ticket }) => ticket.claimedBy).filter((one) => one !== null))].sort();
   const actions = useTrackerActions(product.id);
+
+  // 在「可开工」里认领、在「开着」里关掉一张,重取后那一行连同按下的键一起没了,焦点掉到
+  // body 上。只在真掉了的时候接:人已经走到别处、或 spec 弹窗开着时不抢。
+  const { actedTicket } = actions;
+  useEffect(() => {
+    const acted = actedTicket.current;
+    actedTicket.current = null;
+    if (acted === null || openSpecId !== null || document.activeElement !== document.body) return;
+    if (document.querySelector(`[data-ticket-trigger="${acted}"]`) !== null) return;
+    currentCountButton()?.focus({ preventScroll: true });
+    // 只跟着重取走:开关弹窗不该触发它。
+  }, [specs]);
 
   const openFromSpec = (event: MouseEvent<HTMLElement>, specId: number): void => {
     actions.clearFailure();
@@ -490,10 +523,12 @@ export function TrackerSection({
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
       <h2 className="sr-only">产品 tracker</h2>
       {view === "list" ? (
-        // 与 GitHub issue 列表同一形状:两个带数的开关,当前那一个字重压实。数跟着筛选走。
-        <div role="group" aria-label="按开关筛选" className="flex items-center gap-4">
-          {(["open", "closed"] as const).map((state) => {
-            const count = matching.filter(({ ticket }) => ticket.state === state).length;
+        // 与 GitHub issue 列表同一形状:三颗带数的键,当前那一颗字重压实。数跟着筛选走。
+        <div role="group" aria-label="按状态筛选" className="flex items-center gap-4">
+          {LIST_STATES.map(({ state, label }) => {
+            const count = matching.filter(({ ticket }) =>
+              state === "ready" ? pickable.has(ticket.id) : ticket.state === state,
+            ).length;
             const current = listState === state;
             return (
               <Button
@@ -508,13 +543,16 @@ export function TrackerSection({
                 )}
                 onClick={() => setListState(state)}
               >
-                {state === "open" ? (
-                  <RadiobuttonIcon aria-hidden />
-                ) : (
+                {state === "closed" ? (
                   <CheckCircledIcon aria-hidden />
+                ) : (
+                  <RadiobuttonIcon
+                    aria-hidden
+                    className={state === "ready" ? "text-success-icon" : undefined}
+                  />
                 )}
                 <span className="font-mono tabular-nums">{count}</span>
-                {state === "open" ? "开着" : "已关"}
+                {label}
               </Button>
             );
           })}
@@ -601,7 +639,7 @@ export function TrackerSection({
       return (
         <CardShell className="px-5 py-4">
           <EmptyState
-            title={filtering ? "没有符合筛选的票。" : listState === "open" ? "没有开着的票。" : "没有关掉的票。"}
+            title={filtering ? "没有符合筛选的票。" : LIST_STATES.find(({ state }) => state === listState)!.empty}
             action={clearFilter}
           />
         </CardShell>
@@ -687,7 +725,8 @@ export function TrackerSection({
                             onJump={jumpTo}
                           />
                         </div>
-                        {pickable.has(ticket.id) ? <PickableMark className="pointer-coarse:mt-[13px]" /> : null}
+                        {/* 「可开工」那一档整页都是,不逐行再说一遍。 */}
+                        {listState !== "ready" && pickable.has(ticket.id) ? <PickableMark className="pointer-coarse:mt-[13px]" /> : null}
                         {canChat ? (
                           // 细指针的宽屏上指到这一行(或焦点进来、菜单开着)才现:一列几十行
                           // 每行三颗键是噪音。触屏常显,窄屏收成「…」。
@@ -759,7 +798,7 @@ export function TrackerSection({
                     <span className="truncate text-sm text-text-muted" title={spec.title}>
                       {spec.title}
                     </span>
-                    {notes === "" ? null : <span className="text-sm text-text-secondary">{notes}</span>}
+                    {notes === "" ? null : <span className="text-sm text-text">{notes}</span>}
                   </button>
                 );
               })
@@ -1128,7 +1167,7 @@ function SpecDialog({
                                   {ticket.comments.map((comment) => (
                                     <li key={comment.id} className="flex min-w-0 flex-col gap-0.5">
                                       <span className="text-sm text-text-muted">
-                                        <span className="font-semibold text-text-secondary">{comment.author ?? "会话"}</span>
+                                        <span className="font-semibold text-text">{comment.author ?? "会话"}</span>
                                         {" · "}
                                         {localMinute(comment.createdAt)}
                                       </span>
