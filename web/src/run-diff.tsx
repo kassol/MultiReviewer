@@ -284,9 +284,12 @@ function BodyPart({
  */
 function CopyFindingBrief({
   finding,
+  compact,
   context,
 }: {
   finding: StageFinding;
+  /** 阶段列表收短的那张卡。 */
+  compact: boolean;
   /** 那一轮的 head:行号只对那一轮成立,简报里要说出来。 */
   context?: FindingBriefContext;
 }) {
@@ -305,10 +308,10 @@ function CopyFindingBrief({
         {copied ? <CheckCircledIcon aria-hidden /> : <CopyIcon aria-hidden />}
         {copied ? "已复制" : failed ? "复制失败" : "复制给 AI"}
       </Button>
-      {/* 键上的字只有两个字,2 秒一闪容易看漏;旁边多一枚状态徽章,颜色与图标一起说结果。窄屏
-          放不下,成功那一枚不画:它会把「无需处理」挤到下一行再弹回来。 */}
-      {copied || failed ? (
-        <span aria-hidden className={copied ? "max-sm:hidden" : undefined}>
+      {/* 键上的字只有两个字,2 秒一闪容易看漏;旁边多一枚状态徽章,颜色与图标一起说结果。收短
+          的卡放不下,成功那一枚不画:它会把「无需处理」挤到下一行再弹回来。 */}
+      {(copied && !compact) || failed ? (
+        <span aria-hidden>
           <StatusBadge tone={copied ? "success" : "error"}>
             {copied ? "已复制到剪贴板" : "复制失败，请手动选择文本"}
           </StatusBadge>
@@ -510,7 +513,7 @@ export function FindingRow({
           {finding.commentId === null ? (
             <>
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <CopyFindingBrief finding={finding} {...(brief === undefined ? {} : { context: brief })} />
+                <CopyFindingBrief finding={finding} compact={compact} {...(brief === undefined ? {} : { context: brief })} />
               </div>
               <p className="text-sm text-text-secondary">
                 {/* 两种没有行级评论:本来就只进正文的,与该有而这一轮还没发出去的(正在发布,或等补发)。 */}
@@ -558,7 +561,7 @@ export function FindingRow({
                   </>
                 ) : (
                   <>
-                    <CopyFindingBrief finding={finding} {...(brief === undefined ? {} : { context: brief })} />
+                    <CopyFindingBrief finding={finding} compact={compact} {...(brief === undefined ? {} : { context: brief })} />
                     {canDispose ? (
                       resolved ? (
                         <Button

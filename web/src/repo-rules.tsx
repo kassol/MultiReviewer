@@ -1753,9 +1753,10 @@ function ExplorationSection({
             <HelpTooltip content="确认空知识集即宣布这个仓库没有规则:审查随之放行,评审不注入任何规则。之后再探索,产出排进修订提案队列。" />
           ) : null}
           {filteredOut ? (
-            <Text as="span" size="1" color="gray" className="self-center">
-              没勾的条目会随确认丢弃，清空筛选、看过全部再确认。
-            </Text>
+            <span className="inline-flex items-center gap-1.5">
+              <Text as="span" size="1" color="gray">清空筛选后再确认</Text>
+              <HelpTooltip content="没勾的条目会随确认丢弃，所以要先看过全部条目。" />
+            </span>
           ) : null}
         </div>
       )}

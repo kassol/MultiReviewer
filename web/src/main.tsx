@@ -88,12 +88,14 @@ function PageLoading() {
  * 会先自己整页刷新一次;仍不成才落到这里,出路是人再刷一次。
  */
 function PageError({ error }: { error: Error }) {
+  // 原文是浏览器或代码的内部说法,人看不懂,只留给排障。
+  useEffect(() => console.error(error), [error]);
   return (
     <PageBody>
       <EmptyState
         titleAs="h1"
         title="页面没有加载出来"
-        description={error.message}
+        description="可能是面板刚更新过，或这一页运行出错。重新加载后再试。"
         action={<Button type="button" variant="soft" onClick={() => window.location.reload()}>重新加载</Button>}
       />
     </PageBody>
