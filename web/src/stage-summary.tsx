@@ -11,7 +11,7 @@ import {
   type MouseEventHandler,
 } from "react";
 
-import { ChevronDownIcon, CrossCircledIcon, FileTextIcon } from "@radix-ui/react-icons";
+import { ChevronDownIcon, ChevronRightIcon, CrossCircledIcon, FileTextIcon } from "@radix-ui/react-icons";
 import { Badge, Callout, Select, Skeleton, Tabs, Text, TextArea } from "@radix-ui/themes";
 import { Collapsible } from "radix-ui";
 
@@ -20,10 +20,12 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { FeedbackCallout } from "@/components/feedback-callout";
 import { FilePath } from "@/components/file-path";
+import { Statement } from "@/components/statement";
 import { Button } from "@/components/theme-button";
 import { TAB_TRIGGER } from "@/components/tab-trigger";
 import { authorFilterKey, authorFilterOptions, lineAuthorNames } from "@/lib/finding-assignee";
 import { briefContextOf } from "@/lib/finding-brief";
+import { findingEntryLabel } from "@/lib/finding-entry";
 import { renderedCovering } from "@/lib/paged-list";
 import {
   disposableInGroup,
@@ -41,10 +43,11 @@ import {
 } from "@/lib/stage-filters";
 import { firstReportedFrom, roundFilterOptions, roundNumbers } from "@/lib/stage-rounds";
 import { localMinute } from "@/lib/time";
+import { useMediaQuery } from "@/lib/use-media-query";
 
 import { send } from "./api.ts";
 import { ASSIGNEE_POPOVER_ATTRIBUTE, type AssignControl } from "./finding-assignee.tsx";
-import { FindingBadges, FindingRow, type DisposedHandler } from "./run-diff.tsx";
+import { FindingBadges, FindingRow, findingDisposed, type DisposedHandler } from "./run-diff.tsx";
 
 /*
  * 阶段片与这一页那份汇总查询的键、请求与保鲜时间都在 `lib/stage-queries.ts`(issue #439):
@@ -119,6 +122,76 @@ function bucketOf(finding: StageFinding): Exclude<DispositionFilter, "all"> {
 }
 
 /**
+ * 窄屏卡的上半块:标题与问题各截到几行,其余在侧滑里读。整块点得开侧滑,而链接只包标题那几个
+ * 字(没有标题的旧数据包问题),命中区由它的 `::after` 铺满——链接包住整块、或给它写 `aria-label`,
+ * 读屏都念不到问题正文。
+ */
+function CompactFindingHead({
+  finding,
+  stageId,
+  onDrawerTrigger,
+}: {
+  finding: StageFinding;
+  stageId: string;
+  onDrawerTrigger?: MouseEventHandler<HTMLAnchorElement>;
+}) {
+  const titled = finding.title !== "";
+  const disposed = findingDisposed(finding);
+  const link = (
+    <Link
+      to="/stages/$stageId"
+      params={{ stageId }}
+      search={(prev: Record<string, unknown>) => ({
+        ...prev,
+        finding: finding.id,
+        trace: undefined,
+      })}
+      replace
+      onClick={onDrawerTrigger}
+      className="outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring/40 focus-visible:after:ring-inset"
+    >
+      {titled ? finding.title : <Statement text={finding.description} />}
+    </Link>
+  );
+  return (
+    <div className="relative px-4 pt-3 hover:bg-sunken">
+      <div className="flex items-center gap-2">
+        <span className="flex shrink-0 items-center gap-1.5">
+          <FindingBadges finding={finding} />
+        </span>
+        {/* 放不下时只截文件名,行号不丢;目录与全名在侧滑头部。 */}
+        <span className="flex min-w-0 flex-1 font-mono text-sm">
+          <span className="min-w-0 truncate font-medium text-text">
+            {finding.file.slice(finding.file.lastIndexOf("/") + 1)}
+          </span>
+          <span className="shrink-0 text-text-secondary">:{finding.line}</span>
+        </span>
+      </div>
+      {titled ? (
+        <p
+          className={`mt-1.5 line-clamp-3 text-lg font-semibold break-words ${
+            disposed ? "text-text-secondary line-through" : ""
+          }`}
+        >
+          {link}
+        </p>
+      ) : null}
+      <p
+        className={`line-clamp-4 text-base leading-relaxed break-words ${titled ? "mt-1" : "mt-1.5"} ${
+          disposed ? "text-text-secondary" : "text-text"
+        } ${disposed && !titled ? "line-through" : ""}`}
+      >
+        {titled ? <Statement text={finding.description} /> : link}
+      </p>
+      <p className="flex items-center gap-1 pt-1.5 text-base font-medium text-primary">
+        {findingEntryLabel(finding)}
+        <ChevronRightIcon aria-hidden className="shrink-0" />
+      </p>
+    </div>
+  );
+}
+
+/**
  * 列表里的一条 Finding:卡头是侧滑入口,卡身是与轮次页共用的那张 Finding 卡。
  * 组卡里的成员用的是同一个组件——入组不改变一条 Finding 的任何事实(ADR 0030)。
  *
@@ -133,6 +206,7 @@ const FindingCard = memo(function FindingCard({
   onDisposed,
   roundOf,
   headOf,
+  compact,
   rowKey,
   onDrawerTrigger,
 }: {
@@ -144,6 +218,8 @@ const FindingCard = memo(function FindingCard({
   roundOf: Map<number, number>;
   /** 轮次 → 那一轮的 head,复制给 AI 时随行号一起给出。 */
   headOf: Map<number, string>;
+  /** 窄屏上收短的那种画法。 */
+  compact: boolean;
   /**
    * 这张卡当的那一列表项的标识(`rootCauseRowKey`)。只有顶层那几张带它:组卡里的成员
    * 不是列表项,切 tab 回来按卡片摆回原位时找的是顶层那一层。
@@ -156,69 +232,80 @@ const FindingCard = memo(function FindingCard({
     <section
       data-row-key={rowKey}
       data-finding-card={finding.id}
-      className="overflow-hidden rounded-lg border border-overlay-line bg-surface shadow-control [contain-intrinsic-size:auto_320px] [content-visibility:auto]"
+      className="overflow-hidden rounded-lg border border-overlay-line bg-surface shadow-control [contain-intrinsic-size:auto_320px] [content-visibility:auto] max-sm:[contain-intrinsic-size:auto_250px]"
     >
-      {/*
-        点一条 Finding 就在侧滑里看它的 diff(issue #189):卡头整块是那个入口,
-        地址上多一个 `finding=`,关掉侧滑就回到这一页本身。
-      */}
-      <Link
-        to="/stages/$stageId"
-        params={{ stageId }}
-        search={(prev: Record<string, unknown>) => ({
-          ...prev,
-          finding: finding.id,
-          trace: undefined,
-        })}
-        replace
-        onClick={onDrawerTrigger}
-        aria-label={`查看 ${finding.file}:${finding.line} 对应的代码差异`}
-        className="group block px-4 pt-3 pb-2.5 outline-none hover:bg-sunken focus-visible:ring-2 focus-visible:ring-ring/40"
-      >
-        {/* 等级排在最前:几百条里往下扫,先看到的是轻重,再是哪个文件。窄屏上路径独占第二
-            行(order 调到入口之后),不被徽章与入口夹成三行。 */}
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="flex shrink-0 items-center gap-1.5">
-            <FindingBadges finding={finding} />
-          </span>
-          <FilePath
-            file={finding.file}
-            line={finding.line}
-            className="order-3 basis-full text-sm sm:order-none sm:flex-1 sm:basis-0"
-          />
-          {/* 入口写出名字:光一颗图标看不出点了是开侧滑。窄屏只留图标。 */}
-          <span
-            className="ml-auto inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md bg-accent-tint-strong px-1.5 text-sm font-medium text-primary transition-colors group-hover:bg-accent-track"
-            aria-hidden
+      {compact ? (
+        <CompactFindingHead
+          finding={finding}
+          stageId={stageId}
+          {...(onDrawerTrigger === undefined ? {} : { onDrawerTrigger })}
+        />
+      ) : (
+        <>
+          {/*
+            点一条 Finding 就在侧滑里看它的 diff(issue #189):卡头整块是那个入口,
+            地址上多一个 `finding=`,关掉侧滑就回到这一页本身。
+          */}
+          <Link
+            to="/stages/$stageId"
+            params={{ stageId }}
+            search={(prev: Record<string, unknown>) => ({
+              ...prev,
+              finding: finding.id,
+              trace: undefined,
+            })}
+            replace
+            onClick={onDrawerTrigger}
+            aria-label={`查看 ${finding.file}:${finding.line} 对应的代码差异`}
+            className="group block px-4 pt-3 pb-2.5 outline-none hover:bg-sunken focus-visible:ring-2 focus-visible:ring-ring/40"
           >
-            <FileTextIcon />
-            <span className="hidden sm:inline">代码差异</span>
-          </span>
-        </span>
-        {finding.title === "" ? null : (
-          <span
-            className={`block pt-1.5 text-lg font-semibold break-words ${
-              bucketOf(finding) === "pending" ? "" : "text-text-secondary line-through"
-            }`}
-          >
-            {finding.title}
-          </span>
-        )}
-        <span className="block pt-1 text-sm text-text-secondary tabular-nums">
-          {/* 只报过一轮的写一句:「第 6 轮首次报出 · 第 6 轮最近一次」是同一件事说两遍。 */}
-          {finding.firstRunId === finding.lastRunId
-            ? `第 ${roundOf.get(finding.firstRunId) ?? "?"} 轮报出`
-            : `第 ${roundOf.get(finding.firstRunId) ?? "?"} 轮首次报出 · 第 ${roundOf.get(finding.lastRunId) ?? "?"} 轮最近一次`}
-          {" · "}
-          {localMinute(finding.lastReportedAt)}
-        </span>
-      </Link>
+            {/* 等级排在最前:几百条里往下扫,先看到的是轻重,再是哪个文件。窄屏上路径独占第二
+                行(order 调到入口之后),不被徽章与入口夹成三行。 */}
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="flex shrink-0 items-center gap-1.5">
+                <FindingBadges finding={finding} />
+              </span>
+              <FilePath
+                file={finding.file}
+                line={finding.line}
+                className="order-3 basis-full text-sm sm:order-none sm:flex-1 sm:basis-0"
+              />
+              {/* 入口写出名字:光一颗图标看不出点了是开侧滑。窄屏只留图标。 */}
+              <span
+                className="ml-auto inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md bg-accent-tint-strong px-1.5 text-sm font-medium text-primary transition-colors group-hover:bg-accent-track"
+                aria-hidden
+              >
+                <FileTextIcon />
+                <span className="hidden sm:inline">代码差异</span>
+              </span>
+            </span>
+            {finding.title === "" ? null : (
+              <span
+                className={`block pt-1.5 text-lg font-semibold break-words ${
+                  bucketOf(finding) === "pending" ? "" : "text-text-secondary line-through"
+                }`}
+              >
+                {finding.title}
+              </span>
+            )}
+            <span className="block pt-1 text-sm text-text-secondary tabular-nums">
+              {/* 只报过一轮的写一句:「第 6 轮首次报出 · 第 6 轮最近一次」是同一件事说两遍。 */}
+              {finding.firstRunId === finding.lastRunId
+                ? `第 ${roundOf.get(finding.firstRunId) ?? "?"} 轮报出`
+                : `第 ${roundOf.get(finding.firstRunId) ?? "?"} 轮首次报出 · 第 ${roundOf.get(finding.lastRunId) ?? "?"} 轮最近一次`}
+              {" · "}
+              {localMinute(finding.lastReportedAt)}
+            </span>
+          </Link>
+        </>
+      )}
       <FindingRow
         finding={finding}
         canDispose={canDispose}
         {...(assign === undefined ? {} : { assign })}
         onDisposed={onDisposed}
         heading={false}
+        compact={compact}
         brief={briefContextOf(finding, headOf)}
       />
     </section>
@@ -369,6 +456,7 @@ function RootCauseGroupCard({
   pending,
   roundOf,
   headOf,
+  compact,
   onFeedback,
   onDrawerTrigger,
 }: {
@@ -393,6 +481,7 @@ function RootCauseGroupCard({
   pending: boolean;
   roundOf: Map<number, number>;
   headOf: Map<number, string>;
+  compact: boolean;
   onFeedback: (feedback: { text: string; isError: boolean } | null) => void;
   onDrawerTrigger?: MouseEventHandler<HTMLAnchorElement>;
 }) {
@@ -463,6 +552,7 @@ function RootCauseGroupCard({
               onDisposed={onDisposed}
               roundOf={roundOf}
               headOf={headOf}
+              compact={compact}
               {...(onDrawerTrigger === undefined ? {} : { onDrawerTrigger })}
             />
           ))}
@@ -546,8 +636,8 @@ type ListAnchor = { key: string; offset: number };
  * 量一次当前的落点。列表停在顶上(或者容器还没挂)时不记——那一档切回来什么都不用摆。
  *
  * 记卡片而不记 scrollTop(issue #434 的评审复核):`Tabs.Content` 切走就卸载,切回来整列
- * 卡片都是新挂的,`content-visibility` 替屏幕外那些记下的实测高度跟着没了,它们退回 320px
- * 的预留高度,同一个 scrollTop 落到的是另一张卡上。按卡片锚定与这些高度无关。
+ * 卡片都是新挂的,`content-visibility` 替屏幕外那些记下的实测高度跟着没了,它们退回预留
+ * 的高度,同一个 scrollTop 落到的是另一张卡上。按卡片锚定与这些高度无关。
  */
 function measureListAnchor(): ListAnchor | null {
   const container = listScroller();
@@ -626,6 +716,8 @@ export function StageSummaryView({
 }) {
   const summary = useStageSummary(scope);
   const stageId = stageIdOf(scope);
+  // 按这一格只画一种卡,不两种都画再靠 CSS 藏:填到一半的原因是卡里的 state,两份会各有一份。
+  const compact = useMediaQuery("(width < 40rem)");
 
   const findings = summary.data?.findings ?? NO_FINDINGS;
   const entries = summary.data?.timeline ?? NO_ENTRIES;
@@ -803,7 +895,7 @@ export function StageSummaryView({
     restoreAttempts.current = 0;
     listAnchor.current = null;
     /*
-     * 按差值挪,不按绝对位置:这张卡上面那些屏幕外的卡此刻是 320px 的预留高度,与离开时
+     * 按差值挪,不按绝对位置:这张卡上面那些屏幕外的卡此刻是预留高度,与离开时
      * 的实测高度对不上,而差值只问「它现在离那条线多远、当初离多远」。基线两处同取
      * `listTop()`,顶栏与吸顶工具条占掉的那一截因此在量与摆两处抵消,不必另扣。
      */
@@ -811,7 +903,7 @@ export function StageSummaryView({
     container.scrollTop += settle();
     /*
      * 摆完之后再盯几帧:滚到位那一刻,落点上方靠近视口的那几张卡才被 `content-visibility`
-     * 真正排版,高度从 320px 的预留值换成实测值,落点随之被顶开(部署实例实测偏了 144px)。
+     * 真正排版,高度从预留值换成实测值,落点随之被顶开(部署实例实测偏了 144px)。
      * 每帧按同一条基线补差,盯满一秒半才停:实测摆稳之后约 0.8 秒还会再来一次约 34px 的
      * 位移(卡里的正文晚一拍才排完),只盯几帧会漏掉它。人一动滚轮、触屏或按键就立刻让手。
      */
@@ -1114,6 +1206,7 @@ export function StageSummaryView({
                 onDisposed={onDisposed}
                 roundOf={roundOf}
                 headOf={headOf}
+                compact={compact}
                 {...(onDrawerTrigger === undefined ? {} : { onDrawerTrigger })}
               />
             ) : (
@@ -1133,6 +1226,7 @@ export function StageSummaryView({
                 pending={pendingGroups.has(row.id)}
                 roundOf={roundOf}
                 headOf={headOf}
+                compact={compact}
                 onFeedback={onFeedback}
                 {...(onDrawerTrigger === undefined ? {} : { onDrawerTrigger })}
               />
