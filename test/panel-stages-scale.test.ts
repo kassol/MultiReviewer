@@ -5,8 +5,8 @@
  * `panel-stages` / `panel-stage-detail` 的口径断言。
  *
  * 耗时量的是详情,而且量成相对值:同一个阶段的详情放在一个小库与一个几千个阶段的大库里
- * 各请求一次,两边差不多才叫「不随阶段总数增长」。列表不量——它那一页的开销由三十次阶段
- * 汇总与一次归并扫描组成,后者仍与阶段总数成正比(见 `src/AGENTS.md`)。
+ * 各请求一次,两边差不多才叫「不随阶段总数增长」。列表不量——它那一页要做
+ * 一次归并扫描,仍与阶段总数成正比(见 `src/AGENTS.md`)。
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
