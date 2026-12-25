@@ -85,5 +85,8 @@ test("常规审查调用全部放行", () => {
 test("超限输出截断并留续查提示", () => {
   const big = "x".repeat(150_000);
   assert.match(truncateOutput(big), /output truncated at 100000 characters/);
+  // 续查只指向按路径收窄:全范围的 `--stat` 正是把输出撑满的来源。
+  assert.match(truncateOutput(big), /fewer paths/);
+  assert.doesNotMatch(truncateOutput(big), /--stat/);
   assert.equal(truncateOutput("small"), "small");
 });

@@ -315,6 +315,29 @@ test("带 position 而锚不上的复核调用只落结论,计入锚定被拒,�
   assert.deepEqual([...harness.anchorRejectedCalls], ["call-9"]);
 });
 
+test("结论不是仍在、或行号小于 1 的 position 按没给位置处理:结论照收,不打回、不计锚定被拒", async () => {
+  const harness = verdictHarness();
+  const cases = [
+    { id: 7, verdict: "fixed", position: { line: 0, snippet: "x" } },
+    { id: 7, verdict: "unclear", position: { line: 2, snippet: "对不上的一行" } },
+    { id: 7, verdict: "present", position: { line: 0, snippet: "x" } },
+  ];
+  for (const [index, args] of cases.entries()) {
+    assert.deepEqual(await invokeVerdict(harness, `call-${index}`, args), { text: "recorded" });
+  }
+  assert.deepEqual(
+    harness.sent,
+    cases.map(({ id, verdict }) => ({ kind: "verdict", raw: { id, verdict } })),
+  );
+  assert.equal(harness.anchorRejectedCalls.size, 0);
+  // 仍在的同义词照旧认位置:判据与主进程归一化同一份。
+  const synonym = { id: 7, verdict: "still present", position: { line: 2, snippet: "对不上的一行" } };
+  const rejected = await invokeVerdict(harness, "call-synonym", synonym);
+  assert.ok("text" in rejected);
+  assert.match(rejected.text, /new line NOT recorded/);
+  assert.deepEqual([...harness.anchorRejectedCalls], ["call-synonym"]);
+});
+
 test("系统提示、历史段与工具说明写明:只在改写或挪动时给 position,给了就两项都要", () => {
   const harness = verdictHarness();
   const withHistory = reviewPrompt({ range: PROMPT_RANGE, history: PRIOR_HISTORY });
@@ -428,16 +451,29 @@ test("分批那一档的任务提示词写明只报本批文件,单批时 prompt
   assert.match(batched, /Report findings only on the files listed above/);
   // 其他文件仍可读,只是不在上面报出。
   assert.match(batched, /Read anything else in the repository as context/);
-  // 那一句紧跟文件清单,余下部分逐字不变。
+  // 那一句紧跟文件清单;除它与「从哪一条 git 命令看起」之外,余下部分逐字不变。
+  const withoutStart = (prompt: string) => prompt.replace(/Start with the git tool: [^\n]*\n/, "");
   assert.equal(
-    batched.replace(/Report findings only on the files listed above[^\n]*\n\n/, ""),
-    single,
+    withoutStart(batched.replace(/Report findings only on the files listed above[^\n]*\n\n/, "")),
+    withoutStart(single),
   );
   // 只复核那一轮没有报出工具,这句话执行不了,不渲染。
   assert.equal(
-    reviewPrompt({ range: PROMPT_RANGE, history: PRIOR_HISTORY, batched: true, mode: "verdict-only" }),
-    reviewPrompt({ range: PROMPT_RANGE, history: PRIOR_HISTORY, mode: "verdict-only" }),
+    withoutStart(
+      reviewPrompt({ range: PROMPT_RANGE, history: PRIOR_HISTORY, batched: true, mode: "verdict-only" }),
+    ),
+    withoutStart(reviewPrompt({ range: PROMPT_RANGE, history: PRIOR_HISTORY, mode: "verdict-only" })),
   );
+});
+
+test("分批那一轮从本批文件的逐文件 diff 看起,不再要求全范围 --stat;不分批的照旧", () => {
+  for (const mode of ["full", "verdict-only"] as const) {
+    const batched = reviewPrompt({ range: PROMPT_RANGE, history: PRIOR_HISTORY, batched: true, mode });
+    assert.doesNotMatch(batched, /--stat/);
+    assert.match(batched, /Start with the git tool: the per-file diff of each file listed above \(`diff aaa\.\.bbb -- <file>`\)/);
+    const single = reviewPrompt({ range: PROMPT_RANGE, history: PRIOR_HISTORY, mode });
+    assert.match(single, /Start with the git tool: `diff aaa\.\.bbb --stat` for the shape of the change, then per-file diffs/);
+  }
 });
 
 test("空知识集不渲染规则段,prompt 与没有知识集时逐字一致", () => {
