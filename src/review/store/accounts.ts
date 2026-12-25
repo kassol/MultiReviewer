@@ -182,7 +182,7 @@ export function accountsMethods({ orm, transaction, store }: StoreContext): Acco
       });
     },
 
-    async updatePanelUser(username, record) {
+    async updatePanelUser(username, record, repoIds) {
       const prior = await store().getPanelUser(username);
       if (prior === undefined) return "missing";
       return await transaction<"updated" | "missing" | "last-system-admin">(
@@ -200,6 +200,7 @@ export function accountsMethods({ orm, transaction, store }: StoreContext): Acco
             .from(panelUser)
             .where(eq(panelUser.isSystemAdmin, true));
           if ((admins?.value ?? 0) === 0) return tx.rollback("last-system-admin");
+          if (repoIds !== undefined) await store().setPanelUserAssignment(username, repoIds);
           return "updated";
         },
       );
@@ -249,8 +250,13 @@ export function accountsMethods({ orm, transaction, store }: StoreContext): Acco
       });
     },
 
-    async createPanelUser(record) {
-      await writeUser(record);
+    async createPanelUser(record, repoIds) {
+      await transaction(async () => {
+        await writeUser(record);
+        if (repoIds !== undefined) {
+          await store().setPanelUserAssignment(record.username, repoIds);
+        }
+      });
     },
 
     async createPanelSession(record) {

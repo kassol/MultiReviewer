@@ -1514,9 +1514,11 @@ type SyncStore = {
   listPanelUsers(): (PanelUserRecord & { repoIds: number[] })[];
   /** 整组覆盖一个用户的仓库分配。空数组即清空,重复的 repo id 只落一行。 */
   setPanelUserAssignment(username: string, repoIds: readonly number[]): void;
+  /** 给了 `repoIds` 即在同一个事务里整组覆盖仓库分配;任一笔写不进去就都不落。 */
   updatePanelUser(
     username: string,
     record: { displayName: string | null; roleId: number | null; isSystemAdmin: boolean },
+    repoIds?: readonly number[],
   ): "updated" | "missing" | "last-system-admin";
   resetPanelPassword(username: string, passwordHash: string): boolean;
   countPanelUsers(): number;
@@ -1524,7 +1526,11 @@ type SyncStore = {
   /** 这个用户名是否已作为手动重跑的调用者写进历史;建号时据此拒绝名字重用。 */
   hasHistoricalRunTrigger(username: string): boolean;
   registerFirstPanelUser(record: Omit<PanelUserRecord, "lastLoginAt">): boolean;
-  createPanelUser(record: Omit<PanelUserRecord, "lastLoginAt">): void;
+  /** 给了 `repoIds` 即在同一个事务里写下仓库分配;任一笔写不进去就都不落。 */
+  createPanelUser(
+    record: Omit<PanelUserRecord, "lastLoginAt">,
+    repoIds?: readonly number[],
+  ): void;
   createPanelSession(record: {
     sessionHash: string;
     username: string;
