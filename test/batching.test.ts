@@ -1173,7 +1173,7 @@ test("没有删除、只复核、不分批三档:输入不带被删清单,提示
   assert.equal(plain.prompts.length, 2);
   for (const prompt of plain.prompts) {
     assert.match(prompt, /another batch reviews that file with its own diff\.\n\nStart with/);
-    assert.match(prompt, /and other batches review those\. Then read the changed files and judge the current state of the code\.\n$/);
+    assert.match(prompt, /and other batches review those\. The paths to pass are the files listed above, [^\n]* as well\. Then read the changed files and judge the current state of the code\.\n$/);
   }
 
   const { deps } = await withDeletions(["src/auth.ts"]);

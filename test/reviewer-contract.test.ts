@@ -476,6 +476,27 @@ test("分批那一轮从本批文件的逐文件 diff 看起,不再要求全范�
   }
 });
 
+test("分批的完整审查写明 diff 的路径给清单里的文件、不给目录;不分批与只复核没有这句", () => {
+  const files = /The paths to pass are the files listed above, .* a directory such as `src` brings in the files of other batches as well\./;
+  const exception = /The only exceptions are the deleted files listed below and the commands given with them\./;
+  const batched = reviewPrompt({ range: PROMPT_RANGE, history: [], batched: true });
+  assert.match(batched, files);
+  assert.doesNotMatch(batched, exception);
+  assert.doesNotMatch(reviewPrompt({ range: PROMPT_RANGE, history: [] }), files);
+  // 只复核的分批那一档停在上一句,逐字不变。
+  assert.match(
+    reviewPrompt({ range: PROMPT_RANGE, history: PRIOR_HISTORY, batched: true, mode: "verdict-only" }),
+    /without them it covers every file in the range, and other batches review those\. Then read the changed files/,
+  );
+
+  // 被删清单太长时那一段让模型按目录查剩下的,与「不给目录」要说得通。
+  const range = { ...PROMPT_RANGE, deletedFiles: Array.from({ length: 101 }, (_, i) => `src/old-${i}.ts`) };
+  const withDeleted = reviewPrompt({ range, history: [], batched: true });
+  assert.match(withDeleted, files);
+  assert.match(withDeleted, exception);
+  assert.match(withDeleted, /`diff --name-status aaa\.\.bbb -- <directory>`/);
+});
+
 test("空知识集不渲染规则段,prompt 与没有知识集时逐字一致", () => {
   const withoutRules = reviewPrompt({ range: PROMPT_RANGE, history: [] });
   const withEmptyRules = reviewPrompt({ range: PROMPT_RANGE, history: [], rules: [] });

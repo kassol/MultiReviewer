@@ -529,11 +529,20 @@ export function reviewPrompt(
       : "";
   // 分批那一轮不要求先跑全范围的 `--stat`:它列的是整个 Review Range 的文件,线上大范围里每批
   // 都顶到 10 万字符上限,此后每个回合都带着,占去约三成 token;本批的文件清单已经在上面了。
+  // 完整审查另说清路径给文件:给目录同样把别的批次的文件带进来,线上有批次对整个 `src` 跑了
+  // 汇总。被删清单那一段自带的几条命令不受这句限制,有它时写明。
+  const pathsAreFiles = verdictOnly
+    ? ""
+    : ` The paths to pass are the files listed above, one or several at a time, whatever flags you use: a directory such as \`src\` brings in the files of other batches as well.${
+        deleted.length === 0
+          ? ""
+          : " The only exceptions are the deleted files listed below and the commands given with them."
+      }`;
   const start =
     request.batched === true
       ? `Start with the git tool: the per-file diff of each file listed above (\`diff ${request.range.baseSha}..${request.range.headSha} -- <file>\`) — that is the only way to see removed lines. Always pass paths to diff: without them it covers every file in the range, and other batches review those${
           deleted.length === 0 ? "" : " that still exist"
-        }.`
+        }.${pathsAreFiles}`
       : `Start with the git tool: \`diff ${request.range.baseSha}..${request.range.headSha} --stat\` for the shape of the change, then per-file diffs — that is the only way to see removed lines and deleted files.`;
   return `Review the changes between commit ${request.range.baseSha} and commit ${request.range.headSha}.
 ${intent}${product}${rules}${facts}${minReportSeverity}${directive}

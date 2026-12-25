@@ -83,9 +83,10 @@ function assertTrace(body: Buffer): void {
 }
 
 type GzipCallback = (error: Error | null, result: Buffer) => void;
+type Gzip = (input: Buffer, options: zlib.ZlibOptions, callback: GzipCallback) => void;
 
 /** 换掉 `zlib.gzip`。`node:` 内建模块的具名导入要同步一次才看得到替换。 */
-function replaceGzip(t: TestContext, gzip: (input: Buffer, callback: GzipCallback) => void): void {
+function replaceGzip(t: TestContext, gzip: Gzip): void {
   t.mock.method(zlib, "gzip", gzip as never);
   syncBuiltinESMExports();
   t.after(() => {
@@ -101,7 +102,7 @@ function heldGzip(t: TestContext, onHeld: () => void = () => {}) {
   const started = new Promise<void>((resolve) => {
     markStarted = resolve;
   });
-  replaceGzip(t, (input, callback) => {
+  replaceGzip(t, (input, _options, callback) => {
     release = () => callback(null, zlib.gzipSync(input));
     markStarted();
     onHeld();
@@ -121,6 +122,16 @@ test("客户端收 gzip:大响应压缩,长度与解压后的正文都对得上"
     assert.equal(Number(response.headers["content-length"]), response.body.length, encoding);
     assertTrace(zlib.gunzipSync(response.body));
   }
+});
+
+test("压缩用固定的 3 级,不用默认级别", async () => {
+  const { h, path } = await setup();
+  const plain = (await raw(h, path)).body;
+  const { body } = await raw(h, path, { encoding: "gzip" });
+
+  assert.deepEqual(body, zlib.gzipSync(plain, { level: 3 }));
+  // 夹具的正文分得出两档,上面那条才有意义。
+  assert.notDeepEqual(body, zlib.gzipSync(plain));
 });
 
 test("客户端不收 gzip 时原样发,仍带 Vary 与正确的长度", async () => {
@@ -169,7 +180,7 @@ test("压缩的响应保留先前写下的 set-cookie", async () => {
 test("压缩出错时回落原文", async (t) => {
   const { h, path } = await setup();
   const logged = t.mock.method(console, "error", () => {});
-  replaceGzip(t, (_input, callback) => callback(new Error("线程池坏了"), Buffer.alloc(0)));
+  replaceGzip(t, (_input, _options, callback) => callback(new Error("线程池坏了"), Buffer.alloc(0)));
 
   const response = await raw(h, path, { encoding: "gzip" });
   assert.equal(response.status, 200);

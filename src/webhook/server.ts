@@ -1404,6 +1404,12 @@ const SESSION_COOKIE = "multireviewer_session";
 const GZIP_MIN_BYTES = 1024;
 
 /**
+ * 压缩级别。默认的 6 让几 MB 的响应首字节明显变晚;按线上录的响应量,3 比 6 省四成半耗时,
+ * 体积只多一成上下。再往下到 1,耗时只再省几个百分点,体积却多到两成。
+ */
+const GZIP_LEVEL = 3;
+
+/**
  * 排空最多为一份压缩响应等多久。客户端停在半路不收时,这份响应永远写不完,不能让它把
  * 发版拖到排空上限(默认 900 秒)。
  */
@@ -1456,7 +1462,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
       delivered();
     });
   }
-  gzip(raw, (error, compressed) => {
+  gzip(raw, { level: GZIP_LEVEL }, (error, compressed) => {
     compressing.delete(res);
     // 压缩期间客户端走了,或别处已经答过。这里在回调里,抛出去没有人接。
     if (res.destroyed || res.headersSent) return;
