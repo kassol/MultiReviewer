@@ -7,15 +7,3 @@ allowBuilds:
   "@google/genai": false
   esbuild: true
   protobufjs: false
-
-# Pi 1.11.0 的 8 个包发布于 2026-12-21T22:17Z 至 22:22Z,此次升级仍在 24 小时窗口内。
-# 镜像的 pnpm 11 按锁文件核验;豁免钉精确版本,下次升级删除。
-minimumReleaseAgeExclude:
-  - "@earendil-works/pi-agent-core@1.11.0"
-  - "@earendil-works/pi-ai@1.11.0"
-  - "@earendil-works/pi-codemode@1.11.0"
-  - "@earendil-works/pi-coding-agent@1.11.0"
-  - "@earendil-works/pi-mcp@1.11.0"
-  - "@earendil-works/pi-schema@1.11.0"
-  - "@earendil-works/pi-telemetry@1.11.0"
-  - "@earendil-works/pi-tui@1.11.0"
