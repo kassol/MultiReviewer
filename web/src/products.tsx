@@ -20,7 +20,7 @@ import {
   Tooltip,
 } from "@radix-ui/themes";
 import { Collapsible } from "radix-ui";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 
 import { CardShell } from "@/components/card-shell";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -38,6 +38,7 @@ import {
 import { Statement } from "@/components/statement";
 import { TAB_TRIGGER } from "@/components/tab-trigger";
 import { Button } from "@/components/theme-button";
+import { useDialogReturnFocus, visibleNavCurrentItem } from "@/components/use-dialog-return-focus";
 import type { AgentSession } from "@/lib/agent-sessions";
 import {
   currentProduct,
@@ -89,6 +90,15 @@ export function ProductsPage({
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [dialog, setDialog] = useState<"rename" | "survey" | "repos" | null>(null);
   const [confirming, setConfirming] = useState(false);
+  // 改名、管理仓库与删除从「…」菜单打开:菜单项随菜单卸载,焦点还给「…」。删掉产品或跳进
+  // 梳理会话之后原来那颗键不在了,退到导航当前项。
+  const returnFocus = useDialogReturnFocus(visibleNavCurrentItem);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const captureMenuTrigger = (): void => {
+    if (menuTrigger.current !== null) {
+      returnFocus.captureTrigger({ currentTarget: menuTrigger.current });
+    }
+  };
   /*
    * 主区停在哪一页、打开的是哪一条 spec,都记在地址上(`?tab=` 与 `?spec=`),与阶段详情
    * 那两个参数同一写法:会话页右栏那几行链过来时带的就是 `?spec=`,刷新与分享链接打开的
@@ -308,6 +318,7 @@ export function ProductsPage({
             <DropdownMenu.Root>
               <DropdownMenu.Trigger>
                 <IconButton
+                  ref={menuTrigger}
                   type="button"
                   variant="ghost"
                   color="gray"
@@ -319,17 +330,28 @@ export function ProductsPage({
                 </IconButton>
               </DropdownMenu.Trigger>
               <DropdownMenu.Content align="end">
-                <DropdownMenu.Item onSelect={() => openDialog("rename")}>
+                <DropdownMenu.Item
+                  onSelect={() => {
+                    captureMenuTrigger();
+                    openDialog("rename");
+                  }}
+                >
                   <Pencil1Icon aria-hidden />
                   改名
                 </DropdownMenu.Item>
-                <DropdownMenu.Item onSelect={() => openDialog("repos")}>
+                <DropdownMenu.Item
+                  onSelect={() => {
+                    captureMenuTrigger();
+                    openDialog("repos");
+                  }}
+                >
                   <StackIcon aria-hidden />
                   管理仓库
                 </DropdownMenu.Item>
                 <DropdownMenu.Item
                   color="red"
                   onSelect={() => {
+                    captureMenuTrigger();
                     setFeedback(null);
                     remove.reset();
                     setConfirming(true);
@@ -385,7 +407,10 @@ export function ProductsPage({
               pending={knowledgeQuery.isPending}
               canWrite={canWriteKnowledge}
               busy={busy}
-              onSurvey={() => openDialog("survey")}
+              onSurvey={(event) => {
+                returnFocus.captureTrigger(event);
+                openDialog("survey");
+              }}
             />
           </Tabs.Content>
           <Tabs.Content value="tracker" className="pt-3">
@@ -493,6 +518,7 @@ export function ProductsPage({
             busy={rename.isPending}
             error={rename.error}
             onClose={() => setDialog(null)}
+            onCloseAutoFocus={returnFocus.onCloseAutoFocus}
             onSubmit={(name) => {
               setFeedback(null);
               rename.mutate({ product: selected, name });
@@ -503,6 +529,7 @@ export function ProductsPage({
             product={selected}
             products={products}
             onClose={() => setDialog(null)}
+            onCloseAutoFocus={returnFocus.onCloseAutoFocus}
             onPending={setReposBusy}
           />
           <SurveyDialog
@@ -512,6 +539,7 @@ export function ProductsPage({
             busy={survey.isPending}
             error={survey.error}
             onClose={() => setDialog(null)}
+            onCloseAutoFocus={returnFocus.onCloseAutoFocus}
             onSubmit={(baselines) => {
               setFeedback(null);
               survey.mutate({ product: selected, baselines });
@@ -522,6 +550,7 @@ export function ProductsPage({
             onOpenChange={(open) => {
               if (!open) setConfirming(false);
             }}
+            onCloseAutoFocus={returnFocus.onCloseAutoFocus}
             title={`删除产品 ${selected.name}?`}
             titleSize="4"
             // 条数取当前产品下这一份会话列表(系统管理员读到的是所有人的),真正删掉
@@ -566,6 +595,7 @@ function SurveyDialog({
   busy,
   error,
   onClose,
+  onCloseAutoFocus,
   onSubmit,
 }: {
   open: boolean;
@@ -574,6 +604,7 @@ function SurveyDialog({
   busy: boolean;
   error: Error | null;
   onClose: () => void;
+  onCloseAutoFocus: (event: Event) => void;
   onSubmit: (baselines: SessionBaseline[]) => void;
 }) {
   const baseline = useBaselinePicks(open);
@@ -590,7 +621,7 @@ function SurveyDialog({
         if (!next) onClose();
       }}
     >
-      <Dialog.Content maxWidth="520px" size={{ initial: "2", sm: "3" }}>
+      <Dialog.Content maxWidth="520px" size={{ initial: "2", sm: "3" }} onCloseAutoFocus={onCloseAutoFocus}>
         <form onSubmit={submit} className="flex flex-col gap-4" aria-busy={busy}>
           <div>
             <Dialog.Title size="4" mb="2">
@@ -747,7 +778,7 @@ function KnowledgeSection({
   pending: boolean;
   canWrite: boolean;
   busy: boolean;
-  onSurvey: () => void;
+  onSurvey: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   /*
    * 筛选只留在这一卡里,不写进地址:它是读的时候临时收窄一下,换个产品就该没了(卡按产品

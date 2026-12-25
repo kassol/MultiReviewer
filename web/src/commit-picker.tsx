@@ -263,7 +263,8 @@ export function BranchCombobox({
           variant="outline"
           color="gray"
           size={CONTROL_SIZE}
-          className={cn(OUTLINED_CONTROL, "w-full justify-between px-3 text-left")}
+          // `w-0 min-w-full`:长分支名在键里截断,不撑宽弹窗;`!` 是要盖过触屏那条 44px 的最小宽度。
+          className={cn(OUTLINED_CONTROL, "w-0 min-w-full! justify-between px-3 text-left")}
           aria-label="选择分支"
         >
           <span className={cn("min-w-0 truncate", branch === null && "font-normal text-text-muted")}>

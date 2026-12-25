@@ -9,7 +9,7 @@ import {
   TextField,
 } from "@radix-ui/themes";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type MouseEvent } from "react";
 
 import { FeedbackCallout, type Feedback } from "@/components/feedback-callout";
 import { MasterListItem, MasterListItemText } from "@/components/master-list-item";
@@ -22,6 +22,7 @@ import {
   type SessionBaseline,
 } from "@/components/repo-baseline-rows";
 import { Button } from "@/components/theme-button";
+import { useDialogReturnFocus, visibleNavCurrentItem } from "@/components/use-dialog-return-focus";
 import {
   AGENT_SESSION_PURPOSES,
   PURPOSE_LABEL,
@@ -128,6 +129,8 @@ export function ProductRail({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [dialog, setDialog] = useState<"create" | "session" | null>(null);
+  // 建完会话就跳进去,那颗键跟着旧页面卸载,焦点退到导航当前项。
+  const returnFocus = useDialogReturnFocus(visibleNavCurrentItem);
 
   const productsQuery = useQuery(productListQuery());
   const products = productsQuery.data ?? [];
@@ -152,12 +155,13 @@ export function ProductRail({
 
   const create = useMutation({
     mutationFn: (name: string) => send<{ product: Product }>("/products", "POST", { name }),
-    onSuccess: async ({ product }) => {
+    onSuccess: ({ product }) => {
       setDialog(null);
       onFeedback({ text: `已建产品 ${product.name}。`, error: false });
-      await refresh();
-      // 新建的产品立刻成为当前项:下一步就是给它归属仓库,不让人再找一遍。
-      void navigate({ to: "/products/$productId", params: { productId: String(product.id) } });
+      // 新建的产品立刻成为当前项:下一步就是给它归属仓库,不让人再找一遍。不把重读接在这次
+      // 提交上等:「建产品」那颗键要在弹窗收起时已经可用,焦点才还得回去。
+      void refresh().then(() =>
+        navigate({ to: "/products/$productId", params: { productId: String(product.id) } }));
     },
     // 弹窗开着时错误写在弹窗里(遮罩会挡住页顶);请求还没回来人就关了弹窗,才报到页顶。
     onError: (error: Error) => {
@@ -231,7 +235,10 @@ export function ProductRail({
                 color="gray"
                 size="1"
                 disabled={working}
-                onClick={() => openDialog("create")}
+                onClick={(event) => {
+                  returnFocus.captureTrigger(event);
+                  openDialog("create");
+                }}
               >
                 <PlusIcon aria-hidden />
                 建产品
@@ -326,7 +333,10 @@ export function ProductRail({
               {...(activeSessionId === undefined ? {} : { activeSessionId })}
               canChat={canChat}
               busy={working}
-              onCreate={() => openDialog("session")}
+              onCreate={(event) => {
+                returnFocus.captureTrigger(event);
+                openDialog("session");
+              }}
             />
             </div>
           </>
@@ -342,6 +352,7 @@ export function ProductRail({
         busy={create.isPending}
         error={create.error}
         onClose={() => setDialog(null)}
+        onCloseAutoFocus={returnFocus.onCloseAutoFocus}
         onSubmit={(name) => create.mutate(name)}
       />
       {current === undefined ? null : (
@@ -353,6 +364,7 @@ export function ProductRail({
             busy={createSession.isPending}
             error={createSession.error}
             onClose={() => setDialog(null)}
+            onCloseAutoFocus={returnFocus.onCloseAutoFocus}
             onSubmit={(purpose, baselines) =>
               createSession.mutate({ product: current, purpose, baselines })}
           />
@@ -399,7 +411,7 @@ function SessionRail({
   activeSessionId?: number;
   canChat: boolean;
   busy: boolean;
-  onCreate: () => void;
+  onCreate: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   // 会话按最近活动降序排,刚说过话的会话浮上来,而不是固定按创建时间。sort 是稳定排序,
   // lastActiveAt 并列时落回服务端原有的 id desc 顺序。
@@ -496,6 +508,7 @@ export function NameDialog({
   busy,
   error,
   onClose,
+  onCloseAutoFocus,
   onSubmit,
 }: {
   open: boolean;
@@ -508,6 +521,7 @@ export function NameDialog({
   /** 上一次提交的失败。写在弹窗里、紧挨提交键,输入留着可直接重试。 */
   error: Error | null;
   onClose: () => void;
+  onCloseAutoFocus: (event: Event) => void;
   onSubmit: (name: string) => void;
 }) {
   const [name, setName] = useState(initial);
@@ -527,7 +541,7 @@ export function NameDialog({
         if (!next) onClose();
       }}
     >
-      <Dialog.Content maxWidth="440px" size={{ initial: "2", sm: "3" }}>
+      <Dialog.Content maxWidth="440px" size={{ initial: "2", sm: "3" }} onCloseAutoFocus={onCloseAutoFocus}>
         <form onSubmit={submit} className="flex flex-col gap-4" aria-busy={busy}>
           <div>
             <Dialog.Title size="4" mb="2">
@@ -587,6 +601,7 @@ function CreateSessionDialog({
   busy,
   error,
   onClose,
+  onCloseAutoFocus,
   onSubmit,
 }: {
   open: boolean;
@@ -596,6 +611,7 @@ function CreateSessionDialog({
   busy: boolean;
   error: Error | null;
   onClose: () => void;
+  onCloseAutoFocus: (event: Event) => void;
   onSubmit: (purpose: AgentSessionPurpose, baselines: SessionBaseline[]) => void;
 }) {
   const [purpose, setPurpose] = useState<string>(DEFAULT_PURPOSE);
@@ -617,7 +633,7 @@ function CreateSessionDialog({
         if (!next) onClose();
       }}
     >
-      <Dialog.Content maxWidth="520px" size={{ initial: "2", sm: "3" }}>
+      <Dialog.Content maxWidth="520px" size={{ initial: "2", sm: "3" }} onCloseAutoFocus={onCloseAutoFocus}>
         <form onSubmit={submit} className="flex flex-col gap-4" aria-busy={busy}>
           <div>
             <Dialog.Title size="4" mb="2">

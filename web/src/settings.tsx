@@ -8,7 +8,7 @@ import { useBlocker } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircledIcon, CrossCircledIcon } from "@radix-ui/react-icons";
 import { Callout, Card, Flex, Select, Skeleton, Text, TextField } from "@radix-ui/themes";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { AuxiliaryModelPicker } from "@/components/auxiliary-model-picker";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -304,6 +304,16 @@ function SettingsForm({ settings }: { settings: Settings }) {
   });
   const [feedback, setFeedback] = useState<{ text: string; isError: boolean } | null>(null);
   const [invalidLimits, setInvalidLimits] = useState<LimitField[]>([]);
+  /**
+   * 「保存」与「放弃改动」按下之后都会变成禁用,焦点会丢到 body 上:按下时先交给动作条本身,
+   * 结果就写在这一条里,没存上时再按 Tab 就是「保存」。在输入框里按 Enter 提交的那一次不动焦点。
+   */
+  const actionBar = useRef<HTMLDivElement>(null);
+  const holdFocus = (): void => {
+    if (actionBar.current?.contains(document.activeElement) === true) {
+      actionBar.current.focus({ preventScroll: true });
+    }
+  };
 
   const dirty = !sameDraft(draft, draftOf(baseline));
   const edit = (next: Partial<Draft>): void => {
@@ -381,6 +391,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
           setFeedback({ text: "运行上限要填正整数，留空即跟随系统默认。这次没有保存。", isError: true });
           return;
         }
+        holdFocus();
         save.mutate();
       }}
     >
@@ -475,14 +486,15 @@ function SettingsForm({ settings }: { settings: Settings }) {
       </section>
 
       <section className="overflow-hidden rounded-lg border border-card-line bg-surface shadow-card">
-        <div className="flex items-center gap-1.5 px-5 py-3.5">
+        {/* 分隔线画在标题这一格:下面那格收在 `max-w-sm` 里,线画在它上面就只到半张卡。 */}
+        <div className="flex items-center gap-1.5 border-b border-card-line px-5 py-3.5">
           <h2 className="text-2xl font-bold tracking-[-0.015em]">报告等级</h2>
           <HelpTooltip
             label="最低报告等级说明"
             content="低于它的 Finding 不发出。它只管新报的问题：未处置的历史 Finding 照旧注入并复核，等级再低也一样。改了之后下一轮审查生效，已开跑的轮次沿用开跑时的值。"
           />
         </div>
-        <div className="flex max-w-sm flex-col gap-1.5 border-t border-card-line px-5 py-4">
+        <div className="flex max-w-sm flex-col gap-1.5 px-5 py-4">
           <Text as="label" htmlFor="min-report-severity" size="2" weight="medium">
             报出的最低等级
           </Text>
@@ -514,7 +526,13 @@ function SettingsForm({ settings }: { settings: Settings }) {
         Tab 栏底下;`--v8-bottom-chrome` 把它顶到 Tab 栏之上,不用再跟 z 轴较劲。
       */}
       <div className="sticky bottom-[var(--v8-bottom-chrome)] z-10 -mx-1 px-1 pb-1">
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-card-line bg-surface px-5 py-3 shadow-card">
+        <div
+          ref={actionBar}
+          tabIndex={-1}
+          role="group"
+          aria-label="保存审查策略"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-card-line bg-surface px-5 py-3 shadow-card outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        >
           <Button
             type="submit"
             variant="solid"
@@ -531,6 +549,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
             size={{ initial: "4", sm: "2" }}
             disabled={save.isPending || !dirty}
             onClick={() => {
+              holdFocus();
               setInvalidLimits([]);
               setFeedback(null);
               setDraft(draftOf(baseline));

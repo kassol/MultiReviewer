@@ -14,6 +14,7 @@ import {
 } from "@radix-ui/themes";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { FeedbackCallout } from "@/components/feedback-callout";
 import { StatusBadge, type StatusTone } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { localMinute } from "@/lib/time";
@@ -32,6 +33,7 @@ import {
   useBranchOptions,
   type CommitSelection,
 } from "./commit-picker.tsx";
+import { focusStagePanel } from "./stage-summary.tsx";
 
 /** 一个范围审查。字段与 `GET /api/stages/{stageId}` 的 `rangeReview` 那一格逐字对应。 */
 export type RangeReview = {
@@ -160,8 +162,14 @@ export function CompleteAction({
     mutationFn: async () => {
       await send(`/range-reviews/${rangeReview.id}/complete`, "POST");
     },
-    onSuccess: () => refreshRangeReview(queryClient),
-    onError: (failure: Error) => setError(failure.message),
+    onSuccess: () => {
+      setOpen(false);
+      refreshRangeReview(queryClient);
+    },
+    // 失败写在弹窗里;请求还在路上时人已经关掉弹窗的那一档,才写到页头。
+    onError: (failure: Error) => {
+      if (!open) setError(failure.message);
+    },
   });
 
   return (
@@ -171,14 +179,26 @@ export function CompleteAction({
       )}
       <ConfirmDialog
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={(next) => {
+          if (next) {
+            setError(null);
+            if (!complete.isPending) complete.reset();
+          }
+          setOpen(next);
+        }}
+        onCloseAutoFocus={(event) => {
+          // 完成之后页头这几颗键都会禁用,焦点还给它们马上又丢;交给正文那一页。
+          if (!complete.isSuccess) return;
+          event.preventDefault();
+          focusStagePanel();
+        }}
         trigger={
           <Button
             variant="outline"
             color="gray"
             highContrast
             size={{ initial: "3", sm: "2" }}
-            disabled={disabled || complete.isPending}
+            disabled={disabled}
           >
             {complete.isPending ? "正在标记完成…" : "审查完成"}
           </Button>
@@ -200,15 +220,18 @@ export function CompleteAction({
         cancelLabel="取消"
         cancelVariant="soft"
         confirm={{
-          label: "审查完成",
+          label: complete.isPending ? "正在标记完成…" : "审查完成",
           color: "red",
-          onClick: () => {
-            setError(null);
-            setOpen(false);
-            complete.mutate();
-          },
+          disabled: complete.isPending,
+          onClick: () => complete.mutate(),
         }}
-      />
+      >
+        {complete.error === null ? null : (
+          <div className="mt-4">
+            <FeedbackCallout feedback={{ text: complete.error.message, error: true }} />
+          </div>
+        )}
+      </ConfirmDialog>
     </>
   );
 }

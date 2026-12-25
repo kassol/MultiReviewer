@@ -972,7 +972,7 @@ function ConfigureDialogContent({
           >
             <Select.Trigger
               aria-label="本仓库的默认分支"
-              className="w-full sm:w-auto"
+              className="w-0 min-w-full"
             />
             <Select.Content>
               <Select.Item value={FOLLOW_GITEA_BRANCH}>跟随 Gitea 默认</Select.Item>

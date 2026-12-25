@@ -71,7 +71,8 @@ export function AuxiliaryModelPicker({
           return onChange(modelRefWithLevel(next, first));
         }}
       >
-        <Select.Trigger id={`${id}-model`} placeholder="选择一个可用模型" />
+        {/* 长模型标识在触发器里截断,不撑宽仓库配置弹窗。 */}
+        <Select.Trigger id={`${id}-model`} placeholder="选择一个可用模型" className="w-0 min-w-full" />
         <Select.Content position="popper">
           {emptyLabel === undefined ? null : (
             <Select.Item value={UNSET}>{emptyLabel}</Select.Item>

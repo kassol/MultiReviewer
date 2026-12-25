@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cross2Icon } from "@radix-ui/react-icons";
 import { Dialog, Flex, IconButton, Select, Skeleton, Text, TextField } from "@radix-ui/themes";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { FeedbackCallout, type Feedback } from "@/components/feedback-callout";
 import { Button } from "@/components/theme-button";
+import { useDialogReturnFocus } from "@/components/use-dialog-return-focus";
 import {
   PRODUCTS_QUERY_KEY,
   repoPath,
@@ -38,6 +39,7 @@ export function ManageReposDialog({
   product,
   products,
   onClose,
+  onCloseAutoFocus,
   onPending,
 }: {
   open: boolean;
@@ -45,6 +47,7 @@ export function ManageReposDialog({
   /** 这个账号看得到的全部产品:归入候选要去掉已经归在任何一个产品下的仓库。 */
   products: readonly Product[];
   onClose: () => void;
+  onCloseAutoFocus: (event: Event) => void;
   /** 写动作在跑时报给产品页,页头与左栏的写动作跟着置灰。 */
   onPending: (pending: boolean) => void;
 }) {
@@ -52,6 +55,9 @@ export function ManageReposDialog({
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   /** 正要移出的仓库:移出前先过一道确认。 */
   const [detaching, setDetaching] = useState<ProductRepo | null>(null);
+  // 移出之后那一行连同它的键都不在了,焦点退到这个弹窗本身。
+  const content = useRef<HTMLDivElement>(null);
+  const detachFocus = useDialogReturnFocus(() => content.current);
   const [repoId, setRepoId] = useState("");
   const [role, setRole] = useState("");
   useEffect(() => {
@@ -131,9 +137,11 @@ export function ManageReposDialog({
       }}
     >
       <Dialog.Content
+        ref={content}
         maxWidth="560px"
         size={{ initial: "2", sm: "3" }}
         aria-busy={working}
+        onCloseAutoFocus={onCloseAutoFocus}
         // 默认焦点会落在第一行的职责上,打开即给它套一圈焦点环,看着像一格已经在编辑的输入框。
         // 焦点改落浮层本身,与仓库配置、知识集两个弹窗同一处理。
         onOpenAutoFocus={(event) => {
@@ -177,7 +185,8 @@ export function ManageReposDialog({
                       className="shrink-0 transition-opacity md:opacity-0 md:group-hover/repo:opacity-100 md:group-focus-within/repo:opacity-100 md:focus-visible:opacity-100"
                       aria-label={`把 ${repoPath(repo)} 移出 ${product.name}`}
                       disabled={working}
-                      onClick={() => {
+                      onClick={(event) => {
+                        detachFocus.captureTrigger(event);
                         setFeedback(null);
                         setDetaching(repo);
                       }}
@@ -217,7 +226,7 @@ export function ManageReposDialog({
                   <Select.Trigger
                     aria-labelledby="attach-repo-label"
                     placeholder="选一个仓库"
-                    className="min-w-0 w-full"
+                    className="w-0 min-w-full"
                   />
                   <Select.Content position="popper">
                     {attachable.map((row) => (
@@ -278,6 +287,7 @@ export function ManageReposDialog({
           onOpenChange={(next) => {
             if (!next) setDetaching(null);
           }}
+          onCloseAutoFocus={detachFocus.onCloseAutoFocus}
           title={detaching === null ? "" : `把 ${repoPath(detaching)} 移出 ${product.name}?`}
           titleSize="4"
           description={DETACH_CONSEQUENCE}

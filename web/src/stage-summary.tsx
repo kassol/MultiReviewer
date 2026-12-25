@@ -568,6 +568,13 @@ function listScroller(): HTMLElement | null {
   return document.getElementById("panel-main-scroll");
 }
 
+/** 焦点交给正文此刻那一页:点它的那颗键随这一次操作消失或禁用时用。 */
+export function focusStagePanel(): void {
+  listScroller()
+    ?.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')
+    ?.focus({ preventScroll: true });
+}
+
 /** 这一页那条吸顶工具条(三个计数与 tab 栏,issue #435)。列表要知道它占掉了哪一截。 */
 const STAGE_TOOLS_ID = "stage-sticky-tools";
 
@@ -972,11 +979,7 @@ export function StageSummaryView({
     if (tab !== "findings" || !focusFindings.current) return;
     focusFindings.current = false;
     // 下一帧再给:这一刻那一页的容器可能还带着 `hidden`,聚焦不上。
-    const frame = requestAnimationFrame(() =>
-      listScroller()
-        ?.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')
-        ?.focus({ preventScroll: true }),
-    );
+    const frame = requestAnimationFrame(focusStagePanel);
     return () => cancelAnimationFrame(frame);
   }, [tab]);
 
@@ -1172,7 +1175,11 @@ export function StageSummaryView({
                 variant="ghost"
                 color="gray"
                 size={{ initial: "3", sm: "1" }}
-                onClick={() => refilter(NO_STAGE_FILTERS)}
+                // 这颗键点完就不在了,焦点交给它所在的这一页。
+                onClick={() => {
+                  refilter(NO_STAGE_FILTERS);
+                  focusStagePanel();
+                }}
               >
                 清除筛选
               </Button>

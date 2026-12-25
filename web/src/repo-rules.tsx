@@ -870,7 +870,7 @@ function ProposalSources({ repoId, proposal }: { repoId: number; proposal: RuleP
       <Collapsible.Trigger asChild>
         <button
           type="button"
-          className="flex items-center gap-1 text-xs text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+          className="flex items-center gap-1 text-xs text-text-muted pointer-coarse:min-h-11 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
         >
           <ChevronRightIcon
             aria-hidden
