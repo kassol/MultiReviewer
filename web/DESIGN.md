@@ -472,7 +472,7 @@ Radix 侧把 `--font-weight-medium` 覆写成 590、`--font-weight-bold` 覆写�
 
 | 控件 | 类名 | 做法 |
 | --- | --- | --- |
-| Button、IconButton | `.rt-Button`、`.rt-IconButton` | 两轴都到 44px；两个字的按钮原本只有 39px 宽 |
+| Button、IconButton | `.rt-Button`、`.rt-IconButton` | 两轴都到 44px；两个字的按钮原本只有 39px 宽。ghost 图标键的内边距另算，实际 52–60px，弹窗右上角的关闭键加 `pointer-coarse:box-border` 收回 44px，不然会压住页签与输入框 |
 | 输入 | `.rt-TextFieldRoot` | `min-height: 46px`：外框带上下各 1px 边，里面的输入才够 44px |
 | Select 触发器、分段控件 | `.rt-SelectTrigger`、`.rt-SegmentedControlItem` | `min-height: 44px`；分段控件的外框 `.rt-SegmentedControlRoot` 高度随选项撑开 |
 | 菜单项 | `.rt-BaseMenuItem` | 同上。基类同时挂在 DropdownMenu 与 ContextMenu 的普通项、勾选项和子菜单入口上 |
