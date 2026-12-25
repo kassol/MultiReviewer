@@ -17,6 +17,7 @@ import {
 } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { gzip } from "node:zlib";
 
 import {
   assertReviewerSpecs,
@@ -1398,9 +1399,70 @@ function pathname(req: IncomingMessage): string {
 
 const SESSION_COOKIE = "multireviewer_session";
 
+/** 正文到这个字节数才压缩。再小的一份压完省不下一个网络包,白排一次线程池。 */
+const GZIP_MIN_BYTES = 1024;
+
+/**
+ * 排空最多为一份压缩响应等多久。客户端停在半路不收时,这份响应永远写不完,不能让它把
+ * 发版拖到排空上限(默认 900 秒)。
+ */
+const RESPONSE_DRAIN_MS = 10_000;
+
+/** 正文正在压缩、响应头还没发出去的那些响应。`headersSent` 此刻仍是假,认不出「已经答过」。 */
+const compressing = new WeakSet<ServerResponse>();
+
+/** 面板 API 的响应归哪个排空状态管。`sendJson` 只拿得到 `res`,进门时登记在这里。 */
+const responseDrains = new WeakMap<ServerResponse, Drain>();
+
+/** 客户端收不收 gzip。`q=0` 是明说不收;单独写了 gzip 时以它为准,没写才看 `*`。 */
+function acceptsGzip(req: IncomingMessage): boolean {
+  const weights = new Map<string, number>();
+  for (const entry of String(req.headers["accept-encoding"] ?? "").split(",")) {
+    const [coding, ...params] = entry.split(";").map((part) => part.trim().toLowerCase());
+    const q = params.find((param) => param.startsWith("q="));
+    weights.set(coding!, q === undefined ? 1 : Number(q.slice(2)));
+  }
+  return (weights.get("gzip") ?? weights.get("*") ?? 0) > 0;
+}
+
+/**
+ * 面板 API 的 JSON 响应。够大而客户端收 gzip 时压缩后再发:压缩走异步那一份,在线程池里
+ * 跑,十几 MB 的轨迹也不会堵住别的请求。响应头因此要等压完才发——压缩出错时还退得回原文。
+ */
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
-  res.end(JSON.stringify(body));
+  // 先答的那一次算数:压缩途中再来一次,抢先发出去的就成了后来的那份。
+  if (compressing.has(res)) return;
+  const raw = Buffer.from(JSON.stringify(body));
+  const write = (content: Buffer, encoding: { "content-encoding"?: string }): void => {
+    res.writeHead(status, {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": content.length,
+      vary: "Accept-Encoding",
+      ...encoding,
+    });
+    res.end(content);
+  };
+  if (raw.length < GZIP_MIN_BYTES || !acceptsGzip(res.req)) return write(raw, {});
+
+  compressing.add(res);
+  // 排空要等这一份写完:压缩把「处理完」与「发出去」拆成了两步,进程在中间退出的话客户端
+  // 什么都收不到。
+  const delivered = responseDrains.get(res)?.enter(`响应 ${res.req.method} ${pathname(res.req)}`);
+  if (delivered !== undefined) {
+    const timer = setTimeout(delivered, RESPONSE_DRAIN_MS).unref();
+    res.once("close", () => {
+      clearTimeout(timer);
+      delivered();
+    });
+  }
+  gzip(raw, (error, compressed) => {
+    compressing.delete(res);
+    // 压缩期间客户端走了,或别处已经答过。这里在回调里,抛出去没有人接。
+    if (res.destroyed || res.headersSent) return;
+    if (error === null) return write(compressed, { "content-encoding": "gzip" });
+    console.error("[panel] 响应压缩失败,按原文发:", error);
+    write(raw, {});
+  });
 }
 
 /**
@@ -11520,6 +11582,7 @@ export async function createWebhookServer(deps: WebhookServerDeps): Promise<Serv
       return;
     }
     if (path === "/api" || path.startsWith("/api/")) {
+      if (deps.drain !== undefined) responseDrains.set(res, deps.drain);
       void handlePanelApi(
         req,
         res,
