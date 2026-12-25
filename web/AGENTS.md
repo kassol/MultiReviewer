@@ -21,7 +21,8 @@
 - `src/components/command-palette.tsx` — 全局 ⌘K / Ctrl+K 命令面板。快捷键监听挂在 window 上,任意页面任意焦点都能唤起;当前只收导航跳转,触发评审、注册仓库这类要先选对象的动作不进来,进来也只是又一次跳转。内部复用 `ui/command`,选中项按设计稿改成蓝色实底反白。`sm` 以下面板顶靠视口(`Dialog.Content` 在窄屏改 `fixed`,脱出 Themes 那个居中滚动容器,整宽、顶边不倒角、顶部留 `env(safe-area-inset-top)`),列表高度上限收到 `100dvh` 减搜索行、滚动发生在列表内;搜索行右端一颗 44px 的关闭键,窄屏或 `pointer: coarse` 上出现,键位提示页脚则在 `pointer: coarse` 上隐藏——触屏没有方向键也没有 esc,两者此消彼长。关闭仍走 `onCloseAutoFocus`,焦点回到顶栏的 ⌘K 入口。`sm` 起顶边距视口 `min(158px, 16dvh)`,高度不超出视口,装不下时列表自己滚。
 - `src/components/filter-field.tsx` — `FilterField`:长列表顶上的筛选框(放大镜、清空键、「命中 / 总数」)。知识集弹窗三个 tab 与产品知识共用。
 - `src/components/lazy-date-range-picker.tsx` — `DateRangePicker` 的懒加载包装,只给 commit 选择器用:日历连同 date-fns 二十多 kB,选了「自定义日期」才下载。
-- `src/components/statement.tsx` — `Statement`:一句话按反引号拆段(`lib/products.ts` 的 `statementParts`),圈住的那几段按行内代码渲染。产品知识的陈述与 Finding 正文共用。
+- `src/components/statement.tsx` — `Statement`:一句话按反引号拆段(`lib/products.ts` 的 `statementParts`),圈住的那几段按行内代码渲染。产品知识与知识条目的陈述用它。
+- `src/components/note.tsx` — `Note` / `NoteLine`:agent 写的短说明,解析在 `lib/note-blocks.ts`。Finding 的问题 / 影响 / 建议用 `NoteLine`,只认粗体与行内代码、产出全是行内元素(卡片按行数截断,块级会截不住);修订意图的收尾用 `Note`,另认列表并去掉行首引用符号。贴着 `/` 的 `**` 是路径通配,不当粗体。
 - `src/lib/highlight-lines.ts` — diff 语法高亮的两个纯函数:`languageOf`(扩展名 → highlight.js 语言名)与 `splitHighlightedLines`(整段高亮 HTML 按行拆,跨行 span 闭合再重开)。
 - `src/components/file-path.tsx` — `FilePath`:「文件:行」位置,目录次级色、文件名主文字色半粗。阶段列表卡头与代码差异侧滑共用。
 - `src/components/page-header.tsx` — 业务页页头。页名只由顶栏面包屑显示,标题默认是视觉隐藏的 h1;屏幕上只画说明与动作那一行,两样都没有时不画。`visibleTitle` 只给标题本身是内容的页面(阶段详情的阶段名),那时走 Display 字体栈。随内容滚动、不粘顶。
@@ -173,7 +174,7 @@
 
 ## 变更日志
 
-- 2026-12-25: **清 backlog #470 的前端六条**。从链接打开大文件里的 Finding 一次到位,不再先滚到估算位置又挪一次(390 宽 CLS 最高 0.658 → 0.0014)。手机上修订意图的原文占满一行,动作键落到下一行;收尾按粗体与列表渲染,长列表屏幕外的行跳过布局,这个页签打开的主线程耗时约减半。手机上「重跑」排在页头动作第一格,「无需处理 N 条低等级项」晚出现时不再推走它。红色的字与图标压深到 `--v8-danger-text`,实心红底不变。手机阅读视图头部各键点击区不再重叠。
+- 2026-12-25: **清 backlog #470 的前端六条**。从链接打开大文件里的 Finding 一次到位,不再先滚到估算位置又挪一次(390 宽 CLS 最高 0.658 → 0.0014)。手机上修订意图的原文占满一行,动作键落到下一行;收尾按粗体与列表渲染,长列表屏幕外的行跳过布局,这个页签打开的主线程耗时约减半。手机上「重跑」排在页头动作第一格,「无需处理 N 条低等级项」晚出现时不再推走它。红色的字与图标压深到 `--v8-danger-text`,实心红底不变。手机阅读视图头部各键点击区不再重叠,展开的长问题占满整行。审图带出的几处一并修:Finding 正文与收尾里的 `**` 按粗体渲染,`src/**` 这类路径不受影响;知识集弹窗切换页签时把当前那颗滚进可视区(`lib/reveal-scroll.ts`,只动页签栏);`md` 以下低等级批量键的文案缩成「无需处理 N 条」。
 
 - 2026-12-25: **线上走查的收尾**。阶段页切过时间线或点「已修复 N」之后,Finding 列表滚到底会继续加载:追加哨兵改用回调 ref,观察跟着节点走(原先 effect 跑时 `Tabs.Content` 还没挂内容,从此没人观察它)。手机上弹窗关闭键不再压住页签与输入框。Finding 直链打开时头部先占位。修订意图的反引号按行内代码显示。没画的图改用静态占位,`Skeleton` 的脉动在长会话里一直占着主线程。「重跑 PR」提交期间焦点留在浮层内。
 
