@@ -14,6 +14,23 @@ export function localDay(iso: string | Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+/** 往前数 `days` 个日历日。按日历字段减,不减毫秒:夏令时切换那天不是 24 小时。 */
+export function daysBefore(date: Date, days: number): Date {
+  const result = new Date(date);
+  result.setDate(result.getDate() - days);
+  return result;
+}
+
+/** `年-月-日` 那个本地日开始的时刻(ISO)。不带时区的日期时间串按本地时区解析。 */
+export function localDayStart(day: string): string {
+  return new Date(`${day}T00:00:00.000`).toISOString();
+}
+
+/** `年-月-日` 那个本地日的最后一毫秒(ISO)。 */
+export function localDayEnd(day: string): string {
+  return new Date(`${day}T23:59:59.999`).toISOString();
+}
+
 export function localClock(iso: string): string {
   const date = new Date(iso);
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`;

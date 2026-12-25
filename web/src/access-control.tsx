@@ -131,7 +131,10 @@ export function AccessControlPage() {
       setFeedback({ text: `已创建用户 ${username}；首次登录必须修改密码。`, error: false });
       refresh();
     },
-    onError: (error: Error) => setFeedback({ text: error.message, error: true }),
+    // 弹窗开着时错误写在弹窗里(遮罩会挡住页顶);请求还没回来人就关了弹窗,才报到页顶。
+    onError: (error: Error) => {
+      if (createKind !== "user") setFeedback({ text: error.message, error: true });
+    },
   });
 
   const createRole = useMutation({
@@ -144,7 +147,9 @@ export function AccessControlPage() {
       setFeedback({ text: `已创建角色 ${role.name}，在下方为它开启权限。`, error: false });
       refresh();
     },
-    onError: (error: Error) => setFeedback({ text: error.message, error: true }),
+    onError: (error: Error) => {
+      if (createKind !== "role") setFeedback({ text: error.message, error: true });
+    },
   });
 
   const openCreateDialog = (kind: "user" | "role"): void => {
@@ -156,9 +161,14 @@ export function AccessControlPage() {
 
   const closeCreateDialog = (): void => {
     setCreateKind(null);
-    createUser.reset();
-    createRole.reset();
     setFeedback(null);
+  };
+
+  /** 打开确认弹窗。上一次失败的错误随重开清掉。 */
+  const openConfirm = (target: NonNullable<typeof confirm>): void => {
+    destructive.reset();
+    setFeedback(null);
+    setConfirm(target);
   };
 
   const updateUser = useMutation({
@@ -193,7 +203,9 @@ export function AccessControlPage() {
       setFeedback({ text: `已更新 ${user.username} 的仓库分配。`, error: false });
       refresh();
     },
-    onError: (error: Error) => setFeedback({ text: error.message, error: true }),
+    onError: (error: Error) => {
+      if (assign === null) setFeedback({ text: error.message, error: true });
+    },
   });
 
   const updateRole = useMutation({
@@ -238,7 +250,9 @@ export function AccessControlPage() {
         ]).then(() => confirmFocus.restoreFocus());
       }
     },
-    onError: (error: Error) => setFeedback({ text: error.message, error: true }),
+    onError: (error: Error) => {
+      if (confirm === null) setFeedback({ text: error.message, error: true });
+    },
   });
 
   const users = usersQuery.data ?? [];
@@ -286,6 +300,7 @@ export function AccessControlPage() {
                   kind="user"
                   open={createKind === "user"}
                   busy={createUser.isPending}
+                  error={createUser.error}
                   repos={repos}
                   trigger={<Button id="create-user-trigger" variant="solid" size={{ initial: "4", sm: "2" }}><PlusIcon />新建用户</Button>}
                   onOpen={() => openCreateDialog("user")}
@@ -392,7 +407,7 @@ export function AccessControlPage() {
                             color="gray"
                             size={{ initial: "4", sm: "1" }}
                             aria-label={`分配 ${user.username} 的仓库`}
-                            onClick={(event) => { setFeedback(null); assignFocus.captureTrigger(event); setAssign({ user, repoIds: user.repoIds }); }}
+                            onClick={(event) => { setFeedback(null); assignRepos.reset(); assignFocus.captureTrigger(event); setAssign({ user, repoIds: user.repoIds }); }}
                           >
                             <span className="font-mono">{user.repoIds.length}</span> 个
                           </Button>
@@ -418,8 +433,8 @@ export function AccessControlPage() {
                               </IconButton>
                             </DropdownMenu.Trigger>
                             <DropdownMenu.Content align="end" size="2">
-                              <DropdownMenu.Item onSelect={() => setConfirm({ kind: "reset", id: user.username, label: user.username })}>重置密码</DropdownMenu.Item>
-                              <DropdownMenu.Item color="red" onSelect={() => setConfirm({ kind: "delete-user", id: user.username, label: user.username })}>删除用户</DropdownMenu.Item>
+                              <DropdownMenu.Item onSelect={() => openConfirm({ kind: "reset", id: user.username, label: user.username })}>重置密码</DropdownMenu.Item>
+                              <DropdownMenu.Item color="red" onSelect={() => openConfirm({ kind: "delete-user", id: user.username, label: user.username })}>删除用户</DropdownMenu.Item>
                             </DropdownMenu.Content>
                           </DropdownMenu.Root>
                         </div>
@@ -437,6 +452,7 @@ export function AccessControlPage() {
                   kind="role"
                   open={createKind === "role"}
                   busy={createRole.isPending}
+                  error={createRole.error}
                   trigger={<Button id="create-role-trigger" variant="soft" color="gray" size={{ initial: "4", sm: "2" }}><PlusIcon />新建角色</Button>}
                   onOpen={() => openCreateDialog("role")}
                   onClose={closeCreateDialog}
@@ -488,7 +504,7 @@ export function AccessControlPage() {
                         variant="ghost"
                         color="red"
                         size={{ initial: "3", sm: "1" }}
-                        onClick={(event) => { confirmFallbackId.current = "create-role-trigger"; confirmFocus.captureTrigger(event); setConfirm({ kind: "delete-role", id: String(selectedRole.id), label: selectedRole.name }); }}
+                        onClick={(event) => { confirmFallbackId.current = "create-role-trigger"; confirmFocus.captureTrigger(event); openConfirm({ kind: "delete-role", id: String(selectedRole.id), label: selectedRole.name }); }}
                       >
                         删除角色
                       </Button>
@@ -560,6 +576,11 @@ export function AccessControlPage() {
                 : { ...current, repoIds: toggleRepoId(current.repoIds, repoId) })}
             />
           </div>
+          {assignRepos.error === null ? null : (
+            <div className="mt-4">
+              <FeedbackCallout feedback={{ text: assignRepos.error.message, error: true }} />
+            </div>
+          )}
           <Flex gap="3" mt="4" justify="end" direction={{ initial: "column-reverse", sm: "row" }}>
             <Dialog.Close><Button type="button" variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>取消</Button></Dialog.Close>
             <Button
@@ -619,6 +640,11 @@ export function AccessControlPage() {
             <TextField.Root id="reset-password" type="password" size={{ initial: "3", sm: "2" }} className="min-w-0 w-full" autoComplete="new-password" value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} />
           </div>
         ) : null}
+        {destructive.error === null ? null : (
+          <div className="mt-4">
+            <FeedbackCallout feedback={{ text: destructive.error.message, error: true }} />
+          </div>
+        )}
       </ConfirmDialog>
     </>
   );
@@ -647,7 +673,7 @@ function RepoChecklist({ repos, selected, disabled, onToggle }: { repos: readonl
 }
 
 /** `repos` 只有 `kind="user"` 那一档要:新建角色不分配仓库。 */
-function CreateDialog({ kind, open, busy, repos, trigger, onOpen, onClose, onUser, onRole }: { kind: "user" | "role"; open: boolean; busy: boolean; repos?: readonly AssignableRepo[]; trigger: ReactNode; onOpen: () => void; onClose: () => void; onUser: (input: { username: string; displayName: string; password: string; repoIds: number[] }) => void; onRole: (name: string) => void }) {
+function CreateDialog({ kind, open, busy, error, repos, trigger, onOpen, onClose, onUser, onRole }: { kind: "user" | "role"; open: boolean; busy: boolean; error: Error | null; repos?: readonly AssignableRepo[]; trigger: ReactNode; onOpen: () => void; onClose: () => void; onUser: (input: { username: string; displayName: string; password: string; repoIds: number[] }) => void; onRole: (name: string) => void }) {
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
@@ -703,6 +729,7 @@ function CreateDialog({ kind, open, busy, repos, trigger, onOpen, onClose, onUse
               <TextField.Root id="new-role-name" size={{ initial: "3", sm: "2" }} className="min-w-0 w-full" autoFocus value={name} onChange={(event) => setName(event.target.value)} />
             </div>
           )}
+          <FeedbackCallout feedback={error === null ? null : { text: error.message, error: true }} />
           <Flex gap="3" justify="end" direction={{ initial: "column-reverse", sm: "row" }}>
             <Dialog.Close><Button type="button" variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>取消</Button></Dialog.Close>
             <Button type="submit" variant="solid" size={{ initial: "4", sm: "2" }} disabled={busy || (kind === "user" ? username === "" || password === "" : name === "")}>{busy ? "创建中…" : "创建"}</Button>

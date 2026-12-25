@@ -11,7 +11,7 @@ import {
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
 
-import type { Feedback } from "@/components/feedback-callout";
+import { FeedbackCallout, type Feedback } from "@/components/feedback-callout";
 import { MasterListItem, MasterListItemText } from "@/components/master-list-item";
 import { RailCard } from "@/components/rail-card";
 import {
@@ -63,6 +63,15 @@ export function useProductSessions(productId: number | undefined) {
 /** 产品页右栏与会话页头部共用的产品详情。产品知识也在这一份里。 */
 export function useProductDetail(productId: number | undefined) {
   return useQuery(productDetailQuery(productId));
+}
+
+/**
+ * 会话列表首次读取中。`lg` 以下「会话」卡排在仓库与主列之上,它有几行要读到才知道,先画出来的
+ * 下面两块会被顶开,因此那一档等它定了高再画。读失败过一次就不再等:重试要好几秒,主列不该
+ * 陪它空着。
+ */
+export function isSettling(query: { isPending: boolean; failureCount: number }): boolean {
+  return query.isPending && query.failureCount === 0;
 }
 
 /**
@@ -131,6 +140,7 @@ export function ProductRail({
   });
   const sessionsQuery = useProductSessions(current?.id);
   const sessions = sessionsQuery.data ?? [];
+  const sessionsSettling = isSettling(sessionsQuery);
   /**
    * 重读产品列表。详情与会话列表的缓存键排在它之下,一次失效三份都跟着重读——仓库集一变,
    * 知识与会话都可能不是原来那一份了。
@@ -149,7 +159,10 @@ export function ProductRail({
       // 新建的产品立刻成为当前项:下一步就是给它归属仓库,不让人再找一遍。
       void navigate({ to: "/products/$productId", params: { productId: String(product.id) } });
     },
-    onError: failed,
+    // 弹窗开着时错误写在弹窗里(遮罩会挡住页顶);请求还没回来人就关了弹窗,才报到页顶。
+    onError: (error: Error) => {
+      if (dialog !== "create") failed(error);
+    },
   });
 
   const enterSession = useEnterSession();
@@ -169,7 +182,9 @@ export function ProductRail({
       setDialog(null);
       return enterSession(session);
     },
-    onError: failed,
+    onError: (error: Error) => {
+      if (dialog !== "session") failed(error);
+    },
   });
 
   const pending = create.isPending || createSession.isPending;
@@ -225,7 +240,7 @@ export function ProductRail({
           }
         >
           {productsQuery.isPending ? (
-            <Skeleton aria-hidden className="mx-4 mb-3 h-10" />
+            <RailRowsSkeleton rows={2} />
           ) : products.length === 0 ? (
             <Text as="p" size="2" color="gray" className="px-4 pb-3">
               还没有产品。
@@ -253,9 +268,24 @@ export function ProductRail({
         </RailCard>
         </div>
 
-        {current === undefined ? null : (
+        {productsQuery.isPending ? (
+          // 产品还没读到时仓库与会话两张卡就占住位置,不等它们各自冒出来把下面的内容顶开。
           <>
             <div className="min-w-0 max-lg:order-3">
+              <RailCard title="仓库">
+                <RailRowsSkeleton rows={3} />
+              </RailCard>
+            </div>
+            <div className="min-w-0 max-lg:order-2">
+              <RailCard title="会话">
+                <RailRowsSkeleton rows={RAIL_SESSION_LIMIT} />
+              </RailCard>
+            </div>
+          </>
+        ) : null}
+        {current === undefined ? null : (
+          <>
+            <div className={cn("min-w-0 max-lg:order-3", sessionsSettling && "max-lg:hidden")}>
             <RailCard
               // 与「产品」「会话」两张卡同一个卡头语法:名词加条数。卡紧贴在选中的产品下面,
               // 不必再把产品名拼进标题(中文名后面跟一个空格再接「的」读着别扭)。
@@ -310,6 +340,7 @@ export function ProductRail({
         label="产品名"
         submitLabel="创建"
         busy={create.isPending}
+        error={create.error}
         onClose={() => setDialog(null)}
         onSubmit={(name) => create.mutate(name)}
       />
@@ -320,6 +351,7 @@ export function ProductRail({
             productName={current.name}
             repos={sessionRepos}
             busy={createSession.isPending}
+            error={createSession.error}
             onClose={() => setDialog(null)}
             onSubmit={(purpose, baselines) =>
               createSession.mutate({ product: current, purpose, baselines })}
@@ -327,6 +359,24 @@ export function ProductRail({
         </>
       )}
     </>
+  );
+}
+
+/** 左栏卡读取中的那几行:内边距与两行字的字号同真行一致,读到之后行高不变。 */
+function RailRowsSkeleton({ rows }: { rows: number }) {
+  return (
+    <ul aria-hidden>
+      {Array.from({ length: rows }, (_, index) => (
+        <li key={index} className="border-t border-line px-4 py-3 first:border-t-0">
+          <span className="block text-lg">
+            <Skeleton>读取中的名字</Skeleton>
+          </span>
+          <span className="mt-px block text-sm">
+            <Skeleton>读取中的一行小字</Skeleton>
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -370,7 +420,7 @@ function SessionRail({
       }
     >
       {pending ? (
-        <Skeleton aria-hidden className="mx-4 mb-3 h-10" />
+        <RailRowsSkeleton rows={RAIL_SESSION_LIMIT} />
       ) : sessions.length === 0 ? (
         <Text as="p" size="2" color="gray" className="px-4 pb-3">
           {canChat ? "还没有会话。" : "还没有会话。建会话要「会话对话」权限。"}
@@ -444,6 +494,7 @@ export function NameDialog({
   submitLabel,
   initial = "",
   busy,
+  error,
   onClose,
   onSubmit,
 }: {
@@ -454,6 +505,8 @@ export function NameDialog({
   submitLabel: string;
   initial?: string;
   busy: boolean;
+  /** 上一次提交的失败。写在弹窗里、紧挨提交键,输入留着可直接重试。 */
+  error: Error | null;
   onClose: () => void;
   onSubmit: (name: string) => void;
 }) {
@@ -498,6 +551,7 @@ export function NameDialog({
               onChange={(event) => setName(event.target.value)}
             />
           </div>
+          <FeedbackCallout feedback={error === null ? null : { text: error.message, error: true }} />
           <Flex gap="3" justify="end" direction={{ initial: "column-reverse", sm: "row" }}>
             <Dialog.Close>
               <Button type="button" variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>
@@ -531,6 +585,7 @@ function CreateSessionDialog({
   productName,
   repos,
   busy,
+  error,
   onClose,
   onSubmit,
 }: {
@@ -539,6 +594,7 @@ function CreateSessionDialog({
   /** 这个会话读得到的仓库:产品的仓库 ∩ 这个账号的仓库分配。 */
   repos: readonly BaselineRepo[];
   busy: boolean;
+  error: Error | null;
   onClose: () => void;
   onSubmit: (purpose: AgentSessionPurpose, baselines: SessionBaseline[]) => void;
 }) {
@@ -591,6 +647,7 @@ function CreateSessionDialog({
             </Select.Root>
           </div>
           <RepoBaselineRows repos={repos} {...baseline} />
+          <FeedbackCallout feedback={error === null ? null : { text: error.message, error: true }} />
           <Flex gap="3" justify="end" direction={{ initial: "column-reverse", sm: "row" }}>
             <Dialog.Close>
               <Button type="button" variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>

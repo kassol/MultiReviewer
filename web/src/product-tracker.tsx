@@ -77,8 +77,8 @@ const TICKET_LABELS = Object.keys(LABEL_COLOR) as TicketLabel[];
  * 颜色,再来一枚绿的会与 `ready-for-agent` 撞脸。一行小字说完即可,颜色随行首那枚「可开工」
  * 状态图标走绿:原先是主色,而主色在同一套图标里是「已认领」,读着像一个链接。
  */
-function PickableMark() {
-  return <span className="shrink-0 text-sm font-medium text-success">可开工</span>;
+function PickableMark({ className }: { className?: string }) {
+  return <span className={cn("shrink-0 text-sm font-medium text-success", className)}>可开工</span>;
 }
 
 /** 看板四列各自的状态图标颜色。开着的三档共用一个圆点图形、按颜色分,已关换成对勾。 */
@@ -113,7 +113,8 @@ function BlockerLink({ id, onJump }: { id: number; onJump: (ticketId: number) =>
   return (
     <button
       type="button"
-      className="rounded-sm font-mono tabular-nums text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+      // 触屏上每个票号自己占 44px 见方:相邻两个号、上面的标题键,命中区都不重叠。
+      className="rounded-sm font-mono tabular-nums text-primary pointer-coarse:min-h-11 pointer-coarse:min-w-11 hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
       onClick={() => onJump(id)}
     >
       #{id}
@@ -658,16 +659,17 @@ export function TrackerSection({
                     return (
                       <li
                         key={ticket.id}
-                        className="group/ticket-row flex min-w-0 items-start gap-2.5 border-t border-line px-4 py-2.5 transition-colors hover:bg-sunken"
+                        className="group/ticket-row flex min-w-0 items-start gap-2.5 border-t border-line px-4 py-2.5 transition-colors pointer-coarse:pt-0 hover:bg-sunken"
                       >
-                        <TicketStatusIcon status={status} className="mt-0.5" />
+                        {/* 触屏上标题键上下各加 11px 到 44px,行首图标与右端那枚标记跟着下移同样多。 */}
+                        <TicketStatusIcon status={status} className="mt-0.5 pointer-coarse:mt-[13px]" />
                         <div className="flex min-w-0 grow flex-col gap-0.5">
                           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                             <button
                               type="button"
                               data-ticket-trigger={ticket.id}
                               className={cn(
-                                "min-w-0 break-words rounded-sm text-left text-lg font-medium hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
+                                "min-w-0 break-words rounded-sm text-left text-lg font-medium pointer-coarse:min-w-11 pointer-coarse:py-[11px] hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none",
                                 ticket.state === "closed" ? "text-text-secondary" : "text-text",
                               )}
                               onClick={(event) => openFromTicket(event, spec.id, ticket.id)}
@@ -685,7 +687,7 @@ export function TrackerSection({
                             onJump={jumpTo}
                           />
                         </div>
-                        {pickable.has(ticket.id) ? <PickableMark /> : null}
+                        {pickable.has(ticket.id) ? <PickableMark className="pointer-coarse:mt-[13px]" /> : null}
                         {canChat ? (
                           // 细指针的宽屏上指到这一行(或焦点进来、菜单开着)才现:一列几十行
                           // 每行三颗键是噪音。触屏常显,窄屏收成「…」。
