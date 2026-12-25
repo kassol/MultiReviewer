@@ -55,9 +55,10 @@ import {
 } from "@/lib/products";
 import { productListQuery } from "@/lib/product-queries";
 import { localMinute } from "@/lib/time";
+import { cn } from "@/lib/utils";
 
 import { send } from "./api.ts";
-import { NameDialog, ProductRail, useEnterSession, useProductDetail, useProductSessions } from "./product-rail.tsx";
+import { isSettling, NameDialog, ProductRail, useEnterSession, useProductDetail, useProductSessions } from "./product-rail.tsx";
 import { ManageReposDialog } from "./product-repos.tsx";
 import { TrackerSection, type TrackerView } from "./product-tracker.tsx";
 
@@ -153,7 +154,8 @@ export function ProductsPage({
   const knowledgeQuery = useProductDetail(selected?.id);
   const knowledge = knowledgeQuery.data?.knowledge ?? [];
 
-  const overviewFacts = ((): string[] => {
+  // `pending` 的那几项按将来的字数占位:读到之后这一行不会再折一次,把下面整块顶下去。
+  const overviewFacts = ((): { text: string; pending?: boolean }[] => {
     if (selected === undefined) return [];
     const tickets = (knowledgeQuery.data?.tracker.specs ?? []).flatMap((spec) => spec.tickets);
     const open = tickets.filter((ticket) => ticket.state === "open").length;
@@ -164,15 +166,24 @@ export function ProductsPage({
       .sort()
       .at(-1);
     return [
-      `${selected.repos.length} 个仓库`,
+      { text: `${selected.repos.length} 个仓库` },
       ...(knowledgeQuery.data === undefined
-        ? []
+        ? knowledgeQuery.isPending
+          ? [
+              { text: "00 条产品知识", pending: true },
+              { text: "00 张票开着，00 张可开工", pending: true },
+            ]
+          : []
         : [
-            `${knowledge.length} 条产品知识`,
-            open === 0 ? "没有开着的票" : `${open} 张票开着，${pickable} 张可开工`,
+            { text: `${knowledge.length} 条产品知识` },
+            { text: open === 0 ? "没有开着的票" : `${open} 张票开着，${pickable} 张可开工` },
           ]),
-      ...(lastSurvey === undefined ? [] : [`上一场梳理 ${localMinute(lastSurvey)} 谈完`]),
-      `建于 ${localMinute(selected.createdAt)}`,
+      ...(sessionsQuery.isPending
+        ? [{ text: "上一场梳理 0000-00-00 00:00 谈完", pending: true }]
+        : lastSurvey === undefined
+          ? []
+          : [{ text: `上一场梳理 ${localMinute(lastSurvey)} 谈完` }]),
+      { text: `建于 ${localMinute(selected.createdAt)}` },
     ];
   })();
 
@@ -193,7 +204,10 @@ export function ProductsPage({
     mutationFn: (input: { product: Product; name: string }) =>
       send(`/products/${input.product.id}`, "PUT", { name: input.name }),
     onSuccess: (_value, { name }) => settled(`已改名为 ${name}。`),
-    onError: failed,
+    // 弹窗开着时错误写在弹窗里,关了才报到页顶(删除与梳理同)。
+    onError: (error: Error) => {
+      if (dialog !== "rename") failed(error);
+    },
   });
 
   const remove = useMutation({
@@ -212,7 +226,9 @@ export function ProductsPage({
       // 地址上那个产品已经没了,回不带产品的产品页:当前项落到列表第一个上。
       void navigate({ to: "/products" });
     },
-    onError: failed,
+    onError: (error: Error) => {
+      if (!confirming) failed(error);
+    },
   });
 
   /**
@@ -235,11 +251,8 @@ export function ProductsPage({
       void refreshKnowledge();
       return enterSession(session);
     },
-    // 回绝那一句在页顶的 Callout 里,弹窗开着就挡住它:先关弹窗再报(issue #353 的选错 sha
-    // 是这一条唯一能触发的新回绝)。
     onError: (error: Error) => {
-      setDialog(null);
-      failed(error);
+      if (dialog !== "survey") failed(error);
     },
   });
 
@@ -252,6 +265,7 @@ export function ProductsPage({
   function openDialog(next: "rename" | "survey" | "repos"): void {
     setFeedback(null);
     rename.reset();
+    survey.reset();
     setDialog(next);
   }
 
@@ -277,16 +291,16 @@ export function ProductsPage({
             </h2>
             {/* 这个产品此刻的几件事实,一行读完:知识写了多少、tracker 上还开着几张票、其中几张
                 现在就能接、上一场梳理什么时候谈完。数都来自已经读到的那两份(产品详情与会话列表),
-                还没读到的那一截先不画。分隔点挂在每一项前面、整排左移一个点的宽度再裁掉:折行后
+                还没读到的那一截画骨架占位。分隔点挂在每一项前面、整排左移一个点的宽度再裁掉:折行后
                 落在行首的那个点被裁在外面,窄屏上不会有一行以「·」起头。 */}
             <p className="overflow-hidden text-base text-text-muted">
               <span className="-ml-5 flex flex-wrap">
                 {overviewFacts.map((fact) => (
-                  <span key={fact} className="whitespace-nowrap">
+                  <span key={fact.text} aria-hidden={fact.pending} className="whitespace-nowrap">
                     <span aria-hidden className="inline-block w-5 text-center text-text-faint">
                       ·
                     </span>
-                    {fact}
+                    {fact.pending ? <Skeleton>{fact.text}</Skeleton> : fact.text}
                   </span>
                 ))}
               </span>
@@ -319,6 +333,7 @@ export function ProductsPage({
                   color="red"
                   onSelect={() => {
                     setFeedback(null);
+                    remove.reset();
                     setConfirming(true);
                   }}
                 >
@@ -399,7 +414,11 @@ export function ProductsPage({
         当前产品名。`lg` 起顶栏面包屑与概览卡都说着它,这一行只在 `lg` 以下画:那一档面包屑
         收起、主区又排在左栏三张卡之后,人在 390px 上看不出自己正在哪个产品里。
       */}
-      {selected === undefined ? null : (
+      {productsQuery.isPending ? (
+        <p aria-hidden className="text-2xl font-bold tracking-[-0.015em] lg:hidden">
+          <Skeleton>产品名</Skeleton>
+        </p>
+      ) : selected === undefined ? null : (
         <h2 className="min-w-0 break-all text-2xl font-bold tracking-[-0.015em] lg:hidden">
           {selected.name}
         </h2>
@@ -435,7 +454,12 @@ export function ProductsPage({
           onPending={setRailBusy}
           className="lg:sticky lg:top-[var(--v8-top-chrome)] lg:max-h-[calc(100vh_-_var(--v8-top-chrome)_-_40px)] lg:self-start lg:overflow-y-auto lg:overscroll-y-contain"
         />
-        <div className="flex min-w-0 flex-1 flex-col gap-3 max-lg:order-4">
+        <div
+          className={cn(
+            "flex min-w-0 flex-1 flex-col gap-3 max-lg:order-4",
+            isSettling(sessionsQuery) && "max-lg:hidden",
+          )}
+        >
           {productsQuery.isPending ? (
             <div className="flex flex-col gap-3" role="status" aria-label="正在读取产品" aria-busy="true">
               <Skeleton aria-hidden className="h-28" />
@@ -469,6 +493,7 @@ export function ProductsPage({
             submitLabel="保存"
             initial={selected.name}
             busy={rename.isPending}
+            error={rename.error}
             onClose={() => setDialog(null)}
             onSubmit={(name) => {
               setFeedback(null);
@@ -487,6 +512,7 @@ export function ProductsPage({
             productName={selected.name}
             repos={selected.repos}
             busy={survey.isPending}
+            error={survey.error}
             onClose={() => setDialog(null)}
             onSubmit={(baselines) => {
               setFeedback(null);
@@ -515,7 +541,13 @@ export function ProductsPage({
                 remove.mutate(selected);
               },
             }}
-          />
+          >
+            {remove.error === null ? null : (
+              <div className="mt-4">
+                <FeedbackCallout feedback={{ text: remove.error.message, error: true }} />
+              </div>
+            )}
+          </ConfirmDialog>
         </>
       )}
     </PageBody>
@@ -534,6 +566,7 @@ function SurveyDialog({
   productName,
   repos,
   busy,
+  error,
   onClose,
   onSubmit,
 }: {
@@ -541,6 +574,7 @@ function SurveyDialog({
   productName: string;
   repos: readonly ProductRepo[];
   busy: boolean;
+  error: Error | null;
   onClose: () => void;
   onSubmit: (baselines: SessionBaseline[]) => void;
 }) {
@@ -569,6 +603,7 @@ function SurveyDialog({
             </Dialog.Description>
           </div>
           <RepoBaselineRows repos={repos} {...baseline} />
+          <FeedbackCallout feedback={error === null ? null : { text: error.message, error: true }} />
           <Flex gap="3" justify="end" direction={{ initial: "column-reverse", sm: "row" }}>
             <Dialog.Close>
               <Button type="button" variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>

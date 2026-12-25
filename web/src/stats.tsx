@@ -10,6 +10,7 @@ import { EmptyState } from "@/components/empty-state";
 import { HelpTooltip } from "@/components/help-tooltip";
 import { PageBody } from "@/components/page-body";
 import { PageHeader } from "@/components/page-header";
+import { daysBefore, localDay, localDayEnd, localDayStart } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
 import { fetchJson } from "./api.ts";
@@ -70,10 +71,6 @@ function denominator(cell: Cell): number {
 /** 分子:人工与自动都算。两者的拆分在「按仓库统计」那一段单列。 */
 function disposed(cell: Cell): number {
   return cell.resolved + cell.fixed;
-}
-
-function isoDay(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
 }
 
 function Bar({ pct }: { pct: number }) {
@@ -194,16 +191,16 @@ export function SummaryRate() {
 }
 
 export function StatsPage() {
-  const [from, setFrom] = useState(() => isoDay(Date.now() - 30 * 24 * 60 * 60 * 1000));
-  const [to, setTo] = useState(() => isoDay(Date.now()));
+  const [from, setFrom] = useState(() => localDay(daysBefore(new Date(), 30)));
+  const [to, setTo] = useState(() => localDay(new Date()));
 
   const stats = useQuery({
     queryKey: ["stats", from, to],
     queryFn: async () => {
       // 日期框被清空时不发空串——漏掉的那头由服务端默认窗口兜底。
       const params = new URLSearchParams();
-      if (from) params.set("from", `${from}T00:00:00.000Z`);
-      if (to) params.set("to", `${to}T23:59:59.999Z`);
+      if (from) params.set("from", localDayStart(from));
+      if (to) params.set("to", localDayEnd(to));
       return fetchJson<StatsResponse>(`/stats?${params}`);
     },
   });

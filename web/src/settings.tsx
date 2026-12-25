@@ -23,11 +23,13 @@ import { Button } from "@/components/theme-button";
 
 import { api, errorText, fetchJson } from "./api.ts";
 import { sameModelRef, sameModelRefs } from "./lib/model-ref.ts";
+import { cn } from "./lib/utils.ts";
 import {
   fromModelRef,
   modelIdentity,
   THINKING_LEVEL_LABEL,
   toModelRef,
+  useModelServices,
   type ModelRef,
   type ThinkingLevel,
 } from "./model-services.ts";
@@ -184,9 +186,8 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
           </Callout.Root>
         ) : settings.data === undefined ? (
           <div className="flex flex-col gap-5" role="status" aria-label="正在读取审查策略" aria-busy="true">
-            <Skeleton aria-hidden className="h-[136px]" />
+            <ModelSectionSkeleton models={1} />
             <Skeleton aria-hidden className="h-[380px]" />
-            <Skeleton aria-hidden className="h-[142px]" />
           </div>
         ) : (
           // 表单以读回来的设置为初值，所以等数据到了再挂载。
@@ -194,6 +195,27 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
         )}
       </PageBody>
     </>
+  );
+}
+
+/**
+ * 模型那一段读取中的占位:已选模型一行一块(`sm` 起两列)、两栏选择器、辅助模型。选择器在
+ * `sm` 起定高 380px;以下随目录长短堆叠,总在一屏以上,按一屏占位,下面几段从视口外开始。
+ */
+function ModelSectionSkeleton({ models }: { models: number }) {
+  return (
+    <div className="flex flex-col gap-4" aria-hidden>
+      <Card size="2" className="flex flex-col gap-3">
+        <Skeleton className="h-6 w-24" />
+        <div className="grid gap-2 sm:grid-cols-2">
+          {Array.from({ length: models }, (_, index) => (
+            <Skeleton key={index} className="h-[98px]" />
+          ))}
+        </div>
+      </Card>
+      <Skeleton className="h-dvh sm:h-[380px]" />
+      <Skeleton className="h-[206px]" />
+    </div>
   );
 }
 
@@ -270,6 +292,8 @@ function ReadOnlySettings({ settings }: { settings: Settings }) {
 
 function SettingsForm({ settings }: { settings: Settings }) {
   const queryClient = useQueryClient();
+  // 选择器要等模型目录才知道多高。先画半截的话,目录一到它就长出来,把下面几段整个顶开。
+  const servicesPending = useModelServices().isPending;
   const requestedProvider = new URLSearchParams(window.location.search).get("provider") ?? undefined;
   // 基线是服务端此刻的那一份：脏状态、放弃改动与 409 之后的核对都对着它。
   const [baseline, setBaseline] = useState(settings);
@@ -360,6 +384,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
         save.mutate();
       }}
     >
+      {servicesPending ? <ModelSectionSkeleton models={draft.models.length} /> : (
       <section className="space-y-3" aria-label="模型">
         <ModelComposer
           value={draft.models}
@@ -389,6 +414,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
           </div>
         </div>
       </section>
+      )}
 
       <section className="overflow-hidden rounded-lg border border-card-line bg-surface shadow-card">
         <div className="flex items-center gap-1.5 px-5 py-3.5">
@@ -512,7 +538,23 @@ function SettingsForm({ settings }: { settings: Settings }) {
           >
             放弃改动
           </Button>
-          {modelValidity.unavailable.length > 0 ? (
+          {/* 保存的结果也写在这一行:页面有两屏高,写在表单末尾的那一句在视口外。 */}
+          {feedback !== null ? (
+            <span
+              role={feedback.isError ? "alert" : "status"}
+              className={cn(
+                "flex min-w-0 items-center gap-1.5",
+                feedback.isError ? "text-danger" : "text-success",
+              )}
+            >
+              {feedback.isError ? (
+                <CrossCircledIcon aria-hidden className="shrink-0" />
+              ) : (
+                <CheckCircledIcon aria-hidden className="shrink-0" />
+              )}
+              <span className="min-w-0 break-words">{feedback.text}</span>
+            </span>
+          ) : modelValidity.unavailable.length > 0 ? (
             <span className="text-danger">先恢复或移除不可用模型，再保存这一页。</span>
           ) : emptyModelsBlocked ? (
             <span className="text-danger">至少选择一个可用模型，审查配置才能就绪。</span>
@@ -525,19 +567,6 @@ function SettingsForm({ settings }: { settings: Settings }) {
           )}
         </div>
       </div>
-
-      {feedback === null ? null : (
-        <Callout.Root
-          role={feedback.isError ? "alert" : "status"}
-          color={feedback.isError ? "red" : "green"}
-          size="1"
-        >
-          <Callout.Icon>
-            {feedback.isError ? <CrossCircledIcon aria-hidden /> : <CheckCircledIcon aria-hidden />}
-          </Callout.Icon>
-          <Callout.Text>{feedback.text}</Callout.Text>
-        </Callout.Root>
-      )}
 
       <ConfirmDialog
         open={blocker.status === "blocked"}
