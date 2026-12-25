@@ -509,6 +509,11 @@
     min-height: 44px;
   }
 
+  /* 分段控件的外框是 Radix 写死的高度,选项撑高后会溢出去、文字偏下:外框跟着选项走。 */
+  .radix-themes :where(.rt-SegmentedControlRoot) {
+    height: auto;
+  }
+
   /* 两个字的按钮只有 39px 宽,竖轴够了横轴还不够。 */
   .radix-themes :where(.rt-Button, .rt-IconButton) {
     min-width: 44px;
