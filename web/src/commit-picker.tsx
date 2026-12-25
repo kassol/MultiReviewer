@@ -17,8 +17,9 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { fetchJson } from "./api.ts";
 import { CommitChip } from "./components/commit-chip.tsx";
-import { DateRangePicker, type DateRangeValue } from "./components/date-range-picker.tsx";
+import type { DateRangeValue } from "./components/date-range-picker.tsx";
 import { EmptyState } from "./components/empty-state.tsx";
+import { LazyDateRangePicker } from "./components/lazy-date-range-picker.tsx";
 
 /** 结果区的空态:这块是弹窗里的一整块高容器,贴左上角会让整块留白悬空,统一居中。 */
 function PickerEmpty(props: Parameters<typeof EmptyState>[0]) {
@@ -605,7 +606,15 @@ export function CommitPicker({
   const secondaryFilterCount = Number(activeFilters.datePreset !== "all")
     + Number(activeFilters.merge !== "all")
     + Number(legalContext && activeFilters.legalOnly);
+  const currentQuery = mode === "branch" ? commits : tags;
   const rowCount = mode === "branch" ? commitRows.length : tagRows.length;
+  const rowNoun = mode === "branch" ? "提交" : "Tag";
+  const rowLabel = mode === "branch" ? "提交" : " Tag";
+  // 服务端把当前比较项那一行也列出来标边界。除它之外一条都没有就是「没有新的」:空态接在它
+  // 下面,计数也不把这条选不了的算进去。
+  const onlyCurrent = legalOnlyIsSoleFilter && rowCount > 0
+    && !currentQuery.hasNextPage
+    && (mode === "branch" ? commitRows : tagRows).every((row) => row.sha === current?.sha);
 
   function updateFilters(patch: Partial<FilterState>) {
     setFilters((current) => ({
@@ -631,7 +640,6 @@ export function CommitPicker({
     setRefreshGeneration((current) => current + 1);
   }
 
-  const currentQuery = mode === "branch" ? commits : tags;
   const initialLoading = syncedBranches.isPending || (mode === "branch"
     ? branch !== null && (branchExists.isPending || (branchExists.data === true && commits.isPending))
     : tags.isPending);
@@ -732,7 +740,8 @@ export function CommitPicker({
             aria-label={mode === "branch" ? "搜索提交" : "搜索 Tag"}
             autoFocus={baseLocked}
             size={CONTROL_SIZE}
-            className="min-w-0 flex-1"
+            // 外框上下各 1px 描边点不到输入框:触屏下外框 46px,里面能点的才够 44px。
+            className="min-w-0 flex-1 pointer-coarse:!min-h-[46px]"
           >
             <TextField.Slot><MagnifyingGlassIcon aria-hidden /></TextField.Slot>
           </TextField.Root>
@@ -778,7 +787,7 @@ export function CommitPicker({
                     onChange={updateFilters}
                   />
                   {activeFilters.datePreset === "custom" ? (
-                    <DateRangePicker
+                    <LazyDateRangePicker
                       value={activeFilters.customRange}
                       onChange={(customRange) => updateFilters({ customRange })}
                     />
@@ -791,7 +800,7 @@ export function CommitPicker({
 
         {activeFilters.datePreset === "custom" ? (
           <div className="hidden sm:block">
-            <DateRangePicker
+            <LazyDateRangePicker
               value={activeFilters.customRange}
               onChange={(customRange) => updateFilters({ customRange })}
             />
@@ -804,7 +813,7 @@ export function CommitPicker({
           选择{singleLabel ?? (role === "base" ? "基准" : "比较项")}
         </span>
         <span className="text-sm text-text-muted tabular-nums">
-          {initialLoading ? "正在读取…" : `已加载 ${rowCount} 条`}
+          {initialLoading ? "正在读取…" : onlyCurrent ? `没有新${rowLabel}` : `已加载 ${rowCount} 条`}
         </span>
       </div>
       <Text as="span" className="sr-only" aria-live="polite">
@@ -812,7 +821,9 @@ export function CommitPicker({
           ? `正在读取可选${mode === "branch" ? "提交" : "Tag"}`
           : queryError !== null && queryError !== undefined
             ? "可选提交读取失败"
-            : `已加载 ${rowCount} 条可选${mode === "branch" ? "提交" : "Tag"}`}
+            : onlyCurrent
+              ? `当前比较项之后没有新${rowLabel}`
+              : `已加载 ${rowCount} 条可选${rowNoun}`}
       </Text>
 
       <Box
@@ -995,6 +1006,21 @@ export function CommitPicker({
               );
             })}
           </ul>
+        ) : null}
+
+        {!initialLoading && queryError === null && onlyCurrent ? (
+          <PickerEmpty
+            className="border-t border-line px-4 py-6"
+            title={`当前比较项之后没有新${rowLabel}`}
+            description={mode === "branch"
+              ? "作者可能把提交推到了别处；查看全部提交后仍只能选基准的后代。"
+              : "没有 Tag 指向当前比较项之后的提交；查看全部 Tag 后仍只能选基准的后代。"}
+            action={
+              <Button type="button" variant="soft" onClick={() => updateFilters({ legalOnly: false })}>
+                查看全部{rowLabel}
+              </Button>
+            }
+          />
         ) : null}
 
         {currentQuery.hasNextPage ? (

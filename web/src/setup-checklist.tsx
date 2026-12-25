@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { CrossCircledIcon } from "@radix-ui/react-icons";
-import { Callout, Card, Skeleton } from "@radix-ui/themes";
+import { Callout, Card } from "@radix-ui/themes";
 
 import { HelpTooltip } from "@/components/help-tooltip";
 import { Button } from "@/components/theme-button";
@@ -72,23 +72,8 @@ export function SetupChecklist({ session }: { session: PanelSession }) {
       </ChecklistShell>
     );
   }
-  if (status.data === undefined) {
-    return (
-      <ChecklistShell>
-        <Card
-          size="2"
-          className="flex flex-col gap-2"
-          role="status"
-          aria-label="正在读取首次配置状态"
-          aria-busy="true"
-        >
-          <Skeleton aria-hidden className="h-5 w-40" />
-          <Skeleton aria-hidden className="h-10 w-full" />
-        </Card>
-      </ChecklistShell>
-    );
-  }
-  if (status.data.instanceEnabled) return null;
+  // 读取中什么都不画:实例绝大多数时候早已启用,先画骨架再撤掉只会把正文顶开又弹回。
+  if (status.data === undefined || status.data.instanceEnabled) return null;
 
   const current = !status.data.hasRunnableModelService
     ? "service"

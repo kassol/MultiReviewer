@@ -3,6 +3,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  lazyRouteComponent,
   Link,
   Outlet,
   redirect,
@@ -20,13 +21,15 @@ import {
   MixerHorizontalIcon,
   PersonIcon,
 } from "@radix-ui/react-icons";
-import { Fragment, lazy, StrictMode, Suspense, useEffect, useLayoutEffect, useRef } from "react";
+import { Fragment, StrictMode, useEffect, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 
 import { CommandPalette, useCommandPalette } from "@/components/command-palette";
+import { EmptyState } from "@/components/empty-state";
 import { Mark } from "@/components/mark";
 import { PageBody } from "@/components/page-body";
 import { PanelTheme } from "@/components/panel-theme";
+import { Button } from "@/components/theme-button";
 import { DropdownMenu, Skeleton } from "@radix-ui/themes";
 
 import { PURPOSE_LABEL, sessionTitle } from "@/lib/agent-sessions";
@@ -50,23 +53,23 @@ import {
 import { SETUP_STATUS_QUERY_KEY, SetupChecklist, useSetupStatus } from "./setup-checklist.tsx";
 import "./styles.css";
 
-const AccessControlPage = lazy(async () => ({ default: (await import("./access-control.tsx")).AccessControlPage }));
-const AgentSessionPage = lazy(async () => ({ default: (await import("./agent-session.tsx")).AgentSessionPage }));
-const LoginPage = lazy(async () => ({ default: (await import("./login.tsx")).LoginPage }));
-const PasswordPage = lazy(async () => ({ default: (await import("./password.tsx")).PasswordPage }));
-const ProductsPage = lazy(async () => ({ default: (await import("./products.tsx")).ProductsPage }));
-const RunsPage = lazy(async () => ({ default: (await import("./runs.tsx")).RunsPage }));
-const StageDetailPage = lazy(async () => ({ default: (await import("./stage-detail.tsx")).StageDetailPage }));
-const SettingsPage = lazy(async () => ({ default: (await import("./settings.tsx")).SettingsPage }));
-const StatsPage = lazy(async () => ({ default: (await import("./stats.tsx")).StatsPage }));
+const AccessControlPage = lazyRouteComponent(() => import("./access-control.tsx"), "AccessControlPage");
+const AgentSessionPage = lazyRouteComponent(() => import("./agent-session.tsx"), "AgentSessionPage");
+const LoginPage = lazyRouteComponent(() => import("./login.tsx"), "LoginPage");
+const PasswordPage = lazyRouteComponent(() => import("./password.tsx"), "PasswordPage");
+const ProductsPage = lazyRouteComponent(() => import("./products.tsx"), "ProductsPage");
+const RunsPage = lazyRouteComponent(() => import("./runs.tsx"), "RunsPage");
+const StageDetailPage = lazyRouteComponent(() => import("./stage-detail.tsx"), "StageDetailPage");
+const SettingsPage = lazyRouteComponent(() => import("./settings.tsx"), "SettingsPage");
+const StatsPage = lazyRouteComponent(() => import("./stats.tsx"), "StatsPage");
 const credentialsModule = () => import("./credentials.tsx");
-const BuiltinServiceDiscoverPage = lazy(async () => ({ default: (await credentialsModule()).BuiltinServiceDiscoverPage }));
-const BuiltinServiceVerifyPage = lazy(async () => ({ default: (await credentialsModule()).BuiltinServiceVerifyPage }));
-const CustomServiceDiscoverPage = lazy(async () => ({ default: (await credentialsModule()).CustomServiceDiscoverPage }));
-const CustomServiceVerifyPage = lazy(async () => ({ default: (await credentialsModule()).CustomServiceVerifyPage }));
-const ModelServiceSetupLayout = lazy(async () => ({ default: (await credentialsModule()).ModelServiceSetupLayout }));
-const ModelServiceSourcePage = lazy(async () => ({ default: (await credentialsModule()).ModelServiceSourcePage }));
-const ModelServicesPage = lazy(async () => ({ default: (await credentialsModule()).ModelServicesPage }));
+const BuiltinServiceDiscoverPage = lazyRouteComponent(credentialsModule, "BuiltinServiceDiscoverPage");
+const BuiltinServiceVerifyPage = lazyRouteComponent(credentialsModule, "BuiltinServiceVerifyPage");
+const CustomServiceDiscoverPage = lazyRouteComponent(credentialsModule, "CustomServiceDiscoverPage");
+const CustomServiceVerifyPage = lazyRouteComponent(credentialsModule, "CustomServiceVerifyPage");
+const ModelServiceSetupLayout = lazyRouteComponent(credentialsModule, "ModelServiceSetupLayout");
+const ModelServiceSourcePage = lazyRouteComponent(credentialsModule, "ModelServiceSourcePage");
+const ModelServicesPage = lazyRouteComponent(credentialsModule, "ModelServicesPage");
 
 const rootRoute = createRootRoute({ component: () => <Outlet /> });
 
@@ -79,10 +82,42 @@ function PageLoading() {
   );
 }
 
+/**
+ * 一页的代码没取到、或渲染时抛错。发版后旧标签页引的 chunk 已经不在,`lazyRouteComponent`
+ * 会先自己整页刷新一次;仍不成才落到这里,出路是人再刷一次。
+ */
+function PageError({ error }: { error: Error }) {
+  return (
+    <PageBody>
+      <EmptyState
+        titleAs="h1"
+        title="页面没有加载出来"
+        description={error.message}
+        action={<Button type="button" variant="soft" onClick={() => window.location.reload()}>重新加载</Button>}
+      />
+    </PageBody>
+  );
+}
+
+/**
+ * 按路由懒加载的一页。`preload` 是 TanStack Router 认的约定:路由一匹配就去取代码,与 loader
+ * 并行,到齐才挂载。占位因此由路由画,不经 `React.lazy` 加 Suspense——React 对刚露过占位的
+ * Suspense 会把内容压住约 300ms 才换上去,chunk 早到了人也只能干等。
+ */
+function lazyPage(
+  Page: { preload?: () => Promise<void> },
+  render: () => React.JSX.Element,
+) {
+  return {
+    component: Object.assign(render, { preload: () => Page.preload?.() ?? Promise.resolve() }),
+    pendingComponent: PageLoading,
+  };
+}
+
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/login",
-  component: () => <Suspense fallback={<PageLoading />}><LoginPage /></Suspense>,
+  ...lazyPage(LoginPage, () => <LoginPage />),
 });
 
 type ShellContext = { session: PanelSession };
@@ -215,7 +250,7 @@ function Shell() {
           onLogout={logout}
         />
         <main className={fillsViewport ? "min-h-0 min-w-0 flex-1" : fillsViewportLg ? "min-w-0 flex-1 lg:min-h-0" : "min-w-0 flex-1"}>
-          <Suspense fallback={<PageLoading />}><Outlet /></Suspense>
+          <Outlet />
         </main>
         <MobileTabBar nav={nav} session={session} onLogout={logout} />
       </div>
@@ -511,30 +546,32 @@ const indexRoute = createRoute({
   beforeLoad: ({ context }) => {
     if (context.session.mustChangePassword) throw redirect({ to: "/password" });
   },
-  component: () => {
-    const { session } = shellRoute.useRouteContext();
-    return (
-      <BusinessPage
-        Page={() => (
-          <RunsPage
-            canRerun={hasPermission(session, "review:rerun")}
-            canCreate={hasPermission(session, "review:create")}
-            canWrite={hasPermission(session, "repo:write")}
-            canWriteRules={hasPermission(session, "knowledge:write")}
-            canReadModels={hasPermission(session, "model:read")}
-            // 一个仓库都没分到的普通用户看到的是一段说明,不是一份空列表(issue #194)。
-            unassigned={session.repoIds !== null && session.repoIds.length === 0}
-          />
-        )}
-      />
-    );
-  },
+  ...lazyPage(RunsPage, () => <BusinessPage Page={IndexRoutePage} />),
 });
+/**
+ * 模块级组件,不在路由 `component` 里内联,与 `StageDetailRoutePage` 同一理由:切仓库只改
+ * 查询参数,内联时整页被卸了重挂,左栏的仓库列表也跟着重取一遍。
+ */
+function IndexRoutePage() {
+  const { session } = shellRoute.useRouteContext();
+  return (
+    <RunsPage
+      canRerun={hasPermission(session, "review:rerun")}
+      canCreate={hasPermission(session, "review:create")}
+      canWrite={hasPermission(session, "repo:write")}
+      canWriteRules={hasPermission(session, "knowledge:write")}
+      canReadModels={hasPermission(session, "model:read")}
+      // 一个仓库都没分到的普通用户看到的是一段说明,不是一份空列表(issue #194)。
+      unassigned={session.repoIds !== null && session.repoIds.length === 0}
+    />
+  );
+}
 
 /** `permission` 省略即登录就进得去,与导航项同一档判据。 */
 function protectedPage(
   path: "/products" | "/stats" | "/credentials" | "/settings",
   permission: PagePermission | undefined,
+  Page: { preload?: () => Promise<void> },
   component: () => React.JSX.Element,
 ) {
   return createRoute({
@@ -546,7 +583,7 @@ function protectedPage(
         throw redirect({ to: "/" });
       }
     },
-    component: () => <BusinessPage Page={component} />,
+    ...lazyPage(Page, () => <BusinessPage Page={component} />),
   });
 }
 
@@ -585,7 +622,7 @@ const stageDetailRoute = createRoute({
     // 认不出的标识不预取:服务端对它同样是 404,那一句由阶段详情自己说。
     if (scope !== null) void queryClient.prefetchQuery(stageSummaryQuery(scope));
   },
-  component: () => <BusinessPage Page={StageDetailRoutePage} />,
+  ...lazyPage(StageDetailPage, () => <BusinessPage Page={StageDetailRoutePage} />),
 });
 /**
  * 模块级组件,不在路由 `component` 里内联:内联的箭头函数每次渲染都是一个新类型,地址上
@@ -606,7 +643,7 @@ function StageDetailRoutePage() {
     />
   );
 }
-const productsRoute = protectedPage("/products", undefined, () => <ProductsRoutePage />);
+const productsRoute = protectedPage("/products", undefined, ProductsPage, () => <ProductsRoutePage />);
 /**
  * 当前产品写在地址上(产品页与会话页共用左栏的那一轮)。`/products` 不带产品,当前项落在列表第一个上;点左栏
  * 一行就进这一条路由,从会话页回来选的因此还是同一个产品。
@@ -617,7 +654,7 @@ const productRoute = createRoute({
   beforeLoad: ({ context }) => {
     if (context.session.mustChangePassword) throw redirect({ to: "/password" });
   },
-  component: () => <BusinessPage Page={ProductRoutePage} />,
+  ...lazyPage(ProductsPage, () => <BusinessPage Page={ProductRoutePage} />),
 });
 /** 模块级组件,不在路由 `component` 里内联,与 `StageDetailRoutePage` 同一理由。 */
 function ProductRoutePage() {
@@ -644,7 +681,7 @@ const agentSessionRoute = createRoute({
   beforeLoad: ({ context }) => {
     if (context.session.mustChangePassword) throw redirect({ to: "/password" });
   },
-  component: () => <BusinessPage Page={AgentSessionRoutePage} />,
+  ...lazyPage(AgentSessionPage, () => <BusinessPage Page={AgentSessionRoutePage} />),
 });
 /** 模块级组件,不在路由 `component` 里内联,与 `StageDetailRoutePage` 同一理由。 */
 function AgentSessionRoutePage() {
@@ -660,7 +697,7 @@ function AgentSessionRoutePage() {
     />
   );
 }
-const statsRoute = protectedPage("/stats", undefined, () => <StatsPage />);
+const statsRoute = protectedPage("/stats", undefined, StatsPage, () => <StatsPage />);
 function ModelServicesRoutePage({
   provider,
   tab,
@@ -684,6 +721,7 @@ function ModelServicesRoutePage({
 const credentialsRoute = protectedPage(
   "/credentials",
   ["model:read", "model:write", "credential:read", "credential:write"],
+  ModelServicesPage,
   () => <ModelServicesRoutePage />,
 );
 const modelServiceRoute = createRoute({
@@ -695,7 +733,7 @@ const modelServiceRoute = createRoute({
       throw redirect({ to: "/" });
     }
   },
-  component: () => <BusinessPage Page={() => <ModelServicesRoutePage provider={modelServiceRoute.useParams().provider} tab="overview" />} />,
+  ...lazyPage(ModelServicesPage, () => <BusinessPage Page={() => <ModelServicesRoutePage provider={modelServiceRoute.useParams().provider} tab="overview" />} />),
 });
 const modelServiceMaintenanceRoute = createRoute({
   getParentRoute: () => shellRoute,
@@ -706,9 +744,9 @@ const modelServiceMaintenanceRoute = createRoute({
       throw redirect({ to: "/" });
     }
   },
-  component: () => <BusinessPage Page={() => (
+  ...lazyPage(ModelServicesPage, () => <BusinessPage Page={() => (
     <ModelServicesRoutePage provider={modelServiceMaintenanceRoute.useParams().provider} tab="maintenance" />
-  )} />,
+  )} />),
 });
 const modelServiceModelsRoute = createRoute({
   getParentRoute: () => shellRoute,
@@ -719,7 +757,7 @@ const modelServiceModelsRoute = createRoute({
       throw redirect({ to: "/" });
     }
   },
-  component: () => <BusinessPage Page={() => <ModelServicesRoutePage provider={modelServiceModelsRoute.useParams().provider} tab="models" />} />,
+  ...lazyPage(ModelServicesPage, () => <BusinessPage Page={() => <ModelServicesRoutePage provider={modelServiceModelsRoute.useParams().provider} tab="models" />} />),
 });
 const modelServiceSetupRoute = createRoute({
   getParentRoute: () => shellRoute,
@@ -728,33 +766,33 @@ const modelServiceSetupRoute = createRoute({
     if (context.session.mustChangePassword) throw redirect({ to: "/password" });
     if (!hasPermission(context.session, "credential:write")) throw redirect({ to: "/credentials" });
   },
-  component: ModelServiceSetupLayout,
+  ...lazyPage(ModelServiceSetupLayout, () => <ModelServiceSetupLayout />),
 });
 const modelServiceSetupSourceRoute = createRoute({
   getParentRoute: () => modelServiceSetupRoute,
   path: "/",
-  component: () => {
+  ...lazyPage(ModelServiceSourcePage, () => {
     const { session } = shellRoute.useRouteContext();
     return (
       <ModelServiceSourcePage
         canWriteCustom={hasPermission(session, "model:write") && hasPermission(session, "credential:write")}
       />
     );
-  },
+  }),
 });
 const builtinServiceDiscoverRoute = createRoute({
   getParentRoute: () => modelServiceSetupRoute,
   path: "/builtin/$provider/discover",
-  component: () => (
+  ...lazyPage(BuiltinServiceDiscoverPage, () => (
     <BuiltinServiceDiscoverPage provider={builtinServiceDiscoverRoute.useParams().provider} />
-  ),
+  )),
 });
 const builtinServiceVerifyRoute = createRoute({
   getParentRoute: () => modelServiceSetupRoute,
   path: "/builtin/$provider/verify",
-  component: () => (
+  ...lazyPage(BuiltinServiceVerifyPage, () => (
     <BuiltinServiceVerifyPage provider={builtinServiceVerifyRoute.useParams().provider} />
-  ),
+  )),
 });
 const customServiceCreateDiscoverRoute = createRoute({
   getParentRoute: () => modelServiceSetupRoute,
@@ -762,7 +800,7 @@ const customServiceCreateDiscoverRoute = createRoute({
   beforeLoad: ({ context }) => {
     if (!hasPermission(context.session, "model:write")) throw redirect({ to: "/credentials" });
   },
-  component: () => <CustomServiceDiscoverPage />,
+  ...lazyPage(CustomServiceDiscoverPage, () => <CustomServiceDiscoverPage />),
 });
 const customServiceCreateVerifyRoute = createRoute({
   getParentRoute: () => modelServiceSetupRoute,
@@ -770,7 +808,7 @@ const customServiceCreateVerifyRoute = createRoute({
   beforeLoad: ({ context }) => {
     if (!hasPermission(context.session, "model:write")) throw redirect({ to: "/credentials" });
   },
-  component: () => <CustomServiceVerifyPage />,
+  ...lazyPage(CustomServiceVerifyPage, () => <CustomServiceVerifyPage />),
 });
 const customServiceUpdateDiscoverRoute = createRoute({
   getParentRoute: () => modelServiceSetupRoute,
@@ -778,9 +816,9 @@ const customServiceUpdateDiscoverRoute = createRoute({
   beforeLoad: ({ context }) => {
     if (!hasPermission(context.session, "model:write")) throw redirect({ to: "/credentials" });
   },
-  component: () => (
+  ...lazyPage(CustomServiceDiscoverPage, () => (
     <CustomServiceDiscoverPage provider={customServiceUpdateDiscoverRoute.useParams().provider} />
-  ),
+  )),
 });
 const customServiceUpdateVerifyRoute = createRoute({
   getParentRoute: () => modelServiceSetupRoute,
@@ -788,11 +826,11 @@ const customServiceUpdateVerifyRoute = createRoute({
   beforeLoad: ({ context }) => {
     if (!hasPermission(context.session, "model:write")) throw redirect({ to: "/credentials" });
   },
-  component: () => (
+  ...lazyPage(CustomServiceVerifyPage, () => (
     <CustomServiceVerifyPage provider={customServiceUpdateVerifyRoute.useParams().provider} />
-  ),
+  )),
 });
-const settingsRoute = protectedPage("/settings", "model:read", () => {
+const settingsRoute = protectedPage("/settings", "model:read", SettingsPage, () => {
   const { session } = shellRoute.useRouteContext();
   return <SettingsPage canWrite={hasPermission(session, "model:write")} />;
 });
@@ -804,17 +842,17 @@ const accessRoute = createRoute({
     if (context.session.mustChangePassword) throw redirect({ to: "/password" });
     if (!context.session.isSystemAdmin) throw redirect({ to: "/" });
   },
-  component: AccessControlPage,
+  ...lazyPage(AccessControlPage, () => <AccessControlPage />),
 });
 
 const passwordRoute = createRoute({
   getParentRoute: () => shellRoute,
   path: "/password",
   beforeLoad: () => {},
-  component: () => {
+  ...lazyPage(PasswordPage, () => {
     const { session } = shellRoute.useRouteContext();
     return <PasswordPage session={session} next={homeFor({ ...session, mustChangePassword: false })} />;
-  },
+  }),
 });
 
 const routeTree = rootRoute.addChildren([
@@ -845,7 +883,17 @@ const routeTree = rootRoute.addChildren([
   ]),
 ]);
 
-const router = createRouter({ routeTree });
+const router = createRouter({
+  routeTree,
+  /*
+   * 占位只在代码确实还没到时才露:取过的页一个微任务就齐,等 100ms 就不会先闪一下骨架。首次
+   * 打开从路由起跑时刻算,会话读回来时多半已经过了这条线,外壳与骨架随即出现。
+   * 最短停留归零——默认的 500ms 会把等 chunk 的那段又拖回来。
+   */
+  defaultPendingMs: 100,
+  defaultPendingMinMs: 0,
+  defaultErrorComponent: PageError,
+});
 
 declare module "@tanstack/react-router" {
   interface Register { router: typeof router }
