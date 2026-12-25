@@ -740,8 +740,7 @@ export function CommitPicker({
             aria-label={mode === "branch" ? "搜索提交" : "搜索 Tag"}
             autoFocus={baseLocked}
             size={CONTROL_SIZE}
-            // 外框上下各 1px 描边点不到输入框:触屏下外框 46px,里面能点的才够 44px。
-            className="min-w-0 flex-1 pointer-coarse:!min-h-[46px]"
+            className="min-w-0 flex-1"
           >
             <TextField.Slot><MagnifyingGlassIcon aria-hidden /></TextField.Slot>
           </TextField.Root>

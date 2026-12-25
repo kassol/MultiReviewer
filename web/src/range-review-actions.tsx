@@ -385,8 +385,6 @@ function DailyIncrementDialogContent({
             type="time"
             required
             size={{ initial: "3", sm: "2" }}
-            // 触屏上外框的 44px 地板连着上下各 1px 边,里面那个输入只剩 42px。
-            className="pointer-coarse:min-h-11.5!"
             value={time}
             onChange={(event) => {
               setError(null);
