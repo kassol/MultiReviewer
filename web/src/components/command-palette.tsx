@@ -61,10 +61,11 @@ export function CommandPalette({
     <Dialog.Root open={state.isOpen} onOpenChange={state.setOpen}>
       <Dialog.Content
         aria-label="命令面板"
-        // 窄屏顶靠视口:Themes 把 Dialog.Content 摆在一个可滚动的居中容器里(`position: relative`
-        // 加外圈 24px/16px 的留白),面板因此吊在屏幕中段,软键盘一升起来候选就被盖掉。这里改成
-        // `fixed` 直接脱出那个容器,贴着视口顶边铺满一行,刘海区靠 safe-area 顶部内边距让开。
-        className="!top-[158px] !w-[584px] !max-w-[calc(100vw-32px)] !translate-y-0 !rounded-2xl !border-0 !bg-[color:var(--v8-palette-bg)] !p-0 !shadow-palette backdrop-blur-[50px] max-sm:!fixed max-sm:!inset-x-0 max-sm:!top-0 max-sm:!w-full max-sm:!max-w-none max-sm:!rounded-t-none max-sm:!pt-[env(safe-area-inset-top)]"
+        // 顶边按视口定:Themes 把 Dialog.Content 摆在一个可滚动的居中容器里(`position: relative`
+        // 加外圈 24px/16px 的留白),在那里写 top 是从居中位置再往下推,窗口一矮底部就出了视口。
+        // 这里改成 `fixed` 直接脱出那个容器,高度上限取顶边以下剩的那一段,装不下时列表自己滚。
+        // 窄屏贴着视口顶边铺满一行(软键盘升起来不盖候选),刘海区靠 safe-area 顶部内边距让开。
+        className="!fixed !inset-x-0 !top-[min(158px,16dvh)] !mx-auto !flex !max-h-[calc(100dvh-min(158px,16dvh)-24px)] !w-[584px] !max-w-[calc(100vw-32px)] !translate-y-0 !flex-col !overflow-hidden !rounded-2xl !border-0 !bg-[color:var(--v8-palette-bg)] !p-0 !shadow-palette backdrop-blur-[50px] max-sm:!top-0 max-sm:!max-h-dvh max-sm:!w-full max-sm:!max-w-none max-sm:!rounded-t-none max-sm:!pt-[env(safe-area-inset-top)]"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           requestAnimationFrame(() => state.triggerRef.current?.focus());
@@ -74,7 +75,7 @@ export function CommandPalette({
           <Dialog.Title>命令面板</Dialog.Title>
           <Dialog.Description>输入页面名称跳转</Dialog.Description>
         </VisuallyHidden>
-        <Command className="!bg-transparent" loop>
+        <Command className="!h-auto min-h-0 !bg-transparent" loop>
           <CommandInput
             placeholder="跳转到…"
             aria-label="搜索页面"
@@ -94,8 +95,9 @@ export function CommandPalette({
               </Dialog.Close>
             }
           />
-          {/* 窄屏的高度上限跟着视口走:面板顶靠视口,列表最多占满搜索行之下剩下的那一段。 */}
-          <CommandList className="max-h-[min(60vh,420px)] p-[9px] max-sm:max-h-[calc(100dvh-44px-env(safe-area-inset-top))]">
+          {/* 窄屏的高度上限跟着视口走:面板顶靠视口,列表最多占满搜索行之下剩下的那一段;
+              宽屏由面板自己的高度上限压缩它。 */}
+          <CommandList className="max-h-[420px] min-h-0 p-[9px] max-sm:max-h-[calc(100dvh-44px-env(safe-area-inset-top))]">
             <CommandEmpty className="px-3 py-6 text-center text-md text-text-muted">没有匹配的页面</CommandEmpty>
             <CommandGroup heading="页面">
               {nav.map((item) => (
@@ -106,11 +108,11 @@ export function CommandPalette({
                     state.close();
                     void router.navigate({ to: item.to });
                   }}
-                  className="!gap-3 !rounded-[10px] !px-[13px] !py-[9px] !text-xl data-[selected=true]:!bg-primary data-[selected=true]:!font-semibold data-[selected=true]:!text-white data-[selected=true]:!shadow-accent-strong"
+                  className="group !gap-3 !rounded-[10px] !px-[13px] !py-[9px] !text-xl data-[selected=true]:!bg-primary data-[selected=true]:!font-semibold data-[selected=true]:!text-white data-[selected=true]:!shadow-accent-strong"
                   asChild
                 >
                   <Link to={item.to}>
-                    <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-fill text-text-secondary group-data-[selected=true]:bg-white/20">
+                    <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-fill text-text-secondary group-data-[selected=true]:bg-white/20 group-data-[selected=true]:text-white">
                       <item.icon className="size-[13px]" />
                     </span>
                     <span className="flex-1 truncate">{item.label}</span>
