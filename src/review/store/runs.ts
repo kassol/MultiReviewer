@@ -280,6 +280,7 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
    * 「本阶段每条 Finding Identity 的最新一行」那段 CTE(`stageHistory` / `relocationCandidates`
    * / `listRepoFindings` 共用)。折叠键与处置率同源(`identityKey`):承载它的那条评论,没有
    * 载体的退回「文件 + 指纹」。「已延续」的整条不出现——那处 Finding 已经交接到新位置。
+   * 因此先折叠再筛处置:反过来会让同一条上更早的那一行顶上来。
    */
   const latestPerIdentity = (columns: SQL, scopeCondition: SQL, extra: SQL | undefined): SQL =>
     sql`WITH scoped AS (
@@ -287,11 +288,12 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
             FROM ${finding} ${F}
             JOIN ${reviewRun} ${RUN} ON ${F.runId} = ${RUN.id}
            WHERE ${scopeCondition}
+        ),
+        latest AS (
+          SELECT DISTINCT ON (file, fp) * FROM scoped ORDER BY file, fp, id DESC
         )
-        SELECT s.* FROM scoped s
-         WHERE s.id = (SELECT MAX(latest.id) FROM scoped latest
-                        WHERE latest.file = s.file AND latest.fp = s.fp)
-           AND s.disposition <> 'continued'
+        SELECT s.* FROM latest s
+         WHERE s.disposition <> 'continued'
            ${extra ?? sql``}`;
 
   /**

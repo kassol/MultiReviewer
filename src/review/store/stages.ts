@@ -64,6 +64,24 @@ import {
 /** 一行 finding 属于哪条 Finding Identity。 */
 const FINDING_IDENTITY = identityKey(finding);
 
+/**
+ * 三个计数的口径:一条 Finding Identity 按它**最新一行**的处置落进哪一格。最新一行是
+ * 「已延续」的整条不占——位置已经交接,承接它的那条自己在数。阶段汇总与评审记录列表都从
+ * 这里出数:前者交进来的是折叠好的逐条处置,后者是 SQL 折叠后按处置归好的条数。
+ */
+function stageCounts(
+  latest: Iterable<{ disposition: Disposition; count: number }>,
+): StageListItem["counts"] {
+  const counts = { pending: 0, resolved: 0, fixed: 0 };
+  for (const { disposition, count } of latest) {
+    if (disposition === "continued") continue;
+    if (disposition === "fixed") counts.fixed += count;
+    else if (disposition === "resolved") counts.resolved += count;
+    else counts.pending += count;
+  }
+  return counts;
+}
+
 /** 两段阶段行 SELECT 里 range_review 与 review_run 的别名。 */
 const RR = alias(rangeReview, "rr");
 const LATEST_RUN = alias(reviewRun, "latest");
@@ -73,6 +91,9 @@ const ATTRIBUTION = alias(findingAttribution, "a");
 /** 阶段警示那条查询里审查轨迹与 Reviewer 结果的别名。 */
 const TRACE = alias(reviewTrace, "t");
 const OUTCOME = alias(reviewerOutcome, "o");
+
+/** pull request 阶段的标识。行查询与计数查询都要拼它,只写这一处。 */
+const PULL_STAGE_ID = sql`'pr:' || ${reviewRun.owner} || '/' || ${reviewRun.repo} || '/' || ${reviewRun.pullNumber}`;
 
 /** 阶段行查询回来的一行。两段 SELECT 的列名与顺序逐字对齐。 */
 type StageQueryRow = {
@@ -108,7 +129,7 @@ function pullStageSelect(filter: SQL): SQL {
   const { owner, repo, pullNumber, prState, id, startedAt, finishedAt } = reviewRun;
   return sql`SELECT DISTINCT ON (${owner}, ${repo}, ${pullNumber})
                     'pull-request' AS source,
-                    'pr:' || ${owner} || '/' || ${repo} || '/' || ${pullNumber} AS stage_id,
+                    ${PULL_STAGE_ID} AS stage_id,
                     ${owner}, ${repo}, ${pullNumber},
                     NULL::integer AS range_review_id, ${reviewRun.title},
                     CASE WHEN ${prState} = 'closed' THEN 'closed' ELSE 'active' END AS status,
@@ -330,6 +351,47 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
       });
     }
     return alerts;
+  };
+
+  /**
+   * 这一页每个阶段的三个计数,按阶段标识取。一条查询算完整页:逐行跑 `stageSummary` 会把
+   * 每个阶段的正文、归属与复核结论全拉回来,只为数三个数。
+   *
+   * 折叠与 `stageSummary` 同一回事:同一阶段里 `identityKey` 相同的归一条,取 id 最大的那
+   * 一行;一行落进哪一格由 `stageCounts` 说了算。没有 Finding 的阶段不在结果里。
+   */
+  const stageCountsById = async (
+    rows: readonly StageRowEntry[],
+  ): Promise<Map<string, StageListItem["counts"]>> => {
+    if (rows.length === 0) return new Map();
+    const latest = (
+      await orm.execute<{ stage_id: string; disposition: string; count: number }>(sql`
+        SELECT stage_id, disposition, COUNT(*) AS count
+          FROM (SELECT DISTINCT ON (stage_id, file, fp) stage_id, disposition
+                  FROM (SELECT CASE WHEN ${reviewRun.rangeReviewId} IS NULL THEN ${PULL_STAGE_ID}
+                                    ELSE 'range:' || ${reviewRun.rangeReviewId} END AS stage_id,
+                               ${finding.id}, ${finding.file}, ${finding.disposition},
+                               ${FINDING_IDENTITY} AS fp
+                          FROM ${finding}
+                          JOIN ${reviewRun} ON ${finding.runId} = ${reviewRun.id}
+                         WHERE ${sql.join(
+                           rows.map((row) => sql`(${stageScopeFilter(row.scope)})`),
+                           sql` OR `,
+                         )}) scoped
+                 ORDER BY stage_id, file, fp, id DESC) latest
+         GROUP BY stage_id, disposition`)
+    ).rows;
+    return new Map(
+      [...Map.groupBy(latest, (row) => row.stage_id)].map(([stageId, group]) => [
+        stageId,
+        stageCounts(
+          group.map((row) => ({
+            disposition: row.disposition as Disposition,
+            count: Number(row.count),
+          })),
+        ),
+      ]),
+    );
   };
 
   /**
@@ -699,12 +761,9 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
           a.id - b.id,
       );
 
-      const counts = { pending: 0, resolved: 0, fixed: 0 };
-      for (const item of findings) {
-        if (item.disposition === "fixed") counts.fixed += 1;
-        else if (item.disposition === "resolved") counts.resolved += 1;
-        else counts.pending += 1;
-      }
+      const counts = stageCounts(
+        identities.map((identity) => ({ disposition: latestOf(identity).disposition, count: 1 })),
+      );
 
       const timeline = new Map<number, StageTimelineEntry>(
         runRows.map((run) => [
@@ -820,17 +879,16 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
       const alerts = await stageRunAlerts(
         rows.map((row) => alertRunId(row.item)).filter((id) => id !== null),
       );
-      // 三个计数只为这一页算:每一行都要读一遍它整个阶段的 Finding。
-      const stages: StageListItem[] = [];
-      for (const row of rows) {
+      // 三个计数同样只为这一页算,也是一条查询。
+      const counts = await stageCountsById(rows);
+      return rows.map((row) => {
         const runId = alertRunId(row.item);
-        stages.push({
+        return {
           ...row.item,
-          counts: (await store().stageSummary(row.scope)).counts,
+          counts: counts.get(row.item.stageId) ?? stageCounts([]),
           latestRunAlert: runId === null ? null : alerts.get(runId) ?? null,
-        });
-      }
-      return stages;
+        };
+      });
     },
 
     async stageDetail(stageId): Promise<StageDetail | undefined> {
@@ -1007,7 +1065,8 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
 
     async dispositionStats(from, to) {
       // 接在共同的 identity 折叠之后:labeled 给每条 Identity 取它首次报出那一行的
-      // category(不进折叠键,跨轮改口不挪格,与时间窗归属同一轮)。
+      // category(不进折叠键,跨轮改口不挪格,与时间窗归属同一轮)。每条 Identity 的首行
+      // 一次扫完取出再接上:逐条回查 `src` 是平方级的,Finding 一多统计页就越来越慢。
       const rows = (
         await orm.execute<{
           owner: string;
@@ -1020,14 +1079,16 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
           unknown_open: number;
         }>(sql`
           ${STATS_IDENTITY_CTE},
+          first_reported AS (
+            SELECT owner, repo, pull_number, file, fp,
+                   (array_agg(category ORDER BY started_at, id))[1] AS category
+              FROM src
+             GROUP BY owner, repo, pull_number, file, fp
+          ),
           labeled AS (
-            SELECT identity.*,
-                   (SELECT s.category FROM src s
-                     WHERE s.owner = identity.owner
-                       AND s.repo = identity.repo AND s.pull_number = identity.pull_number
-                       AND s.file = identity.file AND s.fp = identity.fp
-                     ORDER BY s.started_at, s.id LIMIT 1) AS category
+            SELECT identity.*, first_reported.category
               FROM identity
+              JOIN first_reported USING (owner, repo, pull_number, file, fp)
           )
           SELECT owner, repo, category,
                  SUM(CASE WHEN disp = 3 THEN 1 ELSE 0 END) AS resolved,
