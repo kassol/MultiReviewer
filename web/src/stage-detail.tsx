@@ -785,7 +785,8 @@ function RerunAction({
       }}
     >
       <ThemedDialog.Trigger>
-        <Button variant="outline" color="gray" highContrast size={{ initial: "3", sm: "2" }} disabled={disabled}>
+        {/* 窄屏排第一格:「无需处理 N 条低等级项」要等汇总到了才出现,它插在前面会把这一颗推走。 */}
+        <Button variant="outline" color="gray" highContrast size={{ initial: "3", sm: "2" }} disabled={disabled} className="max-sm:-order-1">
           重跑
         </Button>
       </ThemedDialog.Trigger>
