@@ -140,9 +140,15 @@ function refreshRangeReview(queryClient: QueryClient): void {
  */
 export function CompleteAction({
   rangeReview,
+  stageName,
+  pending,
   disabled = false,
 }: {
   rangeReview: RangeReview;
+  /** 同一个仓库常有几个进行中的阶段,弹窗标题写名字才认得出收的是哪一个。 */
+  stageName: string;
+  /** 还有几条待处置,与页头的计数同源。 */
+  pending: number;
   /** 已经审查完成的阶段按钮留着但不可用(issue #176)。 */
   disabled?: boolean;
 }) {
@@ -177,14 +183,15 @@ export function CompleteAction({
             {complete.isPending ? "正在标记完成…" : "审查完成"}
           </Button>
         }
-        title={`将 ${rangeReview.owner}/${rangeReview.repo} 的当前范围审查标记为审查完成？`}
+        title={`将 ${rangeReview.owner}/${rangeReview.repo} 的范围审查「${stageName}」标记为审查完成？`}
         titleSize="4"
         titleMb="2"
         maxWidth="440px"
         description={
           <>
             {/* 中文句子之间不留空格:JSX 会把换行拼成一个空格,所以三句拼成一个字符串。 */}
-            {"承载 Finding 的 Forge pull request 将关闭，两个临时分支将删除，比较项将无法继续推进。" +
+            {(pending === 0 ? "" : `还有 ${pending} 条待处置。`) +
+              "承载 Finding 的 Forge pull request 将关闭，两个临时分支将删除，比较项将无法继续推进。" +
               "未处置 Finding 继续按未处置计入处置率；Finding、处置和备注均会保留。" +
               "后续可使用相同 base 发起新的范围审查。"}
           </>
@@ -213,7 +220,13 @@ export function CompleteAction({
  * 开、关、改任一项都只改状态:推进由定时检查在配置的检查时刻做,点开关不等于现在跑一轮
  * (CONTEXT.md 每日增量)。开着时按钮上直接写它跟的那条分支与「时刻 · 模式」(issue #315)。
  */
-export function DailyIncrementAction({ rangeReview }: { rangeReview: RangeReview }) {
+export function DailyIncrementAction({
+  rangeReview,
+  stageName,
+}: {
+  rangeReview: RangeReview;
+  stageName: string;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -250,7 +263,11 @@ export function DailyIncrementAction({ rangeReview }: { rangeReview: RangeReview
         </Button>
       </Dialog.Trigger>
       {open ? (
-        <DailyIncrementDialogContent rangeReview={rangeReview} onDone={() => setOpen(false)} />
+        <DailyIncrementDialogContent
+          rangeReview={rangeReview}
+          stageName={stageName}
+          onDone={() => setOpen(false)}
+        />
       ) : null}
     </Dialog.Root>
   );
@@ -270,9 +287,11 @@ export function DailyIncrementAction({ rangeReview }: { rangeReview: RangeReview
  */
 function DailyIncrementDialogContent({
   rangeReview,
+  stageName,
   onDone,
 }: {
   rangeReview: RangeReview;
+  stageName: string;
   onDone: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -314,8 +333,8 @@ function DailyIncrementDialogContent({
     <Dialog.Content aria-describedby={undefined} maxWidth="460px" size={{ initial: "2", sm: "3" }}>
       <Dialog.Title size="4" mb="2" className="pr-10">
         每日增量
-        <span className="ml-2 break-all text-md font-normal text-text-secondary">
-          {rangeReview.owner}/{rangeReview.repo}
+        <span className="ml-2 break-words text-md font-normal text-text-secondary">
+          {stageName} · {rangeReview.owner}/{rangeReview.repo}
         </span>
       </Dialog.Title>
       <Text as="p" size="2" color="gray">
@@ -366,6 +385,8 @@ function DailyIncrementDialogContent({
             type="time"
             required
             size={{ initial: "3", sm: "2" }}
+            // 触屏上外框的 44px 地板连着上下各 1px 边,里面那个输入只剩 42px。
+            className="pointer-coarse:min-h-11.5!"
             value={time}
             onChange={(event) => {
               setError(null);
@@ -441,10 +462,12 @@ function DailyIncrementDialogContent({
  */
 export function AdvanceAction({
   rangeReview,
+  stageName,
   disabled = false,
   onAdvanced,
 }: {
   rangeReview: RangeReview;
+  stageName: string;
   /** 已经审查完成的阶段按钮留着但不可用(issue #176)。 */
   disabled?: boolean;
   /** 推进成功后通知外层:新一轮要过一会才建出来,页面据此续查。 */
@@ -466,6 +489,7 @@ export function AdvanceAction({
       {open ? (
         <AdvanceDialogContent
           rangeReview={rangeReview}
+          stageName={stageName}
           onAdvanced={() => {
             setOpen(false);
             onAdvanced?.();
@@ -493,9 +517,11 @@ export function AdvanceAction({
  */
 function AdvanceDialogContent({
   rangeReview,
+  stageName,
   onAdvanced,
 }: {
   rangeReview: RangeReview;
+  stageName: string;
   onAdvanced: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -545,8 +571,8 @@ function AdvanceDialogContent({
           {/* 仓库名放在同一个标题里:Heading 与 Text 各带 leading-trim 伪元素,分成两个元素做 baseline 对齐会错位。 */}
           <Dialog.Title size="4" mb="0" className="pr-10">
             增量评审
-            <span className="ml-2 break-all text-md font-normal text-text-secondary">
-              {rangeReview.owner}/{rangeReview.repo}
+            <span className="ml-2 break-words text-md font-normal text-text-secondary">
+              {stageName} · {rangeReview.owner}/{rangeReview.repo}
             </span>
           </Dialog.Title>
         </div>

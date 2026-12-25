@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { HLJSApi } from "highlight.js";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   CheckCircledIcon,
@@ -108,6 +108,9 @@ async function disposeRequest(input: {
     note === "" ? {} : { note },
   );
 }
+
+/** 面板处置写成了的那一刻告诉外层:卡片可能就此离开列表,列表要先记下焦点在不在它身上。 */
+export type DisposedHandler = (id: number, disposition: "resolved" | "unresolved") => void;
 
 const GUTTER_TINT = { add: "bg-success-tint", del: "bg-danger-tint", context: "" } as const;
 const CODE_TINT = { add: "bg-success-tint/50", del: "bg-danger-tint/50", context: "" } as const;
@@ -338,6 +341,7 @@ export function FindingRow({
   finding,
   canDispose,
   assign,
+  onDisposed,
   heading = true,
   brief,
 }: {
@@ -345,6 +349,7 @@ export function FindingRow({
   canDispose: boolean;
   /** 有 `finding:assign` 权限时给;不给时只显示已指派给谁。 */
   assign?: AssignControl;
+  onDisposed?: DisposedHandler;
   /** 徽章与标题由卡片自己画。阶段列表的卡头已经画了这两样,那里传 false。 */
   heading?: boolean;
   /** 复制给 AI 时附带的场景信息(那一轮的 head),由调用页从阶段汇总的时间线里取。 */
@@ -356,9 +361,24 @@ export function FindingRow({
   // 人工与自动两档都是已处置:划掉正文、给撤回动作。区别只在下面那行署名上。
   const autoDisposed = finding.disposition === "fixed";
   const resolved = findingDisposed(finding);
+  /*
+   * 确认与取消那两颗键随填原因那一段一起消失,焦点会掉到 body(侧滑里是掉到浮层容器):收起
+   * 之后还给「无需处理 / 撤回」那一颗。焦点此刻已经在别处的不抢。
+   */
+  const disposeButton = useRef<HTMLButtonElement>(null);
+  const [collapsed, setCollapsed] = useState(0);
+  useEffect(() => {
+    if (collapsed === 0) return;
+    const button = disposeButton.current;
+    if (button !== null && (document.activeElement?.contains(button) ?? true)) {
+      button.focus({ preventScroll: true });
+    }
+  }, [collapsed]);
   const dispose = useMutation({
     mutationFn: disposeRequest,
-    onSuccess: () => {
+    onSuccess: (_result, { id, disposition }) => {
+      onDisposed?.(id, disposition);
+      setCollapsed((count) => count + 1);
       setComposing(false);
       setNote("");
       // 评审记录列表的行上带阶段汇总三个数,阶段页另读阶段汇总与打开的那一轮,处置改
@@ -521,7 +541,7 @@ export function FindingRow({
                       color="gray"
                       size={{ initial: "3", sm: "1" }}
                       highContrast
-                      onClick={() => { setComposing(false); setNote(""); }}
+                      onClick={() => { setComposing(false); setNote(""); setCollapsed((count) => count + 1); }}
                       aria-label={`取消标记 ${finding.file}:${finding.line} 的 Finding 为无需处理`}
                     >
                       取消
@@ -533,6 +553,7 @@ export function FindingRow({
                     {canDispose ? (
                       resolved ? (
                         <Button
+                          ref={disposeButton}
                           variant="soft"
                           color="gray"
                           size={{ initial: "3", sm: "1" }}
@@ -545,6 +566,7 @@ export function FindingRow({
                         </Button>
                       ) : (
                         <Button
+                          ref={disposeButton}
                           variant="soft"
                           color="gray"
                           size={{ initial: "3", sm: "1" }}
@@ -694,8 +716,10 @@ function FindingCells({
  * 整个文件的 diff 一次全渲染,渲染成本按 hunk 隔离:每个 hunk 自成一张表,屏幕外的那些
  * 由浏览器跳过布局与绘制(`content-visibility: auto`)。当条 Finding 所在的那一个不跳过,
  * 它那一行滚到视野正中的落点才准确。
+ *
+ * `memo`:一个大文件上千行,换一条时页面会重渲染好几遍,而 diff 只该跟着焦点那一格重画一次。
  */
-export function FilePatch({
+export const FilePatch = memo(function FilePatch({
   runId,
   path,
   findings,
@@ -942,4 +966,4 @@ export function FilePatch({
       )}
     </div>
   );
-}
+});
