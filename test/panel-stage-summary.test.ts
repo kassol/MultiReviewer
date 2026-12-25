@@ -627,6 +627,62 @@ test("阶段汇总的时间线:每轮的新报出 / 折叠 / 已修复 / 已延�
   );
 });
 
+test("阶段汇总的漏给结论按由来分三档逐模型计数,没有由来的旧行算漏复核", async () => {
+  const h = await startPanelHarness();
+  const store = openStore(h.db.url);
+  const pull = { owner: HARNESS_PR.owner, repo: HARNESS_PR.repo, pullNumber: HARNESS_PR.number };
+  const spot = (fingerprint: string): SeedFinding => ({
+    file: `src/${fingerprint}.ts`,
+    line: 1,
+    fingerprint,
+    commentId: `c-${fingerprint}`,
+  });
+  const run1 = await seedRun(
+    store,
+    { ...pull, headSha: "sha-1", startedAt: "2026-08-20T01:00:00.000Z" },
+    [spot("a"), spot("b")],
+  );
+  const a = await findingId(store, run1, "a");
+  const b = await findingId(store, run1, "b");
+  // 同一条上几个模型的由来各不相同;`b` 有一个模型给了结论。
+  const missing = (model: string, id: number) =>
+    ({ model, findingId: id, verdict: "unclear", missing: true }) as const;
+  await seedRun(
+    store,
+    { ...pull, headSha: "sha-2", startedAt: "2026-08-20T02:00:00.000Z" },
+    [],
+    [
+      missing("batch", a),
+      missing("uncovered", a),
+      missing("legacy", a),
+      missing("silent", a),
+      missing("batch", b),
+      { model: "silent", findingId: b, verdict: "fixed" },
+    ],
+  );
+  await withTestDb(h.db.url, async (sql) => {
+    await sql(`UPDATE finding_verdict SET missing_reason = CASE model
+                 WHEN 'batch' THEN 'batch-failed' WHEN 'uncovered' THEN 'no-batch' END
+                WHERE model IN ('batch', 'uncovered', 'legacy')`);
+  });
+
+  const body = await summaryOf(
+    h,
+    `owner=${pull.owner}&repo=${pull.repo}&pullNumber=${pull.pullNumber}`,
+  );
+  assert.deepEqual(
+    body.timeline.map((entry) => [
+      entry.missedVerdicts,
+      entry.batchFailedVerdicts,
+      entry.uncoveredVerdicts,
+    ]),
+    [
+      [0, 0, 0],
+      [2, 2, 1],
+    ],
+  );
+});
+
 /** 每一轮的「已修复」条数都等于 `fixedRunId` 指着它的条数:时间线上点那个数筛的就是它们。 */
 function assertFixedMatchesTimeline(body: SummaryBody): void {
   for (const entry of body.timeline) {
