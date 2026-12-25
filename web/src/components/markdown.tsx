@@ -1,19 +1,86 @@
-import { CheckCircledIcon, CircleIcon } from "@radix-ui/react-icons";
+import {
+  CheckCircledIcon,
+  CheckIcon,
+  CircleIcon,
+  CopyIcon,
+  Cross2Icon,
+} from "@radix-ui/react-icons";
+import { IconButton } from "@radix-ui/themes";
 import { memo, type ComponentProps } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { MermaidDiagram } from "@/components/mermaid-diagram";
+import { useCopyFeedback } from "@/lib/use-copy-feedback";
 import { cn } from "@/lib/utils";
 
-/** ```mermaid 围栏的源码;其余围栏返回 null,照旧当代码块渲染。 */
-function mermaidSource(node: ExtraProps["node"]): string | null {
+/** 一个围栏的源码原文与它是不是 ```mermaid。空围栏没有文字子节点,`text` 即空串。 */
+function fenceSource(node: ExtraProps["node"]): { text: string; mermaid: boolean } {
   const fence = node?.children[0];
-  if (fence === undefined || fence.type !== "element" || fence.tagName !== "code") return null;
+  if (fence === undefined || fence.type !== "element" || fence.tagName !== "code") {
+    return { text: "", mermaid: false };
+  }
   const names = fence.properties["className"];
-  if (!Array.isArray(names) || !names.includes("language-mermaid")) return null;
   const text = fence.children[0];
-  return text === undefined || text.type !== "text" ? null : text.value;
+  return {
+    text: text?.type === "text" ? text.value : "",
+    mermaid: Array.isArray(names) && names.includes("language-mermaid"),
+  };
+}
+
+/**
+ * 代码块与它的复制键。指针设备上键浮在右上角、指到才显,实底——代码会从它下面横向滚过;触屏
+ * 与代码左右并排、常显:单行代码块只有约 41px 高,44px 的键叠上去会盖住整行。
+ */
+function CodeBlock({
+  source,
+  article,
+  className,
+  ...props
+}: ComponentProps<"pre"> & { source: string; article: boolean }) {
+  const { copied, failed, copy } = useCopyFeedback({ resetFailed: true });
+  // 语法树里的源码总带着末尾那个换行,它是围栏的一部分,不是代码的。
+  const code = source.replace(/\n$/, "");
+  const Icon = copied ? CheckIcon : failed ? Cross2Icon : CopyIcon;
+  return (
+    <div className="group/code relative my-2 rounded-lg border border-line bg-sunken first:mt-0 last:mb-0 pointer-coarse:flex pointer-coarse:items-start">
+      <pre
+        {...props}
+        className={cn(
+          "min-w-0 flex-1 overflow-x-auto font-mono text-xs",
+          // 围栏里的 code 由外层画底:行内 code 那套灰底、内边距与缩小的字号在这里清掉。不按
+          // `language-` 前缀认围栏——没写语言的围栏没有它,每一行会各套一块灰底。
+          "[&>code]:rounded-none [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[length:inherit]",
+          article ? "p-4" : "p-3",
+          className,
+        )}
+      />
+      {code === "" ? null : (
+        <>
+          <IconButton
+            type="button"
+            size="1"
+            variant="soft"
+            color={copied ? "green" : failed ? "red" : "gray"}
+            aria-label={copied ? "已复制" : failed ? "复制失败" : "复制代码"}
+            className={cn(
+              "shrink-0 pointer-coarse:bg-transparent",
+              "pointer-fine:absolute pointer-fine:top-1.5 pointer-fine:right-1.5 pointer-fine:border pointer-fine:border-card-line pointer-fine:bg-surface pointer-fine:shadow-control pointer-fine:transition-opacity pointer-fine:hover:brightness-95",
+              copied || failed
+                ? null
+                : "pointer-fine:opacity-0 pointer-fine:group-focus-within/code:opacity-100 pointer-fine:group-hover/code:opacity-100",
+            )}
+            onClick={() => void copy(code)}
+          >
+            <Icon aria-hidden />
+          </IconButton>
+          <span role="status" className="sr-only">
+            {copied ? "已复制" : failed ? "复制失败" : ""}
+          </span>
+        </>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -23,13 +90,6 @@ function mermaidSource(node: ExtraProps["node"]): string | null {
  */
 function markdownComponents(size: "chat" | "article"): Components {
   const article = size === "article";
-  const fence = cn(
-    "my-2 overflow-x-auto rounded-lg border border-line bg-sunken font-mono text-xs first:mt-0 last:mb-0",
-    // 围栏里的 code 由 pre 画底:行内 code 那套灰底、内边距与缩小的字号在这里清掉。不按
-    // `language-` 前缀认围栏——没写语言的围栏没有它,每一行会各套一块灰底。
-    "[&>code]:rounded-none [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-[length:inherit]",
-    article ? "p-4" : "p-3",
-  );
   return {
     p: ({ node: _node, className, ...props }) => (
       <p
@@ -147,12 +207,12 @@ function markdownComponents(size: "chat" | "article"): Components {
     hr: ({ node: _node, className, ...props }) => (
       <hr {...props} className={cn("my-3 border-line", className)} />
     ),
-    pre: ({ node, className, ...props }) => {
-      const fenceEl = <pre {...props} className={cn(fence, className)} />;
-      const source = mermaidSource(node);
-      return source === null ? fenceEl : <MermaidDiagram code={source} source={fenceEl} />;
+    pre: ({ node, ...props }) => {
+      const { text, mermaid } = fenceSource(node);
+      const block = <CodeBlock {...props} source={text} article={article} />;
+      return mermaid && text !== "" ? <MermaidDiagram code={text} source={block} /> : block;
     },
-    // 行内 code 套灰底;围栏里的那一份由上面 `fence` 清掉。
+    // 行内 code 套灰底;围栏里的那一份由上面 `CodeBlock` 清掉。
     code: ({ node: _node, className, ...props }: ComponentProps<"code"> & { node?: unknown }) => (
       <code
         {...props}
