@@ -680,6 +680,21 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
         }
       }
 
+      // 哪一轮修好了哪一条:合成规则与 `run.ts` 的 `fixedFindingIds` 同源——一轮里全部结论
+      // 都判已修才是已修。修好之后又被报出、再次修好的取最后那一轮。
+      const allFixed = new Map<string, { runId: number; findingId: number; fixed: boolean }>();
+      for (const row of verdictRows) {
+        const key = `${row.run_id}\n${row.finding_id}`;
+        const fixed = (allFixed.get(key)?.fixed ?? true) && row.verdict === "fixed";
+        allFixed.set(key, { runId: row.run_id, findingId: row.finding_id, fixed });
+      }
+      const fixedRunOf = new Map<Identity, number>();
+      for (const { runId, findingId, fixed } of allFixed.values()) {
+        const identity = identityOfRow.get(findingId);
+        if (!fixed || identity === undefined) continue;
+        fixedRunOf.set(identity, Math.max(fixedRunOf.get(identity) ?? runId, runId));
+      }
+
       const startedAt = new Map(runRows.map((run) => [run.id, run.started_at] as const));
       const findings: StageSummaryFinding[] = identities
         .filter((identity) => latestOf(identity).disposition !== "continued")
@@ -709,6 +724,9 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
             attributions: said,
             carried: carried.get(latest.id) ?? [],
             disposition: latest.disposition as Exclude<Disposition, "continued">,
+            // 只认此刻仍记着「已修复」的:写 Forge 没成或人事后改回来的不算哪一轮修好的。
+            fixedRunId:
+              latest.disposition === "fixed" ? (fixedRunOf.get(identity) ?? null) : null,
             placement: row.placement as FindingPlacement,
             commentId: row.comment_id,
             commentHtmlUrl: latest.commentHtmlUrl,
@@ -812,17 +830,12 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
           else entry.reported += 1;
         }
       }
-      // 本轮的自动处置:合成规则与 `run.ts` 的 `fixedFindingIds` 同源——全部结论都判
-      // 已修才是已修。落到「已修复」上的才计数,写 Forge 没成或人事后改回来的不算。
-      const nowFixed = new Set(
-        identities
-          .filter((identity) => latestOf(identity).disposition === "fixed")
-          .flatMap((identity) => identity.rows.map((row) => row.id)),
-      );
-      const allFixed = new Map<string, boolean>();
+      // 本轮的自动处置按 `fixedRunId` 数:时间线上点这个数筛出来的就是这几条。
+      for (const item of findings) {
+        if (item.fixedRunId !== null) timeline.get(item.fixedRunId)!.fixed += 1;
+      }
       for (const row of verdictRows) {
-        const runId = row.run_id;
-        const entry = timeline.get(runId);
+        const entry = timeline.get(row.run_id);
         if (entry === undefined) continue;
         // 没给结论的按由来分三档(issue #412、#413)。升级前的行没有由来这一列,归进
         // 漏复核——那正是它当初被数进去的那一档,旧轮次因此只显示一个总数。
@@ -832,14 +845,6 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
           else if (reason === "no-batch") entry.uncoveredVerdicts += 1;
           else entry.missedVerdicts += 1;
         }
-        const key = `${runId}\n${row.finding_id}`;
-        allFixed.set(key, (allFixed.get(key) ?? true) && row.verdict === "fixed");
-      }
-      for (const [key, fixed] of allFixed) {
-        if (!fixed) continue;
-        const [runIdText, findingIdText] = key.split("\n") as [string, string];
-        if (!nowFixed.has(Number(findingIdText))) continue;
-        timeline.get(Number(runIdText))!.fixed += 1;
       }
 
       return { findings, counts, timeline: [...timeline.values()], rootCauseGroups };
