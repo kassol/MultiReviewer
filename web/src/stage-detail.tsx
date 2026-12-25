@@ -676,9 +676,15 @@ function DisposeBelowThresholdAction({
           highContrast
           size={{ initial: "3", sm: "2" }}
           disabled={targets.length === 0 || dispose.isPending}
+          aria-label={`无需处理 ${targets.length} 条低等级项`}
         >
           {/* 按钮只说动作与条数;「低于最低报告等级」这层规则留给弹窗标题与说明讲。 */}
-          {`无需处理 ${targets.length} 条低等级项`}
+          <span>
+            {`无需处理 ${targets.length} 条`}
+            {/* `md` 以下只说条数:手机上半行装不下整句,会折成两行顶满键高;640px 上五颗键会被它
+                挤出第二排。 */}
+            <span className="max-md:hidden">低等级项</span>
+          </span>
         </Button>
       }
       title={`把这个阶段里 ${targets.length} 条低于最低报告等级的未处置项一次标记为无需处理？`}
