@@ -368,7 +368,7 @@ store 没有 `close`,池由 `closeStorePools()` 关(服务退出一次、测试�
 
 - 2026-12-25: **评审链路省耗**。分批那一轮的提示不再要求先跑全范围 `--stat`(线上它每批顶满 10 万字符,约占 gpt 用量三成),`git-tool.ts` 超长时的提示改成按路径收窄;`retry` 改 500 ms 起、12 次;复核结论不是仍在、或行号小于 1 的位置按没给处理;只复核按本批未处置历史条数从多到少取批,续跑同律,批次序号与冻结计划不变。`run_aborted` 因此多一格 `remaining`。
 
-- 2026-12-25: **接口小改**。`POST /users` 多收可选 `roleId`,与建用户同一笔写入;它与 `PUT /users/:username` 指向不存在的角色时都回 404「角色不存在」(后者原先是空的 500),由外键判、失败后才回头看。读会话的 `wrote.tickets` 多一格 `specId`。阶段汇总每条 Finding 多一格 `fixedRunId`(此刻是「已修复」时,取复核全部判已修的最后一轮),时间线的 `fixed` 改为数它:几轮都判过已修的只算最后一轮,旧轮次的数可能因此变小。
+- 2026-12-25: **接口小改**。`POST /users` 多收可选 `roleId`,与建用户同一笔写入;它与 `PUT /users/:username` 指向不存在的角色时都回 404「角色不存在」(后者原先是空的 500),由外键判、失败后才回头看。用户与仓库分配在同一个事务里写,任一失败整笔不落;仓库不存在回 404「仓库不存在」,原先会误报重名而用户已经建成。读会话的 `wrote.tickets` 多一格 `specId`。阶段汇总每条 Finding 多一格 `fixedRunId`(此刻是「已修复」时,取复核全部判已修的最后一轮),时间线的 `fixed` 改为数它:几轮都判过已修的只算最后一轮,旧轮次的数可能因此变小。
 
 - 2026-12-22: **Pi 1.4.0 → 1.11.0、pi-subagents 0.82.1 → 0.91.0**(调研见 `docs/research/pi-upgrade-2026-12-22.md`)。上游把子代理工具拆成多件,会话仍只放行 `subagent`、一回合派一个;`pinSubagentCall` 改成新参数形状,`options` 整份由我们写;报告一律换成 `finalOutput`;天花板只按会话 id 登记;扩展按入口文件加载,它自带的 skill 不进会话。`gatewayCompat` 多剥 `allowedFallbackModels`。`cacheWarming: "off"` 写死。同批:四条链路不再信任被审仓库的项目设置,`env.ts` 不再传 `MULTIREVIEWER_*` 与带用户信息的 URL,子会话记录落私有 agentDir。
 
