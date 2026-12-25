@@ -534,17 +534,30 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
           group.map(carriedAttribution),
         ]),
       );
+      // 复核结论按「轮次 × 模型 × 未处置历史」落行,一个长阶段能有几万行,而这里只问两件事:
+      // 哪一轮全部判已修、每一轮各有几条没给结论。在库里按轮次与 Finding 归并,两件都不沾
+      // 的不取回来。
+      const allFixed = sql<boolean>`bool_and(${findingVerdict.verdict} = 'fixed')`;
+      const missingCount = (reason: SQL): SQL<number> =>
+        sql<number>`COUNT(*) FILTER (WHERE ${findingVerdict.missing} AND ${reason})`;
       const verdictRows = await orm
         .select({
           run_id: findingVerdict.runId,
           finding_id: findingVerdict.findingId,
-          verdict: findingVerdict.verdict,
-          missing: findingVerdict.missing,
-          missing_reason: findingVerdict.missingReason,
+          fixed: allFixed,
+          // 没给结论的按由来分三档(issue #412、#413)。升级前的行没有由来这一列,归进
+          // 漏复核——那正是它当初被数进去的那一档,旧轮次因此只显示一个总数。
+          batch_failed: missingCount(sql`${findingVerdict.missingReason} = 'batch-failed'`),
+          uncovered: missingCount(sql`${findingVerdict.missingReason} = 'no-batch'`),
+          missed: missingCount(
+            sql`COALESCE(${findingVerdict.missingReason}, '') NOT IN ('batch-failed', 'no-batch')`,
+          ),
         })
         .from(findingVerdict)
         .innerJoin(reviewRun, eq(findingVerdict.runId, reviewRun.id))
-        .where(where);
+        .where(where)
+        .groupBy(findingVerdict.runId, findingVerdict.findingId)
+        .having(sql`${allFixed} OR bool_or(${findingVerdict.missing})`);
 
       const models = new Map<number, string[]>();
       const attributions = new Map<number, RecordedFindingAttribution[]>();
@@ -682,17 +695,11 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
 
       // 哪一轮修好了哪一条:合成规则与 `run.ts` 的 `fixedFindingIds` 同源——一轮里全部结论
       // 都判已修才是已修。修好之后又被报出、再次修好的取最后那一轮。
-      const allFixed = new Map<string, { runId: number; findingId: number; fixed: boolean }>();
-      for (const row of verdictRows) {
-        const key = `${row.run_id}\n${row.finding_id}`;
-        const fixed = (allFixed.get(key)?.fixed ?? true) && row.verdict === "fixed";
-        allFixed.set(key, { runId: row.run_id, findingId: row.finding_id, fixed });
-      }
       const fixedRunOf = new Map<Identity, number>();
-      for (const { runId, findingId, fixed } of allFixed.values()) {
-        const identity = identityOfRow.get(findingId);
-        if (!fixed || identity === undefined) continue;
-        fixedRunOf.set(identity, Math.max(fixedRunOf.get(identity) ?? runId, runId));
+      for (const row of verdictRows) {
+        const identity = identityOfRow.get(row.finding_id);
+        if (!row.fixed || identity === undefined) continue;
+        fixedRunOf.set(identity, Math.max(fixedRunOf.get(identity) ?? row.run_id, row.run_id));
       }
 
       const startedAt = new Map(runRows.map((run) => [run.id, run.started_at] as const));
@@ -837,14 +844,9 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
       for (const row of verdictRows) {
         const entry = timeline.get(row.run_id);
         if (entry === undefined) continue;
-        // 没给结论的按由来分三档(issue #412、#413)。升级前的行没有由来这一列,归进
-        // 漏复核——那正是它当初被数进去的那一档,旧轮次因此只显示一个总数。
-        if (Number(row.missing) === 1) {
-          const reason = row.missing_reason;
-          if (reason === "batch-failed") entry.batchFailedVerdicts += 1;
-          else if (reason === "no-batch") entry.uncoveredVerdicts += 1;
-          else entry.missedVerdicts += 1;
-        }
+        entry.batchFailedVerdicts += row.batch_failed;
+        entry.uncoveredVerdicts += row.uncovered;
+        entry.missedVerdicts += row.missed;
       }
 
       return { findings, counts, timeline: [...timeline.values()], rootCauseGroups };
