@@ -8,11 +8,14 @@ import { Collapsible } from "radix-ui";
 
 import { CommitChip } from "@/components/commit-chip";
 import { EmptyState } from "@/components/empty-state";
+import { FilterField } from "@/components/filter-field";
 import { HelpTooltip } from "@/components/help-tooltip";
+import { Statement } from "@/components/statement";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { TAB_TRIGGER } from "@/components/tab-trigger";
 import { AuxiliaryModelLine } from "@/components/auxiliary-model-line";
+import { filterRules, isFiltering, toggleVisible, type RuleFilterFields } from "@/lib/rule-filter";
 
 import { fetchJson, send } from "./api.ts";
 import { useAuxiliaryModel } from "./auxiliary-model.ts";
@@ -156,8 +159,11 @@ function useRuleEdits(basePath: string, onSuccess: () => void) {
  * `all` 为真即当前这一组全部勾上——它是**推出来的**,不另存一份状态,否则列表变化时
  * 两份状态会各说各话。全选那一颗按 `some && !all` 显示 indeterminate(`web/AGENTS.md`
  * 的批量规范)。
+ *
+ * `visible` 是筛选之后还看得见的那些:全选与批量动作只认它们,勾过而被筛掉的留着勾、不
+ * 参与——人不该替自己看不见的条目做决定。重来的判据仍看 `ids`,敲一个字不丢勾选。
  */
-function useSelection(ids: readonly number[], defaultAll: boolean) {
+function useSelection(ids: readonly number[], visible: readonly number[], defaultAll: boolean) {
   const key = ids.join(",");
   const [picked, setPicked] = useState<Set<number>>(() => new Set(defaultAll ? ids : []));
   // 列表换了就按默认重来:上一次勾的那些标识可能已经不在队列里了。
@@ -173,16 +179,17 @@ function useSelection(ids: readonly number[], defaultAll: boolean) {
       return next;
     });
   };
-  const all = ids.length > 0 && ids.every((id) => picked.has(id));
-  const some = ids.some((id) => picked.has(id));
+  const all = visible.length > 0 && visible.every((id) => picked.has(id));
+  const some = visible.some((id) => picked.has(id));
   return {
     picked,
     /** 按列表顺序给出勾选的那些:请求里的次序因此与人看到的一致。 */
-    selected: ids.filter((id) => picked.has(id)),
+    selected: visible.filter((id) => picked.has(id)),
     toggle,
     /** 全选那一颗的状态:全勾 / 部分勾 / 一条不勾。 */
     headState: all ? true : some ? ("indeterminate" as const) : false,
-    toggleAll: (on: boolean): void => setPicked(new Set(on ? ids : [])),
+    toggleAll: (on: boolean): void =>
+      setPicked((current) => toggleVisible(current, visible, on)),
   };
 }
 
@@ -223,7 +230,7 @@ type DialogTab = "entries" | "proposals" | "intents" | "exploration";
 type KnowledgeRef = { kind: "proposal" | "rule" | "draft"; id: number };
 
 /** 这三样各在哪个 tab 上。 */
-const REF_TAB: Record<KnowledgeRef["kind"], DialogTab> = {
+const REF_TAB: Record<KnowledgeRef["kind"], FilterTab> = {
   proposal: "proposals",
   rule: "entries",
   draft: "exploration",
@@ -235,6 +242,61 @@ const CARD_ID_PREFIX: Record<KnowledgeRef["kind"], string> = {
   rule: "rule-entry-card-",
   draft: "rule-draft-card-",
 };
+
+/** 有筛选框的那三个 tab。 */
+type FilterTab = Exclude<DialogTab, "intents">;
+
+/** 生效条目、已废止条目与草案条目露给筛选的那几格。 */
+function ruleFields(rule: ReviewRule): RuleFilterFields {
+  return {
+    statement: rule.statement,
+    scope: rule.scope,
+    sources: [SOURCE_LABEL[rule.origin] ?? rule.origin],
+  };
+}
+
+/** 提案露给筛选的那几格:出处即它的附注全体(CONTEXT.md),备注与依据一起匹配。 */
+function proposalFields(proposal: RuleProposal): RuleFilterFields {
+  return {
+    statement: proposal.statement,
+    scope: proposal.scope,
+    sources: proposal.sources.flatMap((entry) => [
+      SOURCE_LABEL[entry.origin] ?? entry.origin,
+      entry.note ?? "",
+      entry.evidence ?? "",
+    ]),
+  };
+}
+
+/**
+ * 三个 tab 共用的筛选框。门槛与产品知识相同:五条以内扫一眼就完了。正在筛时不管剩几条
+ * 都留着——裁决到五条以内时框要是消失,剩下的就被一个看不见的词挡着。
+ */
+function RuleFilter({
+  label,
+  value,
+  onChange,
+  matched,
+  total,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  matched: number;
+  total: number;
+}) {
+  if (total <= 5 && value === "") return null;
+  return (
+    <FilterField
+      label={label}
+      placeholder="筛选陈述、作用范围与出处"
+      value={value}
+      onChange={onChange}
+      matched={isFiltering(value) ? matched : null}
+      total={total}
+    />
+  );
+}
 
 function RuleSetDialogContent({
   repo,
@@ -255,6 +317,14 @@ function RuleSetDialogContent({
   /** 就地展开意图框的那条生效条目(issue #297)。一次只展开一条:两张框同时开着人分不清
       写的是哪一条。 */
   const [rewritingRule, setRewritingRule] = useState<number | null>(null);
+  /** 三个 tab 各自的筛选词。放在弹窗这一层:tab 的内容切走即卸载,而弹窗关掉时一起清空。 */
+  const [filters, setFilters] = useState<Record<FilterTab, string>>({
+    entries: "",
+    proposals: "",
+    exploration: "",
+  });
+  const setFilter = (key: FilterTab, value: string): void =>
+    setFilters((current) => ({ ...current, [key]: value }));
   const ruleSet = useQuery({
     queryKey: ["repo-rules", repo.repoId],
     queryFn: () => fetchJson<RuleSet>(`/repos/${repo.repoId}/rules`),
@@ -270,14 +340,17 @@ function RuleSetDialogContent({
   const reload = (): void => {
     void queryClient.invalidateQueries({ queryKey: ["repo-rules", repo.repoId] });
   };
-  // 从意图行点过来时滚到那张卡片,三档同一段:切 tab 与记下目标在同一次渲染里,那一段
-  // 内容因此已经挂上。按 `shown` 变化滚而不按渲染滚——有意图在跑时这个弹窗每五秒重读
+  // 从意图行点过来时滚到那张卡片,三档同一段。切 tab 与记下目标虽在同一次渲染里,Radix 的
+  // tab 内容却要再过一次渲染才挂上,副作用跑到时卡片还不在,因此等到下一帧再找。按 `shown` 变化滚而不按渲染滚——有意图在跑时这个弹窗每五秒重读
   // 一次,每次都滚会把人拽走。
   useEffect(() => {
     if (shown === null) return;
-    document
-      .getElementById(`${CARD_ID_PREFIX[shown.kind]}${shown.id}`)
-      ?.scrollIntoView({ block: "center" });
+    const frame = requestAnimationFrame(() => {
+      document
+        .getElementById(`${CARD_ID_PREFIX[shown.kind]}${shown.id}`)
+        ?.scrollIntoView({ block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [shown]);
 
   // 直接废止一条条目:推进一个知识集版本,回来重读这一份知识集。
@@ -323,6 +396,22 @@ function RuleSetDialogContent({
   });
 
   const data = ruleSet.data;
+  const shownRules = filterRules(data?.rules ?? [], filters.entries, ruleFields);
+  const shownRetired = filterRules(data?.retired ?? [], filters.entries, ruleFields);
+
+  /** 从意图行去看一条:它被那个 tab 的筛选挡着时先清空筛选,不然没有卡片可滚。 */
+  const show = (ref: KnowledgeRef): void => {
+    if (data !== undefined) {
+      const reachable = {
+        rule: shownRules,
+        proposal: filterRules(data.proposals, filters.proposals, proposalFields),
+        draft: filterRules(data.draft, filters.exploration, ruleFields),
+      }[ref.kind].some((row) => row.id === ref.id);
+      if (!reachable) setFilter(REF_TAB[ref.kind], "");
+    }
+    setPickedTab(REF_TAB[ref.kind]);
+    setShown(ref);
+  };
   const pendingCount = data?.proposals.filter((row) => row.state === "pending").length ?? 0;
   // 要人处理的意图(issue #317):运行中与失败。修订意图 tab 的徽章只数这些。
   const openIntents = data?.intents.filter((intent) => intent.state !== "completed") ?? [];
@@ -477,20 +566,30 @@ function RuleSetDialogContent({
               ) : null}
 
               <div className="flex flex-col gap-3.5">
+                <RuleFilter
+                  label="筛选知识条目"
+                  value={filters.entries}
+                  onChange={(value) => setFilter("entries", value)}
+                  matched={shownRules.length + shownRetired.length}
+                  total={data.rules.length + data.retired.length}
+                />
+                {data.rules.length > 0 && shownRules.length === 0 ? (
+                  <EmptyState title="没有匹配的生效条目。" description="换个词，或清空筛选。" />
+                ) : null}
                 {/* 生效条目只按两型分段(ADR 0020),与修订提案区同一套语法。 */}
-                {data.rules.some((entry) => entry.type === "rule") ? (
+                {shownRules.some((entry) => entry.type === "rule") ? (
             <section className="flex flex-col gap-2">
               <div className="flex items-center gap-1">
                 <h3 className="text-xs font-semibold text-text-muted">
                   {TYPE_LABEL.rule}
                   <span className="ml-1.5 font-normal">
-                    {data.rules.filter((entry) => entry.type === "rule").length}
+                    {shownRules.filter((entry) => entry.type === "rule").length}
                   </span>
                 </h3>
                 <HelpTooltip content="评审规则说的是代码应当怎样,违反它即是一条 Finding。" />
               </div>
               <ul className="overflow-hidden rounded-lg border border-card-line">
-                {data.rules
+                {shownRules
                   .filter((entry) => entry.type === "rule")
                   .map((entry) => (
                     <EntryCard
@@ -515,19 +614,19 @@ function RuleSetDialogContent({
             </section>
           ) : null}
 
-                {data.rules.some((entry) => entry.type === "fact") ? (
+                {shownRules.some((entry) => entry.type === "fact") ? (
             <section className="flex flex-col gap-2">
               <div className="flex items-center gap-1">
                 <h3 className="text-xs font-semibold text-text-muted">
                   {TYPE_LABEL.fact}
                   <span className="ml-1.5 font-normal">
-                    {data.rules.filter((entry) => entry.type === "fact").length}
+                    {shownRules.filter((entry) => entry.type === "fact").length}
                   </span>
                 </h3>
                 <HelpTooltip content="项目事实是 Reviewer 的判断依据,本身不产 Finding;与代码矛盾时以代码为准。" />
               </div>
               <ul className="overflow-hidden rounded-lg border border-card-line">
-                {data.rules
+                {shownRules
                   .filter((entry) => entry.type === "fact")
                   .map((entry) => (
                     <EntryCard
@@ -555,26 +654,26 @@ function RuleSetDialogContent({
                 {/* 废止的不再生效但仍要查得到(issue #203):收进折叠,与已裁决同一语法。
                     折叠用 Collapsible,不用原生 `<details>`——后者的三角标记与项目其它
                     折叠(products.tsx 的出处、同根因组)不是同一套视觉语言。 */}
-                {data.retired.length === 0 ? null : (
+                {shownRetired.length === 0 ? null : (
                   <Collapsible.Root className="group/retired">
                     <Collapsible.Trigger asChild>
                       <button
                         type="button"
-                        className="flex items-center gap-1 text-sm text-text-muted hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                        className="flex items-center gap-1 text-sm text-text-muted pointer-coarse:min-h-11 hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
                       >
                         <ChevronRightIcon
                           aria-hidden
                           className="transition-transform group-data-[state=open]/retired:rotate-90"
                         />
-                        已废止 {data.retired.length} 条
+                        已废止 {shownRetired.length} 条
                       </button>
                     </Collapsible.Trigger>
                     <Collapsible.Content className="collapsible-motion">
                       <ul className="mt-2 overflow-hidden rounded-lg border border-card-line">
-                        {data.retired.map((rule) => (
+                        {shownRetired.map((rule) => (
                           <li key={rule.id} className="border-t border-line px-4 py-3 first:border-t-0">
                             <Text as="p" size="2" color="gray" className="line-through wrap-anywhere">
-                              {rule.statement}
+                              <Statement text={rule.statement} />
                             </Text>
                             <span className="mt-1.5 inline-block">
                               {/* 废止的那一条也要说得出它是哪一型。 */}
@@ -597,6 +696,8 @@ function RuleSetDialogContent({
                   canWrite={canWrite}
                   busy={decide.isPending}
                   highlight={shown?.kind === "proposal" ? shown.id : null}
+                  filter={filters.proposals}
+                  onFilter={(value) => setFilter("proposals", value)}
                   onChanged={reload}
                   onDecide={(id, accept) => decide.mutate({ id, accept })}
                   onDecideAll={(ids, accept) => decide.mutate({ ids, accept })}
@@ -612,10 +713,7 @@ function RuleSetDialogContent({
                 canWrite={canWrite}
                 ruleSet={data}
                 onChanged={reload}
-                onShow={(ref) => {
-                  setPickedTab(REF_TAB[ref.kind]);
-                  setShown(ref);
-                }}
+                onShow={show}
               />
             </Tabs.Content>
 
@@ -626,6 +724,8 @@ function RuleSetDialogContent({
                   ruleSet={data}
                   busy={changeDraft.isPending || confirm.isPending}
                   highlight={shown?.kind === "draft" ? shown.id : null}
+                  filter={filters.exploration}
+                  onFilter={(value) => setFilter("exploration", value)}
                   onChanged={reload}
                   onDeleteDraft={(id) => changeDraft.mutate(id)}
                   onConfirm={(itemIds) => confirm.mutate(itemIds)}
@@ -827,7 +927,7 @@ function EntryCard({
         highlighted ? "bg-accent-tint" : ""
       }`}
     >
-      <Text as="p" size="2" className="wrap-anywhere">{entry.statement}</Text>
+      <Text as="p" size="2" className="wrap-anywhere"><Statement text={entry.statement} /></Text>
       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
         {/* 作用范围是一段 glob,等宽字体读起来才像路径;「全仓库」不是路径,保持非等宽。 */}
         <Badge
@@ -1241,6 +1341,8 @@ function ProposalSection({
   canWrite,
   busy,
   highlight,
+  filter,
+  onFilter,
   onDecide,
   onDecideAll,
   onChanged,
@@ -1251,6 +1353,9 @@ function ProposalSection({
   busy: boolean;
   /** 从意图行点过来的那条提案(issue #295):底色标出来。滚过去由弹窗那一段负责。 */
   highlight: number | null;
+  /** 这一 tab 的筛选词,存在弹窗那一层。 */
+  filter: string;
+  onFilter: (value: string) => void;
   onDecide: (id: number, accept: boolean) => void;
   onDecideAll: (ids: readonly number[], accept: boolean) => void;
   onChanged: () => void;
@@ -1258,10 +1363,16 @@ function ProposalSection({
   // 就地展开意图框的那条提案(issue #295)。一次只展开一条:两张框同时开着人分不清写的
   // 是哪一条。
   const [rewriting, setRewriting] = useState<number | null>(null);
-  const pending = ruleSet.proposals.filter((row) => row.state === "pending");
-  const decided = ruleSet.proposals.filter((row) => row.state !== "pending");
+  const matched = filterRules(ruleSet.proposals, filter, proposalFields);
+  const allPending = ruleSet.proposals.filter((row) => row.state === "pending");
+  const pending = matched.filter((row) => row.state === "pending");
+  const decided = matched.filter((row) => row.state !== "pending");
   // 提案默认一条不勾:采纳是改变知识集的动作,该由人一条条挑,不该默认全中。
-  const pick = useSelection(pending.map((row) => row.id), false);
+  const pick = useSelection(
+    allPending.map((row) => row.id),
+    pending.map((row) => row.id),
+    false,
+  );
   /**
    * 这条提案指向的现有条目那一段:新增没有,修改与废止一条,合并几条(issue #282)。
    * 合并逐条给陈述与作用范围——人要看清被合掉的是哪几条。已经不在生效条目里的只显示
@@ -1299,7 +1410,7 @@ function ProposalSection({
         <div className="mt-1.5 border-l-2 border-line pl-2.5">
           <Text as="p" size="1" className="wrap-anywhere">
             <span className="text-text-muted">目标知识条目:</span>{" "}
-            <span className="text-text-secondary">{rows[0]!.label}</span>
+            <span className="text-text-secondary"><Statement text={rows[0]!.label} /></span>
           </Text>
           {retypedLine}
         </div>
@@ -1314,7 +1425,7 @@ function ProposalSection({
           {rows.map((row) => (
             <li key={row.id}>
               <Text as="span" size="1" className="wrap-anywhere text-text-secondary">
-                {row.label}
+                <Statement text={row.label} />
                 {row.scope === "" ? null : `(${row.scope})`}
               </Text>
             </li>
@@ -1330,6 +1441,13 @@ function ProposalSection({
     <section className="flex flex-col gap-2" aria-label="修订提案">
       {/* 知识整理改的就是这份队列(issue #284),入口因此挨着它,不另开一个 tab。 */}
       {canWrite ? <ConsolidationRow repo={repo} consolidation={ruleSet.consolidation} /> : null}
+      <RuleFilter
+        label="筛选修订提案"
+        value={filter}
+        onChange={onFilter}
+        matched={matched.length}
+        total={ruleSet.proposals.length}
+      />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1">
           <h3 className="text-xs font-semibold text-text-muted">
@@ -1368,7 +1486,9 @@ function ProposalSection({
         ) : null}
       </div>
 
-      {pending.length === 0 ? (
+      {allPending.length > 0 && pending.length === 0 ? (
+        <EmptyState title="没有匹配的待裁决提案。" description="换个词，或清空筛选。" />
+      ) : pending.length === 0 ? (
         <Text as="p" size="2" color="gray">没有待裁决的提案。</Text>
       ) : (
         <ul className="overflow-hidden rounded-lg border border-card-line">
@@ -1399,10 +1519,10 @@ function ProposalSection({
                     size="2"
                     className="block wrap-anywhere"
                   >
-                    {proposal.statement}
+                    <Statement text={proposal.statement} />
                   </Text>
                 ) : (
-                  <Text as="p" size="2" className="wrap-anywhere">{proposal.statement}</Text>
+                  <Text as="p" size="2" className="wrap-anywhere"><Statement text={proposal.statement} /></Text>
                 )}
                 {targets(proposal)}
                 <ProposalSources repoId={repo.repoId} proposal={proposal} />
@@ -1490,7 +1610,7 @@ function ProposalSection({
           <Collapsible.Trigger asChild>
             <button
               type="button"
-              className="flex items-center gap-1 text-sm text-text-muted hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+              className="flex items-center gap-1 text-sm text-text-muted pointer-coarse:min-h-11 hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
             >
               <ChevronRightIcon
                 aria-hidden
@@ -1503,7 +1623,7 @@ function ProposalSection({
             <ul className="mt-2 overflow-hidden rounded-lg border border-card-line">
               {decided.map((proposal) => (
                 <li key={proposal.id} className="border-t border-line px-4 py-3 first:border-t-0">
-                  <Text as="p" size="2" color="gray" className="wrap-anywhere">{proposal.statement}</Text>
+                  <Text as="p" size="2" color="gray" className="wrap-anywhere"><Statement text={proposal.statement} /></Text>
                   <span className="mt-1.5 inline-flex flex-wrap items-center gap-1.5">
                     {/* 短语已经带上变更类型,同行不再挂 CHANGE_LABEL 徽章:那枚徽章与
                         短语说的是同一件事,并排只会把人读回「条目被驳回」那个误解。 */}
@@ -1538,6 +1658,8 @@ function ExplorationSection({
   ruleSet,
   busy,
   highlight,
+  filter,
+  onFilter,
   onChanged,
   onDeleteDraft,
   onConfirm,
@@ -1547,6 +1669,9 @@ function ExplorationSection({
   busy: boolean;
   /** 从意图行点过来的那条草案条目(issue #298):底色标出来。滚过去由弹窗那一段负责。 */
   highlight: number | null;
+  /** 草案的筛选词,存在弹窗那一层。 */
+  filter: string;
+  onFilter: (value: string) => void;
   /** 发起一次探索、或一条草案改写落地:两者都是「重读这一份知识集」,同一个回调。 */
   onChanged: () => void;
   onDeleteDraft: (id: number) => void;
@@ -1557,7 +1682,15 @@ function ExplorationSection({
   // 分界按有没有知识集版本取,不按规则为不为空:已确认的空知识集重探索也走提案队列。
   const confirmed = ruleSet.version !== null;
   // 草案默认全勾:确认这一整组是常规动作,取消勾选是例外(issue #223)。
-  const pick = useSelection(ruleSet.draft.map((row) => row.id), true);
+  const draft = filterRules(ruleSet.draft, filter, ruleFields);
+  const pick = useSelection(
+    ruleSet.draft.map((row) => row.id),
+    draft.map((row) => row.id),
+    true,
+  );
+  // 确认会把没勾的一并丢弃,筛着的时候按看得见的那些确认就等于丢掉所有看不见的:有条目
+  // 被筛掉时不给确认,键上的数是清空筛选后真会确认的那个数。
+  const filteredOut = draft.length < ruleSet.draft.length;
   // 就地展开意图框的那条草案条目(issue #298)。一次只展开一条,与另两处同一条口径。
   const [rewriting, setRewriting] = useState<number | null>(null);
 
@@ -1609,29 +1742,45 @@ function ExplorationSection({
         <div className="flex flex-wrap gap-2">
           <Button
             size={{ initial: "3", sm: "2" }}
-            disabled={busy || (ruleSet.draft.length > 0 && pick.selected.length === 0)}
+            disabled={busy || filteredOut || (ruleSet.draft.length > 0 && pick.selected.length === 0)}
             onClick={() => onConfirm(pick.selected)}
           >
             {ruleSet.draft.length === 0
               ? "确认空知识集"
-              : `确认勾选的 ${pick.selected.length} 条`}
+              : `确认勾选的 ${pick.picked.size} 条`}
           </Button>
           {ruleSet.draft.length === 0 ? (
             <HelpTooltip content="确认空知识集即宣布这个仓库没有规则:审查随之放行,评审不注入任何规则。之后再探索,产出排进修订提案队列。" />
           ) : null}
+          {filteredOut ? (
+            <Text as="span" size="1" color="gray" className="self-center">
+              没勾的条目会随确认丢弃，清空筛选、看过全部再确认。
+            </Text>
+          ) : null}
         </div>
       )}
 
-      {ruleSet.draft.length === 0 ? null : (
+      <RuleFilter
+        label="筛选知识草案"
+        value={filter}
+        onChange={onFilter}
+        matched={draft.length}
+        total={ruleSet.draft.length}
+      />
+      {filteredOut && draft.length === 0 ? (
+        <EmptyState title="没有匹配的草案条目。" description="换个词，或清空筛选。" />
+      ) : null}
+
+      {draft.length === 0 ? null : (
         <>
         <SelectAll
           id="rule-draft-all"
           state={pick.headState}
-          label={`全选(${pick.selected.length}/${ruleSet.draft.length})`}
+          label={`全选(${pick.selected.length}/${draft.length})`}
           onChange={pick.toggleAll}
         />
         <ul className="overflow-hidden rounded-lg border border-card-line">
-          {ruleSet.draft.map((rule) => (
+          {draft.map((rule) => (
             <li
               key={rule.id}
               id={`rule-draft-card-${rule.id}`}
@@ -1655,7 +1804,7 @@ function ExplorationSection({
                   size="2"
                   className="block wrap-anywhere"
                 >
-                  {rule.statement}
+                  <Statement text={rule.statement} />
                 </Text>
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex flex-wrap items-center gap-1.5">
