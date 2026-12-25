@@ -23,14 +23,13 @@ import {
   TextArea,
   Tooltip,
 } from "@radix-ui/themes";
-import { Dialog } from "radix-ui";
+import { Collapsible, Dialog } from "radix-ui";
 
 import { CommitChip } from "@/components/commit-chip";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { FeedbackCallout } from "@/components/feedback-callout";
 import { FilePath } from "@/components/file-path";
-import { MasterListItem } from "@/components/master-list-item";
 import { PageBody } from "@/components/page-body";
 import { PageHeader } from "@/components/page-header";
 import { StatusBadge } from "@/components/status-badge";
@@ -46,6 +45,7 @@ import { isRepublishing } from "@/lib/republish";
 import { parseStageFilters, stageFilterSearch, type StageFilters } from "@/lib/stage-filters";
 /* 这一页那份详情查询的键、请求与保鲜时间与路由预取共用一份工厂(issue #439)。 */
 import { stageDetailQuery, stageRunsSignature, type StageScope } from "@/lib/stage-queries";
+import { roundNumbers, roundRange, timelineSegments } from "@/lib/stage-rounds";
 import { localClock, localDay, localMinute } from "@/lib/time";
 
 import { fetchJson, send } from "./api.ts";
@@ -64,7 +64,7 @@ import {
 } from "./repo-actions.tsx";
 import { RepublishNotice, type StageFeedback } from "./republish-notice.tsx";
 import { FilePatch } from "./run-diff.tsx";
-import { RunTrace } from "./run-trace.tsx";
+import { RoundChanges, RunTrace } from "./run-trace.tsx";
 import {
   rerunRangeReviewRequest,
   runStatus,
@@ -453,13 +453,15 @@ export function StageDetailPage({
               onFeedback={setFeedback}
               onDrawerTrigger={returnFocus.captureTrigger}
               onVisibleOrder={setFindingOrder}
-              timeline={(entries) => (
+              timeline={(entries, onShowFixed) => (
                 <StageTimeline
                   stageId={stageId}
                   groups={body.groups}
                   entries={entries}
                   stage={body.stage}
+                  openTrace={location.drawer?.kind === "trace" ? location.drawer.id : null}
                   onDrawerTrigger={returnFocus.captureTrigger}
+                  onShowFixed={onShowFixed}
                 />
               )}
             />
@@ -484,6 +486,9 @@ export function StageDetailPage({
             <RoundDrawer
               key={location.drawer.id}
               runId={location.drawer.id}
+              entry={body.groups
+                .flatMap((group) => group.runs)
+                .find((run) => run.runId === location.drawer?.id)}
               onClose={closeDrawer}
               onCloseAutoFocus={returnFocus.onCloseAutoFocus}
             />
@@ -882,108 +887,235 @@ function StageTimeline({
   stage,
   groups,
   entries,
+  openTrace,
   onDrawerTrigger,
+  onShowFixed,
 }: {
   stageId: string;
   stage: StageItem;
   groups: StageRunGroup[];
   /** 阶段汇总的时间线(升序),只用来给轮次编号:与 Finding 页写的「第 N 轮」同源。 */
   entries: StageTimelineEntry[];
+  /** 侧滑此刻开着哪一轮的轨迹,没有即 null。 */
+  openTrace: number | null;
   onDrawerTrigger: MouseEventHandler<HTMLAnchorElement>;
+  onShowFixed: MouseEventHandler<HTMLAnchorElement>;
 }) {
   if (groups.length === 0) {
     return <EmptyState title="该审查阶段尚无 Review Run" className="py-2" />;
   }
-  const roundOf = new Map(entries.map((entry, index) => [entry.runId, index + 1]));
+  const roundOf = roundNumbers(entries);
   // 范围审查最早那个比较项是发起时选定的,之后的每一个都是一次增量评审;组是新的在前。
   const initialSha = groups.filter((group) => group.recordedBy !== null).at(-1)?.sha;
+  const renderGroup = (group: StageRunGroup) => (
+    <TimelineGroup
+      key={group.sha}
+      stageId={stageId}
+      stage={stage}
+      group={group}
+      initial={group.sha === initialSha}
+      newest={group === groups[0]}
+      oldest={group === groups.at(-1)}
+      roundOf={roundOf}
+      onDrawerTrigger={onDrawerTrigger}
+      onShowFixed={onShowFixed}
+    />
+  );
   return (
     <ol className="flex flex-col">
-      {groups.map((group, index) => (
-        // 竖线画在每一组自己身上、从节点下沿到本组底边,组与组之间靠 padding 接起来;最后
-        // 一组不画,时间轴在最早那个节点收住。
-        <li
-          key={group.sha}
-          className="relative pb-5 pl-7 before:absolute before:top-5 before:bottom-0 before:left-[7.5px] before:w-px before:bg-chrome-line last:pb-0 last:before:hidden"
-        >
-          <span
-            aria-hidden
-            className={`absolute top-0.5 left-0 size-4 rounded-full ${
-              index === 0 ? "bg-primary" : "border-2 border-neutral-dot bg-surface"
-            }`}
-          />
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-base text-text-secondary">
-            <CommitChip sha={group.sha} />
-            {group.recordedBy === null ? null : group.recordedBy === "" ? (
-              // 记录人为空即这一次是定时检查推的(issue #314),没有人点它。
-              <span>定时检查</span>
-            ) : (
-              <>
-                <span className="break-all font-medium text-text">{group.recordedBy}</span>
-                <span>{group.sha === initialSha ? "发起" : "增量评审"}</span>
-              </>
-            )}
-            {group.recordedAt === null ? null : (
-              <>
-                <span aria-hidden>·</span>
-                <span className="text-text-muted tabular-nums">{localMinute(group.recordedAt)}</span>
-              </>
-            )}
-          </div>
-          <div className="mt-2 overflow-hidden rounded-lg border border-overlay-line bg-surface shadow-control">
-            {group.runs.length === 0 ? (
-              <p className="px-4 py-3 text-base text-text-secondary">
-                {stage.source === "range-review" ? "该比较项尚未运行审查" : "该 commit 尚未运行审查"}
-              </p>
-            ) : (
-              group.runs.map((entry) => {
-                const duration = runDuration(entry);
-                return (
-                  // 轨迹侧滑属于时间线页:链接发出去,对方关掉侧滑落回同一条时间线。
-                  <MasterListItem key={entry.runId} selected={false} asChild>
-                    <Link
-                      to="/stages/$stageId"
-                      params={{ stageId }}
-                      search={(prev: Record<string, unknown>) => ({
-                        ...prev,
-                        trace: entry.runId,
-                        finding: undefined,
-                        tab: "timeline",
-                      })}
-                      replace
-                      onClick={onDrawerTrigger}
-                      className="grid grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 border-t border-line px-4 py-2.5 first:border-t-0 sm:grid-cols-[16px_14rem_minmax(0,1fr)_auto]"
-                    >
-                      <RoundIcon entry={entry} />
-                      <span className="flex min-w-0 flex-col gap-0.5">
-                        <span className="text-lg font-semibold">
-                          第 <span className="font-mono tabular-nums">{roundOf.get(entry.runId) ?? "?"}</span> 轮
-                          <span className="ml-1.5 font-mono text-sm font-normal tabular-nums text-text-secondary">
-                            Run #{entry.runId}
-                          </span>
-                        </span>
-                        <span className="text-base text-text-muted tabular-nums">
-                          {localMinute(entry.startedAt)}
-                          {duration === null ? null : ` · 耗时 ${duration}`}
-                        </span>
-                      </span>
-                      {/* 窄屏五个数落到第二行,宽屏与序号同一行:同一个节点,只换格子。 */}
-                      <div className="col-start-2 row-start-2 min-w-0 sm:col-start-3 sm:row-start-1">
-                        <StageRound entry={entry} />
-                      </div>
-                      <span className="col-start-3 row-start-1 inline-flex items-center gap-1 text-md font-medium text-primary sm:col-start-4">
-                        <ReaderIcon aria-hidden />
-                        <span className="sr-only sm:not-sr-only">审查轨迹</span>
-                      </span>
-                    </Link>
-                  </MasterListItem>
-                );
-              })
-            )}
-          </div>
-        </li>
-      ))}
+      {timelineSegments(groups).map((segment) =>
+        segment.kind === "group" ? (
+          renderGroup(segment.group)
+        ) : (
+          <QuietRounds
+            key={`quiet-${segment.key}`}
+            count={segment.runIds.length}
+            range={roundRange(segment.runIds, roundOf)}
+            holdsOpenTrace={openTrace !== null && segment.runIds.includes(openTrace)}
+          >
+            {segment.groups.map(renderGroup)}
+          </QuietRounds>
+        ),
+      )}
     </ol>
+  );
+}
+
+/**
+ * 时间轴上一个节点的容器与圆点。竖线画在每个节点自己身上、从圆点下沿到本节底边,节与节之间靠
+ * padding 接起来;最早那一节不画,时间轴在那里收住。
+ */
+const TIMELINE_NODE =
+  "relative pb-5 pl-7 before:absolute before:top-5 before:bottom-0 before:left-[7.5px] before:w-px before:bg-chrome-line";
+const TIMELINE_DOT = "absolute top-0.5 left-0 size-4 rounded-full";
+const TIMELINE_DOT_HOLLOW = "border-2 border-neutral-dot bg-surface";
+
+/**
+ * 相邻几次推进都没有变化时并成的一行(`lib/stage-rounds.ts`)。每天定时复核一次的阶段多半是
+ * 这种轮次,逐个摊开会把有变化的那几轮隔得很远。展开后原来的组照原样排在它下面。
+ */
+function QuietRounds({
+  count,
+  range,
+  holdsOpenTrace,
+  children,
+}: {
+  count: number;
+  range: { from: number; to: number } | null;
+  /** 侧滑此刻开着的轨迹在这一段里:要展开着,关掉侧滑才有行可还焦点。 */
+  holdsOpenTrace: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(holdsOpenTrace);
+  useEffect(() => {
+    if (holdsOpenTrace) setOpen(true);
+  }, [holdsOpenTrace]);
+  return (
+    <Collapsible.Root asChild open={open} onOpenChange={setOpen}>
+      <li>
+        <div className={`${TIMELINE_NODE} flow-root`}>
+          <span aria-hidden className={`${TIMELINE_DOT} ${TIMELINE_DOT_HOLLOW}`} />
+          {/* 上移一截,文字与圆点对齐:这一行自己带上下内边距。外层 `flow-root` 挡住外边距合并。 */}
+          <Collapsible.Trigger
+            type="button"
+            className="group/quiet -mt-2 flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-left text-base text-text-secondary outline-none hover:bg-sunken focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:-mt-3 pointer-coarse:min-h-11"
+          >
+            <ChevronDownIcon
+              aria-hidden
+              className="size-4 shrink-0 transition-transform group-data-[state=open]/quiet:rotate-180"
+            />
+            <span>
+              <span className="font-mono tabular-nums">{count}</span> 轮无变化
+            </span>
+            {range === null ? null : (
+              <span className="ml-auto">
+                第 <span className="font-mono tabular-nums">{range.from}–{range.to}</span> 轮
+              </span>
+            )}
+          </Collapsible.Trigger>
+        </div>
+        <Collapsible.Content className="collapsible-motion">
+          <ol className="flex flex-col">{children}</ol>
+        </Collapsible.Content>
+      </li>
+    </Collapsible.Root>
+  );
+}
+
+/** 一次代码推进与它的那几轮。 */
+function TimelineGroup({
+  stageId,
+  stage,
+  group,
+  initial,
+  newest,
+  oldest,
+  roundOf,
+  onDrawerTrigger,
+  onShowFixed,
+}: {
+  stageId: string;
+  stage: StageItem;
+  group: StageRunGroup;
+  /** 发起时选定的那个比较项。 */
+  initial: boolean;
+  newest: boolean;
+  oldest: boolean;
+  roundOf: ReadonlyMap<number, number>;
+  onDrawerTrigger: MouseEventHandler<HTMLAnchorElement>;
+  onShowFixed: MouseEventHandler<HTMLAnchorElement>;
+}) {
+  return (
+    <li className={oldest ? "relative pl-7" : TIMELINE_NODE}>
+      <span
+        aria-hidden
+        className={`${TIMELINE_DOT} ${newest ? "bg-primary" : TIMELINE_DOT_HOLLOW}`}
+      />
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-base text-text-secondary">
+        <CommitChip sha={group.sha} />
+        {group.recordedBy === null ? null : group.recordedBy === "" ? (
+          // 记录人为空即这一次是定时检查推的(issue #314),没有人点它。
+          <span>定时检查</span>
+        ) : (
+          <>
+            <span className="break-all font-medium text-text">{group.recordedBy}</span>
+            <span>{initial ? "发起" : "增量评审"}</span>
+          </>
+        )}
+        {group.recordedAt === null ? null : (
+          <>
+            <span aria-hidden>·</span>
+            <span className="text-text-muted tabular-nums">{localMinute(group.recordedAt)}</span>
+          </>
+        )}
+      </div>
+      <div className="mt-2 overflow-hidden rounded-lg border border-overlay-line bg-surface shadow-control">
+        {group.runs.length === 0 ? (
+          <p className="px-4 py-3 text-base text-text-secondary">
+            {stage.source === "range-review" ? "该比较项尚未运行审查" : "该 commit 尚未运行审查"}
+          </p>
+        ) : (
+          group.runs.map((entry) => {
+            const duration = runDuration(entry);
+            const round = roundOf.get(entry.runId);
+            return (
+              /*
+               * 整行点开都是轨迹,而「已修复 N」是另一条链接,链接里不能再套链接:轨迹链接只包
+               * 标题,靠 `::after` 铺满整行,焦点环也画在那一层上。
+               */
+              <div
+                key={entry.runId}
+                className="relative grid grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 border-t border-line px-4 py-2.5 transition-colors first:border-t-0 hover:bg-sunken sm:grid-cols-[16px_14rem_minmax(0,1fr)_auto]"
+              >
+                <RoundIcon entry={entry} />
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  {/* 轨迹侧滑属于时间线页:链接发出去,对方关掉侧滑落回同一条时间线。 */}
+                  <Link
+                    to="/stages/$stageId"
+                    params={{ stageId }}
+                    search={(prev: Record<string, unknown>) => ({
+                      ...prev,
+                      trace: entry.runId,
+                      finding: undefined,
+                      tab: "timeline",
+                    })}
+                    replace
+                    onClick={onDrawerTrigger}
+                    aria-label={`第 ${round ?? "?"} 轮的审查轨迹`}
+                    className="text-lg font-semibold outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-primary focus-visible:after:ring-inset"
+                  >
+                    第 <span className="font-mono tabular-nums">{round ?? "?"}</span> 轮
+                    <span className="ml-1.5 font-mono text-sm font-normal tabular-nums text-text-secondary">
+                      Run #{entry.runId}
+                    </span>
+                  </Link>
+                  <span className="text-base text-text-muted tabular-nums">
+                    {localMinute(entry.startedAt)}
+                    {duration === null ? null : ` · 耗时 ${duration}`}
+                  </span>
+                </span>
+                {/* 窄屏五个数落到第二行,宽屏与序号同一行:同一个节点,只换格子。 */}
+                <div className="col-start-2 row-start-2 min-w-0 sm:col-start-3 sm:row-start-1">
+                  <StageRound
+                    entry={entry}
+                    {...(round === undefined
+                      ? {}
+                      : { fixedLink: { stageId, round, onClick: onShowFixed } })}
+                  />
+                </div>
+                <span
+                  aria-hidden
+                  className="col-start-3 row-start-1 inline-flex items-center gap-1 text-md font-medium text-primary sm:col-start-4"
+                >
+                  <ReaderIcon />
+                  <span className="max-sm:hidden">审查轨迹</span>
+                </span>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </li>
   );
 }
 
@@ -1263,10 +1395,13 @@ function FindingDrawer({
  */
 function RoundDrawer({
   runId,
+  entry,
   onClose,
   onCloseAutoFocus,
 }: {
   runId: number;
+  /** 时间线上的这一轮:头部那几个数与背后那一行同源,不等这一轮自己的请求。 */
+  entry: StageTimelineEntry | undefined;
   onClose: () => void;
   onCloseAutoFocus: (event: { preventDefault: () => void }) => void;
 }) {
@@ -1286,7 +1421,7 @@ function RoundDrawer({
   return (
     <StageDrawer
       title="审查轨迹"
-      {...(run.data === undefined ? {} : { headline: <RunHeadline run={run.data.run} /> })}
+      {...(run.isError ? {} : { headline: <RunHeadline run={run.data?.run} entry={entry} /> })}
       onClose={onClose}
       onCloseAutoFocus={onCloseAutoFocus}
     >
@@ -1359,22 +1494,26 @@ function RoundDrawer({
               <span>缓存写 {run.data.run.usage.cacheWriteTokens.toLocaleString("zh-CN")}</span>
             </section>
           )}
-          <RunTrace run={run.data.run} />
-          {pullUrl === null ? null : (
-            <div>
-              <Button
-                asChild
-                variant="soft"
-                color="gray"
-                size={{ initial: "3", sm: "2" }}
-              >
-                <a href={pullUrl} target="_blank" rel="noreferrer">
-                  <ExternalLinkIcon aria-hidden />
-                  在 Forge 查看 pull request
-                </a>
-              </Button>
-            </div>
-          )}
+          <RunTrace
+            run={run.data.run}
+            footer={
+              pullUrl === null ? null : (
+                <div>
+                  <Button
+                    asChild
+                    variant="soft"
+                    color="gray"
+                    size={{ initial: "3", sm: "2" }}
+                  >
+                    <a href={pullUrl} target="_blank" rel="noreferrer">
+                      <ExternalLinkIcon aria-hidden />
+                      在 Forge 查看 pull request
+                    </a>
+                  </Button>
+                </div>
+              )
+            }
+          />
         </div>
       )}
     </StageDrawer>
@@ -1384,8 +1523,32 @@ function RoundDrawer({
 /**
  * 侧滑头部那一行:这一轮是什么结论、跑的哪个 commit、谁触发的、什么时候跑了多久。开头
  * 带一枚 `Run #<id>`——日志与 API 都按这个全局 id 索引,口头排障时报的号要在面板上找得到。
+ * 下面一行是这一轮对阶段做了什么。
+ *
+ * 请求回来之前先占住那一行的高度(窄屏折成两行):头部长高会把正文整片往下推。
  */
-function RunHeadline({ run }: { run: RunItem }) {
+function RunHeadline({
+  run,
+  entry,
+}: {
+  run: RunItem | undefined;
+  entry: StageTimelineEntry | undefined;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="min-h-6 max-sm:min-h-12">
+        {run === undefined ? (
+          <Skeleton aria-hidden className="h-6 w-96 max-w-full" />
+        ) : (
+          <RunFacts run={run} />
+        )}
+      </div>
+      {entry === undefined ? null : <RoundChanges entry={entry} />}
+    </div>
+  );
+}
+
+function RunFacts({ run }: { run: RunItem }) {
   const duration = runDuration(run);
   return (
     <span className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-base text-text-secondary">

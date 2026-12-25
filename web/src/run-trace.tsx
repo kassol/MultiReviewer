@@ -19,10 +19,9 @@ import {
   groupReviewerEvents,
   isBatchEvent,
 } from "@/lib/run-trace-groups";
-import { stageDetailQuery, stageIdOf } from "@/lib/stage-queries";
 import { localSecond } from "@/lib/time";
 
-import type { StageDetail } from "../../src/contracts/stages.ts";
+import type { StageTimelineEntry } from "../../src/contracts/stages.ts";
 
 import { apiUrl, fetchJson } from "./api.ts";
 import { type RunItem } from "./runs.tsx";
@@ -491,25 +490,13 @@ const CHANGE_TONE: Record<RoundChange["tone"], string> = {
 /**
  * 这一轮对阶段做了什么。只复核那一轮不新报,不写这几个数就看不出它修掉了多少。
  *
- * 只读阶段页已经取回的那份详情,自己不发请求:侧滑总开在阶段页上,数字因此与背后时间线
- * 那一行永远是同一份。详情还没到、或一个数都没有时不占位置。
+ * 读的是阶段页时间线上的那一轮,与背后那一行永远是同一份。一个数都没有时不占位置。
  */
-function RoundChanges({ run }: { run: RunItem }) {
-  const { data } = useQuery({
-    ...stageDetailQuery<StageDetail>(
-      stageIdOf(
-        run.rangeReviewId === null
-          ? { kind: "pull-request", owner: run.owner, repo: run.repo, pullNumber: run.pullNumber }
-          : { kind: "range-review", rangeReviewId: run.rangeReviewId },
-      ),
-    ),
-    enabled: false,
-  });
-  const entry = data?.groups.flatMap((group) => group.runs).find((item) => item.runId === run.id);
-  const changes = entry === undefined ? [] : roundChanges(entry);
+export function RoundChanges({ entry }: { entry: StageTimelineEntry }) {
+  const changes = roundChanges(entry);
   if (changes.length === 0) return null;
   return (
-    <section aria-label="本轮变化" className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-base">
+    <section aria-label="本轮变化" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-base">
       {changes.map((change) => (
         <span key={change.label} className={CHANGE_TONE[change.tone]}>
           {change.label} <span className="font-mono font-bold tabular-nums">{change.value}</span>
@@ -779,6 +766,16 @@ function RunMilestone({ event }: { event: TraceEvent }) {
       case "run_aborted": {
         const batch = num(payload, "batch");
         const total = num(payload, "total");
+        // 只复核那一轮不按序号取批,停在第几批说明不了还差多少;旧事件没有剩余批数那一格。
+        const remaining = num(payload, "remaining");
+        if (remaining !== null) {
+          return (
+            <span className="text-base text-warning">
+              本轮因服务排空停下，还剩 <span className="font-mono tabular-nums">{remaining}</span>{" "}
+              批，等下一次启动续跑
+            </span>
+          );
+        }
         return (
           <span className="text-base text-warning">
             本轮因服务排空停在第 <span className="font-mono tabular-nums">{batch ?? "?"}</span>/
@@ -1430,7 +1427,14 @@ export function StreamStatus({ stream }: { stream: StreamState }) {
  * 历史由 `GET /runs/{id}/trace` 一次取全,进行中的那一轮再接 SSE 把增量追加到同一份
  * 查询缓存里——两条来源写同一个数组,页面就不必区分「这条是取回来的还是推过来的」。
  */
-export function RunTrace({ run }: { run: RunItem }) {
+export function RunTrace({
+  run,
+  footer,
+}: {
+  run: RunItem;
+  /** 排在轨迹末尾的动作。轨迹到齐才画,免得先露出来再被顶走。 */
+  footer: React.ReactNode;
+}) {
   /*
    * 结束信号只说轨迹到头了。这一轮的结论、Finding 与耗时在轮次与阶段投影里,让读它们的
    * 几份查询各刷新一次,面板头部与列表跟着从「运行中」变过来——否则要等下一次 10 秒轮询
@@ -1506,8 +1510,6 @@ export function RunTrace({ run }: { run: RunItem }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <RoundChanges run={run} />
-
       {trace.isError ? (
         <Callout.Root role="alert" color="red" size="1">
           <Callout.Icon><CrossCircledIcon aria-hidden /></Callout.Icon>
@@ -1518,8 +1520,7 @@ export function RunTrace({ run }: { run: RunItem }) {
       {live ? <StreamStatus stream={stream} /> : null}
 
       {trace.isPending ? (
-        // 占满一屏:轨迹多半比一屏长,占位短了,排在它后面的动作会先露出来再被顶走。
-        <div className="flex min-h-dvh flex-col gap-2" role="status" aria-live="polite">
+        <div className="flex flex-col gap-2" role="status" aria-live="polite">
           <span className="sr-only">正在加载本轮审查轨迹</span>
           {[0, 1, 2].map((slot) => <Skeleton key={slot} className="h-12" />)}
         </div>
@@ -1570,6 +1571,8 @@ export function RunTrace({ run }: { run: RunItem }) {
           className="py-2"
         />
       ) : null}
+
+      {trace.isPending ? null : footer}
     </div>
   );
 }

@@ -3,6 +3,7 @@
  * 看过一遍。「首次报出在第 N 轮或之后」就是「这几天新出的」,选项、编号与判据收在一处,
  * 筛出来的那批与 Finding 卡上写的「第 N 轮首次报出」永远是同一个口径。
  */
+import type { StageRunGroup, StageTimelineEntry } from "../../../src/contracts/stages.ts";
 import { localDay } from "./time.ts";
 
 /** 时间线上一轮里这个筛选用到的那几格,与 `StageTimelineEntry` 逐字同名。 */
@@ -48,4 +49,76 @@ export function firstReportedFrom(
   if (round === "all") return true;
   const first = rounds.get(firstRunId);
   return first !== undefined && first >= Number(round);
+}
+
+/** 时间线上的一段:一次代码推进照旧一组,或者相邻几组无变化的并成一行。 */
+export type TimelineSegment =
+  | { kind: "group"; group: StageRunGroup }
+  | {
+      kind: "quiet";
+      /** 段内最早一轮的 id:新的安静轮次并进来时它不变,展开状态因此留得住。 */
+      key: number;
+      groups: StageRunGroup[];
+      runIds: number[];
+    };
+
+/** 跑完、没出岔子、八个数全为 0 的一轮。「折叠」不为 0 说明模型又报了一次,有数可看。 */
+function isQuiet(entry: StageTimelineEntry): boolean {
+  return (
+    entry.finishedAt !== null &&
+    !entry.failed &&
+    entry.failure === null &&
+    entry.republish === null &&
+    entry.reported === 0 &&
+    entry.folded === 0 &&
+    entry.fixed === 0 &&
+    entry.continued === 0 &&
+    entry.missedVerdicts === 0 &&
+    entry.batchFailedVerdicts === 0 &&
+    entry.uncoveredVerdicts === 0
+  );
+}
+
+/**
+ * 时间线分段。组是新的在前;一组里每一轮都安静才可折,相邻两组及以上才并——单独一组折起来
+ * 省不下几像素,却多一次点击。最新一轮、最早那组(发起)与还没跑过的比较项不折。
+ */
+export function timelineSegments(groups: readonly StageRunGroup[]): TimelineSegment[] {
+  const latestRunId = Math.max(...groups.flatMap((group) => group.runs.map((run) => run.runId)));
+  const foldable = (group: StageRunGroup, index: number): boolean =>
+    index !== groups.length - 1 &&
+    group.runs.length > 0 &&
+    group.runs.every((run) => run.runId !== latestRunId && isQuiet(run));
+  const segments: TimelineSegment[] = [];
+  let pending: StageRunGroup[] = [];
+  const flush = (): void => {
+    if (pending.length < 2) {
+      segments.push(...pending.map((group) => ({ kind: "group" as const, group })));
+    } else {
+      const runIds = pending.flatMap((group) => group.runs.map((run) => run.runId));
+      segments.push({ kind: "quiet", key: Math.min(...runIds), groups: pending, runIds });
+    }
+    pending = [];
+  };
+  for (const [index, group] of groups.entries()) {
+    if (foldable(group, index)) {
+      pending.push(group);
+      continue;
+    }
+    flush();
+    segments.push({ kind: "group", group });
+  }
+  flush();
+  return segments;
+}
+
+/** 几轮的序号范围。序号不连续、或有哪一轮编不出号时没有范围可写。 */
+export function roundRange(
+  runIds: readonly number[],
+  rounds: ReadonlyMap<number, number>,
+): { from: number; to: number } | null {
+  const numbers = runIds.flatMap((runId) => rounds.get(runId) ?? []);
+  const from = Math.min(...numbers);
+  const to = Math.max(...numbers);
+  return numbers.length === runIds.length && to - from + 1 === numbers.length ? { from, to } : null;
 }

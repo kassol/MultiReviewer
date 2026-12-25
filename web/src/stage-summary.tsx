@@ -34,6 +34,7 @@ import {
 import {
   NO_STAGE_FILTERS,
   recognizedFilters,
+  stageFilterSearch,
   type DispositionFilter,
   type SeverityFilter,
   type StageFilters,
@@ -606,12 +607,18 @@ export function StageSummaryView({
   /** 当前在哪一页。tab 记在地址上,由阶段页读写(issue #236)。 */
   tab: StageTab;
   onTabChange: (tab: StageTab) => void;
-  /** 四个筛选也记在地址上,由阶段页读写(`lib/stage-filters.ts`)。 */
+  /** 筛选也记在地址上,由阶段页读写(`lib/stage-filters.ts`)。 */
   filters: StageFilters;
   /** 换筛选。筛选只在 Finding 页看得见,停在时间线页时点计数也因此切回来。 */
   onFiltersChange: (filters: StageFilters) => void;
-  /** 时间线怎么摆由页面定:范围审查按比较项分组,PR 那条直接一列。 */
-  timeline?: (entries: StageTimelineEntry[]) => React.ReactNode;
+  /**
+   * 时间线怎么摆由页面定:范围审查按比较项分组,PR 那条直接一列。`onShowFixed` 挂在每一轮
+   * 「已修复 N」那条链接上,地址由链接自己换,这边只管滚动与焦点。
+   */
+  timeline?: (
+    entries: StageTimelineEntry[],
+    onShowFixed: MouseEventHandler<HTMLAnchorElement>,
+  ) => React.ReactNode;
   /** 侧滑打开前记录触发链接,关闭后恢复焦点。 */
   onDrawerTrigger?: MouseEventHandler<HTMLAnchorElement>;
   /** 列表此刻从上到下的 Finding id(筛选与同根因折叠之后):侧滑的上一条 / 下一条按它走。 */
@@ -636,7 +643,7 @@ export function StageSummaryView({
           ]),
         });
   if (summary.data !== undefined) chosenAuthor.current = filters.author;
-  const { disposition, round, author, severity } = filters;
+  const { disposition, round, fixedRound, author, severity } = filters;
   const authors = authorFilterOptions(findings, author === "all" ? null : author);
   // 轮次序号按这个阶段自己数:一条 Finding「第几轮首次报出」比一个库 id 有意义。
   const roundOf = useMemo(() => roundNumbers(entries), [entries]);
@@ -645,8 +652,11 @@ export function StageSummaryView({
     () => new Map(entries.map((entry) => [entry.runId, entry.headSha])),
     [entries],
   );
+  // 时间线与 Finding 上的轮次都按 id 认,序号只写在地址与界面上。
+  const fixedRunId = fixedRound === "all" ? null : entries[Number(fixedRound) - 1]?.runId;
   const matches = (finding: StageFinding): boolean =>
     (disposition === "all" || bucketOf(finding) === disposition) &&
+    (fixedRunId === null || finding.fixedRunId === fixedRunId) &&
     firstReportedFrom(round, finding.firstRunId, roundOf) &&
     (author === "all" || authorFilterKey(finding) === author) &&
     (severity === "all" || finding.severity === severity);
@@ -731,7 +741,7 @@ export function StageSummaryView({
   const [rendered, setRendered] = useState(FINDING_PAGE);
   // 筛选换了就回到首段(见 `refilter`)。跟着筛选值走而不在点击时改:筛选写进地址要晚一拍才
   // 回来,点击时就缩段会让旧列表先重画一遍。
-  const filterKey = `${disposition}|${severity}|${round}|${author}`;
+  const filterKey = `${disposition}|${severity}|${round}|${fixedRound}|${author}`;
   const [renderedFor, setRenderedFor] = useState(filterKey);
   if (renderedFor !== filterKey) {
     setRenderedFor(filterKey);
@@ -837,19 +847,45 @@ export function StageSummaryView({
    * 停在时间线页时点计数会切回 Finding 页,那一刻 DOM 里没有卡,改量当前那一页 tab 内容的
    * 起点——两页从同一处开始。
    */
-  const refilter = (change: Partial<StageFilters>): void => {
+  const toListStart = (): void => {
     const container = listScroller();
+    // 没选中的那一页容器也在 DOM 里,只是 `hidden`、量出来全是 0。
     const first =
       container?.querySelector<HTMLElement>("[data-row-key]")
-      ?? container?.querySelector<HTMLElement>('[role="tabpanel"]');
+      ?? container?.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])');
     if (container != null && first != null) {
       const past = first.getBoundingClientRect().top - listTop();
       if (past < 0) container.scrollTop += past;
     }
     listAnchor.current = null;
     leaving.current = null;
+  };
+  const refilter = (change: Partial<StageFilters>): void => {
+    toListStart();
     onFiltersChange({ ...filters, ...change });
   };
+
+  /*
+   * 时间线上点「已修复 N」:链接自己把地址换成那一档筛选,这边照换筛选那样滚到列表起点。时间线
+   * 随即卸载,焦点跟着那条链接一起没了,交给 Finding 那一页。带修饰键的点击是开新标签页,不动。
+   */
+  const focusFindings = useRef(false);
+  const onShowFixed: MouseEventHandler<HTMLAnchorElement> = (event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    toListStart();
+    focusFindings.current = true;
+  };
+  useEffect(() => {
+    if (tab !== "findings" || !focusFindings.current) return;
+    focusFindings.current = false;
+    // 下一帧再给:这一刻那一页的容器可能还带着 `hidden`,聚焦不上。
+    const frame = requestAnimationFrame(() =>
+      listScroller()
+        ?.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')
+        ?.focus({ preventScroll: true }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [tab]);
 
   /*
    * `?rootCause=` 指的那一组进来时展开并滚到它,而这一滚一个组只做一次:组卡在换筛选条件
@@ -941,7 +977,9 @@ export function StageSummaryView({
                 aria-pressed={disposition === id}
                 // 计数兼任处置状态筛选,筛选只在 Finding 页可见:停在时间线页时点它先切回去,
                 // 否则改的是一个看不见的筛选(issue #236)。
-                onClick={() => refilter({ disposition: disposition === id ? "all" : id })}
+                onClick={() =>
+                  refilter({ disposition: disposition === id ? "all" : id, fixedRound: "all" })
+                }
                 className={`flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-left max-sm:py-1 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 sm:min-w-40 ${
                   disposition === id
                     ? "border-primary bg-accent-tint"
@@ -982,10 +1020,18 @@ export function StageSummaryView({
               轮次筛选(issue #369):选中第 N 轮即「首次报出在第 N 轮或之后」。每天看一次
               的人要的是这几天新出的那批,与「待处置」叠起来就是当天的工作集。
             */}
-            <Select.Root value={round} onValueChange={(next) => refilter({ round: next })} size="1">
+            <Select.Root
+              value={fixedRound === "all" ? round : `fixed-${fixedRound}`}
+              onValueChange={(next) => refilter({ round: next, fixedRound: "all" })}
+              size="1"
+            >
               <Select.Trigger aria-label="按首次报出轮次筛选" />
               <Select.Content>
                 <Select.Item value="all">全部轮次</Select.Item>
+                {/* 从时间线点「已修复 N」进来的那一档,只在生效时有这一项。 */}
+                {fixedRound === "all" ? null : (
+                  <Select.Item value={`fixed-${fixedRound}`}>第 {fixedRound} 轮已修复</Select.Item>
+                )}
                 {/* 汇总到手之前先认地址上那一轮,否则这一格先空着。 */}
                 {(summary.data === undefined && round !== "all"
                   ? [{ value: round, label: `第 ${round} 轮` }]
@@ -1026,7 +1072,8 @@ export function StageSummaryView({
                 <span className="font-mono tabular-nums">{visible.length}</span> / {findings.length} 条
               </span>
             )}
-            {/* 处置状态由上面三个计数键筛,不在这一排重复一个下拉;四个筛选一处清。 */}
+            {/* 处置状态由上面三个计数键筛,不在这一排重复一个下拉;全部筛选一处清。
+                「第 N 轮已修复」只与已修复那一档一起成立,不必另判。 */}
             {disposition === "all" && round === "all" && author === "all" && severity === "all" ? null : (
               <Button
                 variant="ghost"
@@ -1126,7 +1173,7 @@ export function StageSummaryView({
               ))
             )
           ) : (
-            timeline(entries)
+            timeline(entries, onShowFixed)
           )}
         </Tabs.Content>
       </Tabs.Root>
@@ -1147,7 +1194,19 @@ export function StageSummaryView({
  *
  * 只画内容不画容器:阶段页把它嵌进时间线的行里,平铺那版自己包一张卡。
  */
-export function StageRound({ entry }: { entry: StageTimelineEntry }) {
+export function StageRound({
+  entry,
+  fixedLink,
+}: {
+  entry: StageTimelineEntry;
+  /** 给了就把「已修复 N」画成链接,点开是这一轮修好的那几条。 */
+  fixedLink?: {
+    stageId: string;
+    /** 第几轮:筛选按序号写在地址上。 */
+    round: number;
+    onClick: MouseEventHandler<HTMLAnchorElement>;
+  };
+}) {
   const cells = (
     [
       ["新报出", entry.reported, "text-text"],
@@ -1186,11 +1245,42 @@ export function StageRound({ entry }: { entry: StageTimelineEntry }) {
           {cells.length === 0 ? (
             <span className="text-text-secondary">本轮未产生 Finding 状态变化</span>
           ) : (
-            cells.map(([label, value, tone]) => (
-              <span key={label} className={tone}>
-                {label} <span className="font-mono font-bold tabular-nums">{value}</span>
-              </span>
-            ))
+            cells.map(([label, value, tone]) => {
+              const text = (
+                <>
+                  {label} <span className="font-mono font-bold tabular-nums">{value}</span>
+                </>
+              );
+              return label === "已修复" && fixedLink !== undefined ? (
+                // `z-10`:整行的命中区是轨迹链接的 `::after`,这一条要浮在它上面。
+                <Link
+                  key={label}
+                  to="/stages/$stageId"
+                  params={{ stageId: fixedLink.stageId }}
+                  search={(prev: Record<string, unknown>) => ({
+                    ...prev,
+                    ...stageFilterSearch({
+                      ...NO_STAGE_FILTERS,
+                      disposition: "fixed",
+                      fixedRound: String(fixedLink.round),
+                    }),
+                    finding: undefined,
+                    trace: undefined,
+                    tab: undefined,
+                  })}
+                  replace
+                  onClick={fixedLink.onClick}
+                  aria-label={`查看第 ${fixedLink.round} 轮修复的 ${value} 条 Finding`}
+                  className="touch-link relative z-10 rounded-sm text-success underline decoration-success/40 underline-offset-4 outline-none hover:decoration-success focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  {text}
+                </Link>
+              ) : (
+                <span key={label} className={tone}>
+                  {text}
+                </span>
+              );
+            })
           )}
           {/* 「批次没跑成」与审查轨迹上那一批的「复核结论 N/M」对不上是有意的(issue #420):
               失败的批次在倒下之前给过的结论一律丢掉,库里这几条因此记成没复核,而轨迹如实

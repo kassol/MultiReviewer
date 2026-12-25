@@ -47,7 +47,7 @@ test("缺省不写进地址,空地址读回没有筛选", () => {
 
 test("四格写进地址再读回是同一份,作者名里的反斜杠、空格与纯数字都不变形", () => {
   for (const author of ["张三", "HOST\\27116", "a & b=c", "123", "true", "未知"]) {
-    const filters: StageFilters = { disposition: "pending", severity: "P1", round: "12", author };
+    const filters: StageFilters = { disposition: "pending", severity: "P1", round: "12", fixedRound: "all", author };
     assert.deepEqual(parseStageFilters(throughAddress(stageFilterSearch(filters))), filters);
   }
 });
@@ -76,7 +76,9 @@ test("来时列表的 status 与 source 不会被当成处置状态", () => {
 
 test("时间线上没有的轮次、阶段里没出现过的作者当作没筛", () => {
   const known = { rounds: 3, authors: new Set(["张三"]) };
-  const filters: StageFilters = { disposition: "pending", severity: "P0", round: "3", author: "张三" };
+  const filters: StageFilters = {
+    disposition: "pending", severity: "P0", round: "3", fixedRound: "all", author: "张三",
+  };
   assert.deepEqual(recognizedFilters(filters, known), filters);
   assert.deepEqual(recognizedFilters({ ...filters, round: "4", author: "李四" }, known), {
     ...filters,
@@ -84,4 +86,35 @@ test("时间线上没有的轮次、阶段里没出现过的作者当作没筛",
     author: "all",
   });
   assert.deepEqual(recognizedFilters(NO_STAGE_FILTERS, known), NO_STAGE_FILTERS);
+});
+
+test("「第 N 轮已修复」写成数,读回是同一份,与作者、等级叠得上", () => {
+  const filters: StageFilters = {
+    disposition: "fixed", severity: "P1", round: "all", fixedRound: "12", author: "张三",
+  };
+  assert.equal(stageFilterSearch(filters).fixedRound, 12);
+  assert.deepEqual(parseStageFilters(throughAddress(stageFilterSearch(filters))), filters);
+});
+
+test("fixedRound 只在 disposition=fixed 时成立", () => {
+  for (const disposition of [undefined, "pending", "resolved", "done"]) {
+    const parsed = parseStageFilters({ disposition, fixedRound: 12, round: 3 });
+    assert.equal(parsed.fixedRound, "all");
+    assert.equal(parsed.round, "3");
+  }
+  assert.equal(parseStageFilters({ disposition: "fixed", fixedRound: "x" }).fixedRound, "all");
+});
+
+test("fixedRound 与 round 同时出现时认 fixedRound;它认不出时 round 照旧", () => {
+  const both = parseStageFilters({ disposition: "fixed", fixedRound: 12, round: 3 });
+  assert.deepEqual([both.fixedRound, both.round], ["12", "all"]);
+  const broken = parseStageFilters({ disposition: "fixed", fixedRound: 0, round: 3 });
+  assert.deepEqual([broken.fixedRound, broken.round], ["all", "3"]);
+});
+
+test("fixedRound 大于现有轮次数时当没筛,已修复那一档仍在", () => {
+  const filters: StageFilters = { ...NO_STAGE_FILTERS, disposition: "fixed", fixedRound: "4" };
+  const known = (rounds: number) => ({ rounds, authors: new Set<string>() });
+  assert.deepEqual(recognizedFilters(filters, known(4)), filters);
+  assert.deepEqual(recognizedFilters(filters, known(3)), { ...filters, fixedRound: "all" });
 });
