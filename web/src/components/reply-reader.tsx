@@ -115,8 +115,9 @@ export function ReplyReader({
               {localSecond(at)}
             </Text>
           </div>
-          {/* ghost 键的 hover 底向四周撑出 8px,相邻两颗留 gap-5 才不叠。 */}
-          <div className="flex shrink-0 items-center gap-5 max-sm:gap-3">
+          {/* ghost 键的 hover 底向四周撑出 8px,相邻两颗留 gap-5 才不叠;触屏上每颗收到 44px、
+              隔 16px,点击区正好相接。 */}
+          <div className="flex shrink-0 items-center gap-5 max-sm:gap-3 pointer-coarse:gap-4 pointer-coarse:[&>button]:box-border">
             {clipped || titleOpen ? (
               <IconButton
                 type="button"
