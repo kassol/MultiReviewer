@@ -17,6 +17,7 @@ import { Statement } from "@/components/statement";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { findingBrief, type FindingBriefContext } from "@/lib/finding-brief";
+import { hasText, originalSaidCount } from "@/lib/finding-entry";
 import { isAnchorable } from "@/lib/finding-position";
 import { languageOf, splitHighlightedLines, splitIndent } from "@/lib/highlight-lines";
 import { localClock, localDay } from "@/lib/time";
@@ -118,13 +119,8 @@ const CODE_TINT = { add: "bg-success-tint/50", del: "bg-danger-tint/50", context
 const SEVERITY_COLOR = { P0: "red", P1: "amber", P2: "gray" } as const;
 
 /** 已处置:人工与「已修复」自动处置都算。 */
-function findingDisposed(finding: StageFinding): boolean {
+export function findingDisposed(finding: StageFinding): boolean {
   return finding.disposition === "resolved" || finding.disposition === "fixed";
-}
-
-/** 影响或建议有内容:null(升级前没存)与空串(模型没给)都是没有这一段。 */
-function hasText(value: string | null): boolean {
-  return value !== null && value !== "";
 }
 
 /**
@@ -173,7 +169,7 @@ function CarriedSaid({ said }: { said: StageFinding["carried"][number] }) {
  * ——展开与正文逐字相同,是白按一下。
  */
 function OriginalSaid({ finding }: { finding: StageFinding }) {
-  if (finding.attributions.length <= 1 && finding.carried.length === 0) return null;
+  if (originalSaidCount(finding) === 0) return null;
   return (
     <Collapsible.Root className="group/said flex flex-col gap-1.5">
       <Collapsible.Trigger
@@ -343,6 +339,7 @@ export function FindingRow({
   assign,
   onDisposed,
   heading = true,
+  compact = false,
   brief,
 }: {
   finding: StageFinding;
@@ -352,6 +349,11 @@ export function FindingRow({
   onDisposed?: DisposedHandler;
   /** 徽章与标题由卡片自己画。阶段列表的卡头已经画了这两样,那里传 false。 */
   heading?: boolean;
+  /**
+   * 只画动作那一段(阶段列表的窄屏卡):正文由卡头画,元信息在侧滑里读。与宽卡是同一个组件
+   * 的两种画法,转屏时填到一半的原因因此还在。
+   */
+  compact?: boolean;
   /** 复制给 AI 时附带的场景信息(那一轮的 head),由调用页从阶段汇总的时间线里取。 */
   brief?: FindingBriefContext;
 }) {
@@ -398,102 +400,108 @@ export function FindingRow({
     // 宽卡(阶段列表)正文与元信息左右分栏:正文行宽封在 56rem,右边那半张卡原来是空的,
     // 归属、行作者与处置挪过去,一张卡矮一截,几百条往下扫得更快。窄卡(侧滑里那张)
     // 不到 64rem,照旧上下排。按容器宽度分,不按视口:同一个组件两处宽度差一倍。
-    <div className="@container border-t border-overlay-line px-4 py-3">
+    <div className={`@container ${compact ? "px-4 pt-1.5 pb-3" : "border-t border-overlay-line px-4 py-3"}`}>
       <div className="flex flex-col gap-3 @5xl:grid @5xl:grid-cols-[minmax(0,56rem)_minmax(0,1fr)] @5xl:gap-8">
-        <div className="flex min-w-0 flex-col gap-1.5">
-          {heading ? (
-            <div className="flex flex-col gap-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <FindingBadges finding={finding} />
+        {compact ? null : (
+          <div className="flex min-w-0 flex-col gap-1.5">
+            {heading ? (
+              <div className="flex flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <FindingBadges finding={finding} />
+                </div>
+                {finding.title === "" ? null : (
+                  <p className={`text-lg font-semibold break-words ${resolved ? "text-text-secondary line-through" : ""}`}>
+                    {finding.title}
+                  </p>
+                )}
               </div>
-              {finding.title === "" ? null : (
-                <p className={`text-lg font-semibold break-words ${resolved ? "text-text-secondary line-through" : ""}`}>
-                  {finding.title}
-                </p>
-              )}
-            </div>
-          ) : null}
+            ) : null}
 
-          {/* 正文是代表段那一份问题 / 影响 / 建议(issue #278):几个模型报同一处时人要读的
-              是一份说清楚的说法,谁报的退到下面那一行。 */}
-          <BodyPart
-            text={finding.description}
-            resolved={resolved}
-            struck={resolved && finding.title === ""}
-          />
-          {hasText(finding.impact) ? (
-            <BodyPart label="影响" text={finding.impact ?? ""} resolved={resolved} />
-          ) : null}
-          {hasText(finding.suggestion) ? (
-            <BodyPart label="建议" text={finding.suggestion ?? ""} resolved={resolved} />
-          ) : null}
+            {/* 正文是代表段那一份问题 / 影响 / 建议(issue #278):几个模型报同一处时人要读的
+                是一份说清楚的说法,谁报的退到下面那一行。 */}
+            <BodyPart
+              text={finding.description}
+              resolved={resolved}
+              struck={resolved && finding.title === ""}
+            />
+            {hasText(finding.impact) ? (
+              <BodyPart label="影响" text={finding.impact ?? ""} resolved={resolved} />
+            ) : null}
+            {hasText(finding.suggestion) ? (
+              <BodyPart label="建议" text={finding.suggestion ?? ""} resolved={resolved} />
+            ) : null}
 
-          <OriginalSaid finding={finding} />
-        </div>
+            <OriginalSaid finding={finding} />
+          </div>
+        )}
         <div className="flex min-w-0 flex-col gap-1.5 @5xl:border-l @5xl:border-overlay-line @5xl:pl-6">
-          {/* 口头或在日志、API 里提到一条 Finding 时用的号,与地址上的 `finding=` 是同一个。放在
-              这一列而不放卡头:卡头整块是链接,里面的字选不中、复制不了。 */}
-          <MetaRow label="编号">
-            <span className="font-mono text-sm tabular-nums select-all">#{finding.id}</span>
-          </MetaRow>
+          {compact ? null : (
+            <>
+              {/* 口头或在日志、API 里提到一条 Finding 时用的号,与地址上的 `finding=` 是同一个。放在
+                  这一列而不放卡头:卡头整块是链接,里面的字选不中、复制不了。 */}
+              <MetaRow label="编号">
+                <span className="font-mono text-sm tabular-nums select-all">#{finding.id}</span>
+              </MetaRow>
 
-          {/* 归属一行(ADR 0015):报出它的模型全列出来,一个都不藏,但不再抢正文。 */}
-          <MetaRow label="报出模型">
-            {finding.models.map((model) => (
-              <span key={model} className="min-w-0 rounded-chip bg-fill px-1.5 py-0.5 font-mono text-xs break-all">
-                {model}
-              </span>
-            ))}
-          </MetaRow>
-
-          <LineAuthorLine lineAuthor={finding.lineAuthor} />
-          <AssigneeLine finding={finding} {...(assign === undefined ? {} : { assign })} />
-
-          {finding.continuedFrom === null ? null : (
-            <MetaRow label="延续">
-              <a
-                href={finding.continuedFrom}
-                target="_blank"
-                rel="noreferrer"
-                className="touch-link text-primary underline underline-offset-4"
-              >
-                延续自上一处评论
-              </a>
-              <span>原位置代码已改写；复核判定该 Finding 仍在</span>
-            </MetaRow>
-          )}
-
-          {/* 交接未完成(ADR 0025):旧评论还留在 Forge 上待关闭。摆在处置状态旁,读的人知道
-              这条在 Forge 上还有一条打开的旧评论,可以去处置;下一轮收尾会自动重试关闭。 */}
-          {finding.handoffPending ? (
-            <p className="text-sm text-warning">
-              交接未完成 · 旧评论尚未关闭，仍可在 Forge 上处置；下一轮 Review Run 收尾时重试关闭
-            </p>
-          ) : null}
-
-          {autoDisposed ? (
-            <MetaRow label="处置">
-              已修复 · 自动处置
-              {finding.disposedAt === null ? null : (
-                <>
-                  {" · "}
-                  <span className="tabular-nums">
-                    {localDay(finding.disposedAt)} {localClock(finding.disposedAt)}
+              {/* 归属一行(ADR 0015):报出它的模型全列出来,一个都不藏,但不再抢正文。 */}
+              <MetaRow label="报出模型">
+                {finding.models.map((model) => (
+                  <span key={model} className="min-w-0 rounded-chip bg-fill px-1.5 py-0.5 font-mono text-xs break-all">
+                    {model}
                   </span>
-                </>
+                ))}
+              </MetaRow>
+
+              <LineAuthorLine lineAuthor={finding.lineAuthor} />
+              <AssigneeLine finding={finding} {...(assign === undefined ? {} : { assign })} />
+
+              {finding.continuedFrom === null ? null : (
+                <MetaRow label="延续">
+                  <a
+                    href={finding.continuedFrom}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="touch-link text-primary underline underline-offset-4"
+                  >
+                    延续自上一处评论
+                  </a>
+                  <span>原位置代码已改写；复核判定该 Finding 仍在</span>
+                </MetaRow>
               )}
-            </MetaRow>
-          ) : finding.disposedBy === null ? null : (
-            <MetaRow label="处置">
-              {resolved ? "无需处理" : "恢复为待处置"} · {finding.disposedBy} ·{" "}
-              <span className="tabular-nums">{localDay(finding.disposedAt!)} {localClock(finding.disposedAt!)}</span>
-            </MetaRow>
-          )}
-          {finding.note === null ? null : (
-            <MetaRow label="备注">
-              {/* 普通正文:套一层圆角底色时它看着像一颗能点的按钮。 */}
-              <span className="break-words text-text">{finding.note}</span>
-            </MetaRow>
+
+              {/* 交接未完成(ADR 0025):旧评论还留在 Forge 上待关闭。摆在处置状态旁,读的人知道
+                  这条在 Forge 上还有一条打开的旧评论,可以去处置;下一轮收尾会自动重试关闭。 */}
+              {finding.handoffPending ? (
+                <p className="text-sm text-warning">
+                  交接未完成 · 旧评论尚未关闭，仍可在 Forge 上处置；下一轮 Review Run 收尾时重试关闭
+                </p>
+              ) : null}
+
+              {autoDisposed ? (
+                <MetaRow label="处置">
+                  已修复 · 自动处置
+                  {finding.disposedAt === null ? null : (
+                    <>
+                      {" · "}
+                      <span className="tabular-nums">
+                        {localDay(finding.disposedAt)} {localClock(finding.disposedAt)}
+                      </span>
+                    </>
+                  )}
+                </MetaRow>
+              ) : finding.disposedBy === null ? null : (
+                <MetaRow label="处置">
+                  {resolved ? "无需处理" : "恢复为待处置"} · {finding.disposedBy} ·{" "}
+                  <span className="tabular-nums">{localDay(finding.disposedAt!)} {localClock(finding.disposedAt!)}</span>
+                </MetaRow>
+              )}
+              {finding.note === null ? null : (
+                <MetaRow label="备注">
+                  {/* 普通正文:套一层圆角底色时它看着像一颗能点的按钮。 */}
+                  <span className="break-words text-text">{finding.note}</span>
+                </MetaRow>
+              )}
+            </>
           )}
 
           {/* 复制给 AI 与「无需处理」是一对:一条拿去改,一条决定不改。两者并排,复制在前
@@ -581,7 +589,7 @@ export function FindingRow({
                   </>
                 )}
               </div>
-              {finding.commentHtmlUrl === null ? null : (
+              {compact || finding.commentHtmlUrl === null ? null : (
                 <a
                   href={finding.commentHtmlUrl}
                   target="_blank"
@@ -715,7 +723,7 @@ function FindingCells({
  *
  * 整个文件的 diff 一次全渲染,渲染成本按 hunk 隔离:每个 hunk 自成一张表,屏幕外的那些
  * 由浏览器跳过布局与绘制(`content-visibility: auto`)。当条 Finding 所在的那一个不跳过,
- * 它那一行滚到视野正中的落点才准确。
+ * 它那一行滚到视野正中(窄屏是上部)的落点才准确。
  *
  * `memo`:一个大文件上千行,换一条时页面会重渲染好几遍,而 diff 只该跟着焦点那一格重画一次。
  */
@@ -748,7 +756,10 @@ export const FilePatch = memo(function FilePatch({
   // patch 到手才有行可滚:锚定行是它渲染出来之后才存在的 DOM。
   const focusRow = useRef<HTMLTableRowElement>(null);
   useEffect(() => {
-    focusRow.current?.scrollIntoView({ block: "center" });
+    // 窄屏落在上部(`scroll-mt` 在那一行上):影响与建议只在它下面这张卡里读得到,居中的话
+    // 卡片从屏幕一半以下才开始。
+    const narrow = window.matchMedia("(width < 40rem)").matches;
+    focusRow.current?.scrollIntoView({ block: narrow ? "start" : "center" });
     // 上一条 / 下一条落在同一个文件里时 patch 不变,变的只有焦点。
   }, [patch.data, focusFindingId]);
 
@@ -913,7 +924,7 @@ export const FilePatch = memo(function FilePatch({
                             ? { ref: focusRow }
                             : {})}
                           // 细指针上悬停的那一行整行提一档:侧滑九百多像素宽,行号与代码隔得远。
-                          className="pointer-fine:hover:[&>td]:bg-accent-tint"
+                          className="max-sm:scroll-mt-24 pointer-fine:hover:[&>td]:bg-accent-tint"
                         >
                           {/* 底色分两档:行号槽铺满 tint,代码格减半——改动在哪靠槽认,代码本身
                               保持好读。 */}
