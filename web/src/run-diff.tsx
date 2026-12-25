@@ -1,6 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { HLJSApi } from "highlight.js";
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import {
   CheckCircledIcon,
@@ -17,6 +26,7 @@ import { NoteLine } from "@/components/note";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { findingBrief, type FindingBriefContext } from "@/lib/finding-brief";
+import { blockVisibility, diffBlocks, scrollShift } from "@/lib/diff-blocks";
 import { eagerHunks, hunkHeight } from "@/lib/eager-hunks";
 import { hasText, originalSaidCount } from "@/lib/finding-entry";
 import { isAnchorable } from "@/lib/finding-position";
@@ -717,6 +727,230 @@ function FindingCells({
   );
 }
 
+/** 与自己无关的那几格一律收 `undefined`,`memo` 才挡得住换条时的整片重画。 */
+type DiffRowsProps = {
+  /** hunk 头;不是这个 hunk 的第一块时为 null。 */
+  header: string | null;
+  lines: readonly DiffLine[];
+  /** 这一块的第一行在 hunk 里排第几,`highlighted` 按它取。 */
+  firstLine: number;
+  /** 整个 hunk 逐行的高亮结果。 */
+  highlighted: readonly string[] | null;
+  wholeFileAdded: boolean;
+  /** 焦点行的行号,只给它所在的那一块。 */
+  focusLine: number | undefined;
+  focusRow: React.Ref<HTMLTableRowElement>;
+  /** 按行号取 Finding,只给挂着 Finding 的块。 */
+  byLine: ReadonlyMap<number, readonly StageFinding[]> | undefined;
+  canDispose: boolean;
+  assign: AssignControl | undefined;
+  focusFindingId: number | undefined;
+  briefFor: ((finding: StageFinding) => FindingBriefContext) | undefined;
+};
+
+/**
+ * 一块 diff:一张表,挂在它里面的 Finding 各在自己锚定的那一行下面。
+ *
+ * 每一块一张表:一张大表的布局要把全部行算一遍,分表之后跳过的那些不参与。各表共用同一份
+ * colgroup 加 table-fixed,列宽因此对齐。行号列的宽度是外层的 `--gutter`(按这个文件最大
+ * 行号的位数算),不折行。
+ */
+const DiffRows = memo(function DiffRows({
+  header,
+  lines,
+  firstLine,
+  highlighted,
+  wholeFileAdded,
+  focusLine,
+  focusRow,
+  byLine,
+  canDispose,
+  assign,
+  focusFindingId,
+  briefFor,
+}: DiffRowsProps) {
+  return (
+    <table className="w-full table-fixed border-collapse font-mono text-xs leading-5">
+      <colgroup>
+        {/* 窄屏收掉旧行号列:390px 上两列行号占掉四分之一,深缩进的代码一行折五六段。
+            Finding 只锚新侧行号,删除行靠红底与 − 认。 */}
+        <col className="w-[var(--gutter)] max-sm:w-0" />
+        <col className="w-[var(--gutter)]" />
+        <col />
+      </colgroup>
+      <tbody>
+        {header === null ? null : (
+          <tr className="bg-sunken">
+            {/* hunk 头拆成两截:`@@ … @@` 的范围是机器读的,次级色;后面那段是 git 给的
+                所在函数或类,人靠它认这一段在哪,走主文字色。 */}
+            <td colSpan={3} className="border-y border-overlay-line px-3 py-1 whitespace-pre-wrap break-words text-text-secondary">
+              {header.slice(0, header.indexOf("@@", 2) + 2)}
+              <span className="text-text">{header.slice(header.indexOf("@@", 2) + 2)}</span>
+            </td>
+          </tr>
+        )}
+        {lines.map((line, index) => (
+          <Fragment key={index}>
+            <tr
+              {...(line.newLine !== null && line.newLine === focusLine
+                ? { ref: focusRow }
+                : {})}
+              // 细指针上悬停的那一行整行提一档:侧滑九百多像素宽,行号与代码隔得远。
+              className="max-sm:scroll-mt-24 pointer-fine:hover:[&>td]:bg-accent-tint"
+            >
+              {/* 底色分两档:行号槽铺满 tint,代码格减半——改动在哪靠槽认,代码本身
+                  保持好读。 */}
+              <td className={`px-1.5 text-right align-top whitespace-nowrap tabular-nums text-text-secondary select-none max-sm:px-0 ${GUTTER_TINT[line.kind]}`}>
+                {/* 列宽收到 0 而不是 display:none:整格拿掉会让后两格各往前挪一列,
+                    代码落进 48px 的行号列里。 */}
+                <span className="max-sm:hidden">{line.oldLine ?? ""}</span>
+              </td>
+              {/* 点进来的那条 Finding 锚的就是这一行:行号换主色底,卡片指哪一行不用猜。 */}
+              <td
+                className={`px-1.5 text-right align-top whitespace-nowrap tabular-nums select-none ${
+                  line.newLine !== null && line.newLine === focusLine
+                    ? "bg-accent-track font-semibold text-primary"
+                    : `text-text-secondary ${GUTTER_TINT[line.kind]}`
+                }`}
+              >
+                {line.newLine ?? ""}
+              </td>
+              <td
+                className={`pr-2 pl-[calc(0.5rem+2ch)] -indent-[2ch] align-top whitespace-pre-wrap break-words max-sm:break-all text-text ${
+                  wholeFileAdded ? "" : CODE_TINT[line.kind]
+                }`}
+              >
+                <span className="inline-block w-[2ch] indent-0 select-none text-text-secondary">
+                  {line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}
+                </span>
+                <CodeText
+                  text={line.text}
+                  html={highlighted?.[firstLine + index]}
+                />
+              </td>
+            </tr>
+            {line.newLine === null || byLine === undefined ? null : (
+              <FindingCells
+                findings={byLine.get(line.newLine) ?? []}
+                canDispose={canDispose}
+                {...(assign === undefined ? {} : { assign })}
+                {...(focusFindingId === undefined ? {} : { focusFindingId })}
+                {...(briefFor === undefined ? {} : { briefFor })}
+              />
+            )}
+          </Fragment>
+        ))}
+      </tbody>
+    </table>
+  );
+});
+
+/** 往上找到真正在滚的那一层。 */
+function scrollerOf(node: HTMLElement): HTMLElement | null {
+  for (let parent = node.parentElement; parent !== null; parent = parent.parentElement) {
+    if (/auto|scroll/.test(getComputedStyle(parent).overflowY)) return parent;
+  }
+  return null;
+}
+
+/**
+ * 上方的块从估的高度变成真的时,视口里的内容要留在原处。多数浏览器自己会做(overflow-anchor),
+ * 不会的(Safari)在这里补:ResizeObserver 在排版之后、画出来之前回调,人看不到那一下跳动。
+ */
+function holdScroll(scroller: HTMLElement, elements: readonly Element[]) {
+  const heights = new Map<Element, number>();
+  // 已经按真实高度画出来的。占位与浏览器跳过的不在里面。
+  const drawn = new Set<Element>();
+  const sync = (): void => {
+    for (const element of elements) {
+      heights.set(element, element.getBoundingClientRect().height);
+      if ((element as HTMLElement).style.contentVisibility === "visible") drawn.add(element);
+    }
+  };
+  sync();
+  const observer = new ResizeObserver((entries) => {
+    const changes = entries.flatMap(({ target }) => {
+      const { top, height: after } = target.getBoundingClientRect();
+      const before = heights.get(target)!;
+      if (before === after) return [];
+      heights.set(target, after);
+      return [{ target, top, before, after, drawn: drawn.has(target) }];
+    });
+    changes.sort((a, b) => a.top - b.top);
+    const shift = scrollShift(scroller.getBoundingClientRect().top, changes);
+    if (shift !== 0) scroller.scrollTop += shift;
+    for (const { target } of changes) if (target.childElementCount > 0) drawn.add(target);
+  });
+  for (const element of elements) observer.observe(element);
+  return {
+    /** 刚主动滚到了某一行:以此刻的高度为准,不把它当成要补的变化。 */
+    sync,
+    near: (element: Element, inside: boolean): void => {
+      if (!inside) drawn.delete(element);
+      else if (element.childElementCount > 0) drawn.add(element);
+    },
+    disconnect: () => observer.disconnect(),
+  };
+}
+
+const NO_BLOCKS: ReadonlySet<number> = new Set();
+
+/**
+ * 滚动位置上下各一屏半之内的是哪几块(`lib/diff-blocks.ts`)。`container` 挂在各块的父节点上,
+ * 主动滚到某一行之后调一次 `settled`。
+ *
+ * 滚远的退出去:一路滚到底而全留着的话,四万行最后还是都在页面上,关侧滑又要等几秒。占位沿用
+ * 浏览器记下的实测高度,收回不动版面。选中的文字还在里面的块先留着,收回会让选区跟着没掉。
+ */
+function useNearBlocks(enabled: boolean, blocks: readonly unknown[]) {
+  // 连同它算自哪一份 `blocks` 一起记:换了文件,旧的序号就不作数。
+  const [near, setNear] = useState({ blocks, indexes: NO_BLOCKS });
+  const hold = useRef<ReturnType<typeof holdScroll> | null>(null);
+  const settled = useCallback(() => hold.current?.sync(), []);
+  const container = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!enabled || node === null) return;
+      const scroller = scrollerOf(node);
+      const elements = [...node.children];
+      const indexOf = new Map(elements.map((element, index) => [element, index]));
+      const inside = new Set<number>();
+      if (scroller !== null && !CSS.supports("overflow-anchor", "auto")) {
+        hold.current = holdScroll(scroller, elements);
+      }
+      const observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            const index = indexOf.get(entry.target)!;
+            if (entry.isIntersecting) inside.add(index);
+            else inside.delete(index);
+            hold.current?.near(entry.target, entry.isIntersecting);
+          }
+          const selection = window.getSelection();
+          setNear((current) => {
+            const indexes = new Set(inside);
+            if (current.blocks === blocks && selection !== null && !selection.isCollapsed) {
+              for (const index of current.indexes) {
+                if (selection.containsNode(elements[index]!, true)) indexes.add(index);
+              }
+            }
+            return { blocks, indexes };
+          });
+        },
+        { root: scroller, rootMargin: "150% 0px" },
+      );
+      for (const element of elements) observer.observe(element);
+      return () => {
+        observer.disconnect();
+        hold.current?.disconnect();
+        hold.current = null;
+      };
+    },
+    [enabled, blocks],
+  );
+
+  return { container, settled, near: near.blocks === blocks ? near.indexes : NO_BLOCKS };
+}
+
 /**
  * 一个文件在某一轮 Review Range 里的 unified diff,同一文件的 Finding 各挂在自己锚定的
  * 那一行下面(issue #189 的 Finding 侧滑)。
@@ -729,6 +963,9 @@ function FindingCells({
  * 整个文件的 diff 一次全渲染,渲染成本按 hunk 隔离:每个 hunk 自成一张表,屏幕外的那些
  * 由浏览器跳过布局与绘制(`content-visibility: auto`)。当条 Finding 所在的那一个与它附近
  * 的不跳过(`lib/eager-hunks.ts`):它们的高度在滚动之前就是真的,落点一次到位。
+ *
+ * 超过 3000 行的另切成块(`lib/diff-blocks.ts`),滚到附近才画:几万行光是建出来就要几秒,
+ * 跳过布局救不了,拆掉它们时还要再卡一次。
  *
  * `memo`:一个大文件上千行,换一条时页面会重渲染好几遍,而 diff 只该跟着焦点那一格重画一次。
  */
@@ -760,14 +997,6 @@ export const FilePatch = memo(function FilePatch({
   });
   // patch 到手才有行可滚:锚定行是它渲染出来之后才存在的 DOM。
   const focusRow = useRef<HTMLTableRowElement>(null);
-  // 画出来之前就滚好:放在 `useEffect` 里会先画一帧文件开头,再跳到那一行。
-  useLayoutEffect(() => {
-    // 窄屏落在上部(`scroll-mt` 在那一行上):影响与建议只在它下面这张卡里读得到,居中的话
-    // 卡片从屏幕一半以下才开始。
-    const narrow = window.matchMedia("(width < 40rem)").matches;
-    focusRow.current?.scrollIntoView({ block: narrow ? "start" : "center" });
-    // 上一条 / 下一条落在同一个文件里时 patch 不变,变的只有焦点。
-  }, [patch.data, focusFindingId]);
 
   const hunks = useMemo(
     () => (patch.data === undefined ? [] : parseUnifiedDiff(patch.data.patch)),
@@ -788,58 +1017,91 @@ export const FilePatch = memo(function FilePatch({
       live = false;
     };
   }, [language]);
-  const highlighted = useMemo(
-    () =>
-      hljs === null || language === undefined
-        ? null
-        : hunks.map((hunk) =>
-            // ponytail: 同步高亮,超过 3000 行的 hunk 直接不高亮;要覆盖它得挪进 worker。
-            hunk.lines.length > 3000
-              ? null
-              : splitHighlightedLines(
-                  hljs.highlight(hunk.lines.map((line) => line.text).join("\n"), {
-                    language,
-                    ignoreIllegals: true,
-                  }).value,
-                ),
-          ),
-    [hljs, language, hunks],
-  );
-  const rendered = new Set(
-    hunks.flatMap((hunk) =>
-      hunk.lines.flatMap((line) => (line.newLine === null ? [] : [line.newLine])),
-    ),
-  );
+  // 用到哪个 hunk 才高亮哪个:切了块的文件里,没滚到的不必算。
+  const highlightedOf = useMemo(() => {
+    const done = new Map<DiffHunk, string[] | null>();
+    return (hunk: DiffHunk): string[] | null => {
+      if (hljs === null || language === undefined) return null;
+      let lines = done.get(hunk);
+      if (lines === undefined) {
+        // ponytail: 同步高亮,超过 3000 行的 hunk 直接不高亮;要覆盖它得挪进 worker。
+        lines =
+          hunk.lines.length > 3000
+            ? null
+            : splitHighlightedLines(
+                hljs.highlight(hunk.lines.map((line) => line.text).join("\n"), {
+                  language,
+                  ignoreIllegals: true,
+                }).value,
+              );
+        done.set(hunk, lines);
+      }
+      return lines;
+    };
+  }, [hljs, language, hunks]);
+  const { rendered, wholeFileAdded, gutterDigits } = useMemo(() => {
+    const newLines = new Set<number>();
+    let onlyAdded = true;
+    let maxLine = 0;
+    for (const hunk of hunks) {
+      for (const line of hunk.lines) {
+        if (line.newLine !== null) newLines.add(line.newLine);
+        if (line.kind !== "add") onlyAdded = false;
+        maxLine = Math.max(maxLine, line.oldLine ?? 0, line.newLine ?? 0);
+      }
+    }
+    return {
+      rendered: newLines,
+      // 整个文件都是新增(新文件)时,「哪几行是新的」不携带信息:代码格不铺绿,只留行号槽那
+      // 一道,免得一整屏绿底。
+      wholeFileAdded: onlyAdded,
+      // 行号槽的宽度跟着这个文件最大的行号走:定宽 48px 装得下四位,两万多行的文件五位行号
+      // 会在槽里折成两行。最少按四位留,小文件之间槽宽不跳。
+      gutterDigits: Math.max(4, String(maxLine).length),
+    };
+  }, [hunks]);
   // 可锚定的判据同一份(issue #368 追加修复):行号落在这一轮渲染范围内,且位置就属于
   // 这一轮——位置属于别的轮次时行号即使落在范围内也不算,那是另一轮代码上的巧合。
-  const byLine = new Map<number, StageFinding[]>();
-  for (const finding of findings) {
-    if (!isAnchorable(finding, runId, rendered)) continue;
-    byLine.set(finding.line, [...(byLine.get(finding.line) ?? []), finding]);
-  }
+  const byLine = useMemo(() => {
+    const anchored = new Map<number, StageFinding[]>();
+    for (const finding of findings) {
+      if (!isAnchorable(finding, runId, rendered)) continue;
+      anchored.set(finding.line, [...(anchored.get(finding.line) ?? []), finding]);
+    }
+    return anchored;
+  }, [findings, runId, rendered]);
   const unanchored = findings.filter((finding) => !isAnchorable(finding, runId, rendered));
-  // 整个文件都是新增(新文件)时,「哪几行是新的」不携带信息:代码格不铺绿,只留行号槽那
-  // 一道,免得一整屏绿底。
-  const wholeFileAdded = hunks.every((hunk) => hunk.lines.every((line) => line.kind === "add"));
-  // 行号槽的宽度跟着这个文件最大的行号走:定宽 48px 装得下四位,两万多行的文件五位行号
-  // 会在槽里折成两行。最少按四位留,小文件之间槽宽不跳。
-  const gutterDigits = Math.max(
-    4,
-    ...hunks.flatMap((hunk) =>
-      hunk.lines.map((line) => String(Math.max(line.oldLine ?? 0, line.newLine ?? 0)).length),
-    ),
-  );
   const focusLine = findings.find((finding) => finding.id === focusFindingId)?.line;
+  const { split, blocks } = useMemo(() => {
+    const cut = diffBlocks(hunks.map((hunk) => hunk.lines.length));
+    return {
+      split: cut.split,
+      blocks: cut.blocks.map(({ hunk, start, end }) => {
+        const lines = hunks[hunk]!.lines.slice(start, end);
+        return { hunk: hunks[hunk]!, start, lines, newLines: lines.map((line) => line.newLine) };
+      }),
+    };
+  }, [hunks]);
   // 浏览器给屏幕上下各一屏半之内的 hunk 都做布局,焦点行在屏幕里,最远隔两屏半。
-  const eager = useMemo(
-    () =>
-      eagerHunks(
-        hunks.map((hunk) => hunk.lines.map((line) => line.newLine)),
-        focusLine,
-        window.innerHeight * 2.5,
-      ),
-    [hunks, focusLine],
-  );
+  const eager = useMemo(() => {
+    // 切了块而焦点锚不上时停在文件开头:那几块也得一开始就在。
+    const [first] = split ? rendered : [];
+    return eagerHunks(
+      blocks.map((block) => block.newLines),
+      focusLine !== undefined && rendered.has(focusLine) ? focusLine : first,
+      window.innerHeight * 2.5,
+    );
+  }, [split, blocks, rendered, focusLine]);
+  const { container, settled, near } = useNearBlocks(split, blocks);
+  // 画出来之前就滚好:放在 `useEffect` 里会先画一帧文件开头,再跳到那一行。
+  useLayoutEffect(() => {
+    // 窄屏落在上部(`scroll-mt` 在那一行上):影响与建议只在它下面这张卡里读得到,居中的话
+    // 卡片从屏幕一半以下才开始。
+    const narrow = window.matchMedia("(width < 40rem)").matches;
+    focusRow.current?.scrollIntoView({ block: narrow ? "start" : "center" });
+    settled();
+    // 上一条 / 下一条落在同一个文件里时 patch 不变,变的只有焦点。
+  }, [patch.data, focusFindingId, settled]);
 
   if (patch.isPending) {
     return (
@@ -890,97 +1152,50 @@ export const FilePatch = memo(function FilePatch({
       )}
       {hunks.length === 0 ? null : (
         <div
+          ref={container}
           className="min-w-0"
           role="group"
           aria-label={`${path} 的代码差异`}
           style={{ "--gutter": `calc(${gutterDigits}ch + 0.75rem)` } as React.CSSProperties}
         >
-          {hunks.map((hunk, hunkIndex) => {
+          {blocks.map(({ hunk, start, lines, newLines }, index) => {
+            const anchored = newLines.some((line) => line !== null && byLine.has(line));
+            const visibility = blockVisibility({
+              split,
+              eager: index >= eager.first && index <= eager.last,
+              near: near.has(index),
+              anchored,
+            });
             return (
               <div
-                key={hunkIndex}
-                // 屏幕外的 hunk 由浏览器跳过布局与绘制,滚到时再渲染;预留高度按行数乘一行
-                // 的高度估,`auto` 让它渲染过一次后改用实测值。`eager` 那几个不跳过,它们也写预留
-                // 高度:换一条之后它们转成跳过的,用的就是刚才的实测值。
+                key={index}
+                // 屏幕外的由浏览器跳过布局与绘制,滚到时再渲染;预留高度按行数乘一行的高度估,
+                // `auto` 让它渲染过一次后改用实测值。不跳过的那几个也写预留高度:之后转成跳过
+                // 或占位的,用的就是刚才的实测值。
                 style={{
-                  contentVisibility:
-                    hunkIndex >= eager.first && hunkIndex <= eager.last ? "visible" : "auto",
-                  containIntrinsicSize: `auto ${hunkHeight(hunk.lines.length)}px`,
+                  contentVisibility: visibility,
+                  containIntrinsicSize: `auto ${hunkHeight(lines.length, start === 0)}px`,
                 }}
+                {...(visibility === "hidden" ? { "aria-hidden": true } : {})}
               >
-                {/* 每个 hunk 一张表:一张大表的布局要把全部行算一遍,分表之后跳过的那些
-                    不参与。各表共用同一份 colgroup 加 table-fixed,列宽因此对齐。行号列
-                    的宽度是外层的 `--gutter`(按这个文件最大行号的位数算),不折行。 */}
-                <table className="w-full table-fixed border-collapse font-mono text-xs leading-5">
-                  <colgroup>
-                    {/* 窄屏收掉旧行号列:390px 上两列行号占掉四分之一,深缩进的代码一行折五六段。
-                        Finding 只锚新侧行号,删除行靠红底与 − 认。 */}
-                    <col className="w-[var(--gutter)] max-sm:w-0" />
-                    <col className="w-[var(--gutter)]" />
-                    <col />
-                  </colgroup>
-                  <tbody>
-                    <tr className="bg-sunken">
-                      {/* hunk 头拆成两截:`@@ … @@` 的范围是机器读的,次级色;后面那段是 git 给的
-                          所在函数或类,人靠它认这一段在哪,走主文字色。 */}
-                      <td colSpan={3} className="border-y border-overlay-line px-3 py-1 whitespace-pre-wrap break-words text-text-secondary">
-                        {hunk.header.slice(0, hunk.header.indexOf("@@", 2) + 2)}
-                        <span className="text-text">{hunk.header.slice(hunk.header.indexOf("@@", 2) + 2)}</span>
-                      </td>
-                    </tr>
-                    {hunk.lines.map((line, index) => (
-                      <Fragment key={index}>
-                        <tr
-                          {...(line.newLine !== null && line.newLine === focusLine
-                            ? { ref: focusRow }
-                            : {})}
-                          // 细指针上悬停的那一行整行提一档:侧滑九百多像素宽,行号与代码隔得远。
-                          className="max-sm:scroll-mt-24 pointer-fine:hover:[&>td]:bg-accent-tint"
-                        >
-                          {/* 底色分两档:行号槽铺满 tint,代码格减半——改动在哪靠槽认,代码本身
-                              保持好读。 */}
-                          <td className={`px-1.5 text-right align-top whitespace-nowrap tabular-nums text-text-secondary select-none max-sm:px-0 ${GUTTER_TINT[line.kind]}`}>
-                            {/* 列宽收到 0 而不是 display:none:整格拿掉会让后两格各往前挪一列,
-                                代码落进 48px 的行号列里。 */}
-                            <span className="max-sm:hidden">{line.oldLine ?? ""}</span>
-                          </td>
-                          {/* 点进来的那条 Finding 锚的就是这一行:行号换主色底,卡片指哪一行不用猜。 */}
-                          <td
-                            className={`px-1.5 text-right align-top whitespace-nowrap tabular-nums select-none ${
-                              line.newLine !== null && line.newLine === focusLine
-                                ? "bg-accent-track font-semibold text-primary"
-                                : `text-text-secondary ${GUTTER_TINT[line.kind]}`
-                            }`}
-                          >
-                            {line.newLine ?? ""}
-                          </td>
-                          <td
-                            className={`pr-2 pl-[calc(0.5rem+2ch)] -indent-[2ch] align-top whitespace-pre-wrap break-words max-sm:break-all text-text ${
-                              wholeFileAdded ? "" : CODE_TINT[line.kind]
-                            }`}
-                          >
-                            <span className="inline-block w-[2ch] indent-0 select-none text-text-secondary">
-                              {line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}
-                            </span>
-                            <CodeText
-                              text={line.text}
-                              html={highlighted?.[hunkIndex]?.[index]}
-                            />
-                          </td>
-                        </tr>
-                        {line.newLine === null ? null : (
-                          <FindingCells
-                            findings={byLine.get(line.newLine) ?? []}
-                            canDispose={canDispose}
-                            {...(assign === undefined ? {} : { assign })}
-                            {...(focusFindingId === undefined ? {} : { focusFindingId })}
-                            {...(briefFor === undefined ? {} : { briefFor })}
-                          />
-                        )}
-                      </Fragment>
-                    ))}
-                  </tbody>
-                </table>
+                {visibility === "hidden" ? null : (
+                  <DiffRows
+                    header={start === 0 ? hunk.header : null}
+                    lines={lines}
+                    firstLine={start}
+                    highlighted={highlightedOf(hunk)}
+                    wholeFileAdded={wholeFileAdded}
+                    focusLine={
+                      focusLine !== undefined && newLines.includes(focusLine) ? focusLine : undefined
+                    }
+                    focusRow={focusRow}
+                    byLine={anchored ? byLine : undefined}
+                    canDispose={canDispose}
+                    assign={anchored ? assign : undefined}
+                    focusFindingId={anchored ? focusFindingId : undefined}
+                    briefFor={anchored ? briefFor : undefined}
+                  />
+                )}
               </div>
             );
           })}

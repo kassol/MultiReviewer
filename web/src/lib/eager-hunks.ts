@@ -3,9 +3,9 @@ const LINE_HEIGHT = 20;
 /** hunk 头那一行:一行字加上下内边距与边线。 */
 const HEADER_HEIGHT = 30;
 
-/** 一个 hunk 最矮有多高。 */
-export function hunkHeight(lineCount: number): number {
-  return HEADER_HEIGHT + lineCount * LINE_HEIGHT;
+/** 一个 hunk 最矮有多高。从中间切出来的那几块(`diff-blocks.ts`)没有 hunk 头。 */
+export function hunkHeight(lineCount: number, withHeader = true): number {
+  return (withHeader ? HEADER_HEIGHT : 0) + lineCount * LINE_HEIGHT;
 }
 
 /**
