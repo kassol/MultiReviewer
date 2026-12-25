@@ -1417,6 +1417,7 @@ function RegisterDialogContent({
                 variant="ghost"
                 color="gray"
                 size={{ initial: "3", sm: "1" }}
+                className="pointer-coarse:box-border"
                 aria-label="关闭注册仓库"
               >
                 <Cross2Icon aria-hidden />

@@ -182,7 +182,7 @@ function LaunchDialogContent({
             </span>
           </Dialog.Title>
 
-          <div className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3">
+          <div className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 pointer-coarse:mt-4">
             <Text as="label" htmlFor="range-review-title" size="2" weight="medium">标题</Text>
             <TextField.Root
               id="range-review-title"
@@ -272,6 +272,7 @@ function LaunchDialogContent({
             variant="ghost"
             color="gray"
             size="3"
+            className="pointer-coarse:box-border"
             aria-label="关闭发起范围审查"
           >
             <Cross2Icon aria-hidden />

@@ -801,6 +801,7 @@ function CreateDialog({ kind, open, busy, error, roles = [], repos, trigger, onO
                 variant="ghost"
                 color="gray"
                 size={{ initial: "3", sm: "1" }}
+                className="pointer-coarse:box-border"
                 aria-label="关闭新建窗口"
               >
                 <Cross2Icon aria-hidden />

@@ -482,7 +482,7 @@ function RuleSetDialogContent({
     >
       {/* 标题形态与发起范围审查、发起基点探索同一套(range-review-launch.tsx):
           主标题 + 灰色常规字重的仓库名,可访问名称因此仍含仓库名。 */}
-      <Dialog.Title size="4" mb="1" className="shrink-0 pr-9 break-all">
+      <Dialog.Title size="4" mb="1" className="shrink-0 pr-9 break-all pointer-coarse:mb-3">
         知识集
         <span className="ml-2 text-md font-normal text-text-secondary">
           {repo.owner}/{repo.repo}
@@ -778,6 +778,7 @@ function RuleSetDialogContent({
               variant="ghost"
               color="gray"
               size={{ initial: "3", sm: "1" }}
+              className="pointer-coarse:box-border"
               aria-label="关闭知识集"
             >
               <Cross2Icon aria-hidden />
@@ -2061,6 +2062,7 @@ function ExplorationLaunchContent({
             variant="ghost"
             color="gray"
             size="3"
+            className="pointer-coarse:box-border"
             aria-label="关闭发起基点探索"
           >
             <Cross2Icon aria-hidden />
@@ -2226,6 +2228,7 @@ function ConsolidationLaunchContent({
             variant="ghost"
             color="gray"
             size="3"
+            className="pointer-coarse:box-border"
             aria-label="关闭发起知识整理"
           >
             <Cross2Icon aria-hidden />
