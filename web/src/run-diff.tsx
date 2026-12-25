@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { HLJSApi } from "highlight.js";
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import {
   CheckCircledIcon,
@@ -17,6 +17,7 @@ import { Statement } from "@/components/statement";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { findingBrief, type FindingBriefContext } from "@/lib/finding-brief";
+import { eagerHunks, hunkHeight } from "@/lib/eager-hunks";
 import { hasText, originalSaidCount } from "@/lib/finding-entry";
 import { isAnchorable } from "@/lib/finding-position";
 import { languageOf, splitHighlightedLines, splitIndent } from "@/lib/highlight-lines";
@@ -726,8 +727,8 @@ function FindingCells({
  * 最上面一段。历史轮次的工作副本被清掉时服务端回 409,那句话同样摊在这里。
  *
  * 整个文件的 diff 一次全渲染,渲染成本按 hunk 隔离:每个 hunk 自成一张表,屏幕外的那些
- * 由浏览器跳过布局与绘制(`content-visibility: auto`)。当条 Finding 所在的那一个不跳过,
- * 它那一行滚到视野正中(窄屏是上部)的落点才准确。
+ * 由浏览器跳过布局与绘制(`content-visibility: auto`)。当条 Finding 所在的那一个与它附近
+ * 的不跳过(`lib/eager-hunks.ts`):它们的高度在滚动之前就是真的,落点一次到位。
  *
  * `memo`:一个大文件上千行,换一条时页面会重渲染好几遍,而 diff 只该跟着焦点那一格重画一次。
  */
@@ -759,7 +760,8 @@ export const FilePatch = memo(function FilePatch({
   });
   // patch 到手才有行可滚:锚定行是它渲染出来之后才存在的 DOM。
   const focusRow = useRef<HTMLTableRowElement>(null);
-  useEffect(() => {
+  // 画出来之前就滚好:放在 `useEffect` 里会先画一帧文件开头,再跳到那一行。
+  useLayoutEffect(() => {
     // 窄屏落在上部(`scroll-mt` 在那一行上):影响与建议只在它下面这张卡里读得到,居中的话
     // 卡片从屏幕一半以下才开始。
     const narrow = window.matchMedia("(width < 40rem)").matches;
@@ -828,6 +830,16 @@ export const FilePatch = memo(function FilePatch({
     ),
   );
   const focusLine = findings.find((finding) => finding.id === focusFindingId)?.line;
+  // 浏览器给屏幕上下各一屏半之内的 hunk 都做布局,焦点行在屏幕里,最远隔两屏半。
+  const eager = useMemo(
+    () =>
+      eagerHunks(
+        hunks.map((hunk) => hunk.lines.map((line) => line.newLine)),
+        focusLine,
+        window.innerHeight * 2.5,
+      ),
+    [hunks, focusLine],
+  );
 
   if (patch.isPending) {
     return (
@@ -884,22 +896,17 @@ export const FilePatch = memo(function FilePatch({
           style={{ "--gutter": `calc(${gutterDigits}ch + 0.75rem)` } as React.CSSProperties}
         >
           {hunks.map((hunk, hunkIndex) => {
-            const hasFocusLine =
-              focusLine !== undefined && hunk.lines.some((line) => line.newLine === focusLine);
             return (
               <div
                 key={hunkIndex}
                 // 屏幕外的 hunk 由浏览器跳过布局与绘制,滚到时再渲染;预留高度按行数乘一行
-                // 的近似高度(text-xs 一行约 20px)估,`auto` 让它渲染过一次后改用实测值。
-                // 当条 Finding 所在的这一个不跳过,`scrollIntoView` 的落点才准确。
-                style={
-                  hasFocusLine
-                    ? { contentVisibility: "visible" }
-                    : {
-                        contentVisibility: "auto",
-                        containIntrinsicSize: `auto ${(hunk.lines.length + 1) * 20}px`,
-                      }
-                }
+                // 的高度估,`auto` 让它渲染过一次后改用实测值。`eager` 那几个不跳过,它们也写预留
+                // 高度:换一条之后它们转成跳过的,用的就是刚才的实测值。
+                style={{
+                  contentVisibility:
+                    hunkIndex >= eager.first && hunkIndex <= eager.last ? "visible" : "auto",
+                  containIntrinsicSize: `auto ${hunkHeight(hunk.lines.length)}px`,
+                }}
               >
                 {/* 每个 hunk 一张表:一张大表的布局要把全部行算一遍,分表之后跳过的那些
                     不参与。各表共用同一份 colgroup 加 table-fixed,列宽因此对齐。行号列
