@@ -32,6 +32,7 @@ colors:
   warning: "#8f6000"
   warning-tint: "rgba(191, 135, 0, 0.1)"
   danger: "#cf222e"
+  danger-text: "#b91d28"
   danger-tint: "rgba(207, 34, 46, 0.09)"
   neutral-dot: "#d2d2d7"
   chrome-bg: "rgba(255, 255, 255, 0.72)"
@@ -182,7 +183,7 @@ components:
     padding: "2px 6px"
   status-badge-error:
     backgroundColor: "{colors.danger-tint}"
-    textColor: "{colors.danger}"
+    textColor: "{colors.danger-text}"
     typography: "{typography.sm}"
     rounded: "{rounded.full}"
     padding: "2px 6px"
@@ -364,10 +365,10 @@ Tailwind preflight 把边框色置成 `currentColor`，`styles.css` 的 base 层
 | --- | --- | --- | --- | --- |
 | 成功 | `--v8-success-icon` #1a7f37 | `--v8-success` #177031 | `--v8-success-tint` rgba(26,127,55,0.1) | 已验证、已完成、正常、可运行 |
 | 警告 | `--v8-warning-icon` #bf8700 | `--v8-warning` #8f6000 | `--v8-warning-tint` rgba(191,135,0,0.1) | 信息缺失、需要关注、降级运行 |
-| 错误 | `--v8-danger` #cf222e | 同左 | `--v8-danger-tint` rgba(207,34,46,0.09) | 失败、不可运行、删除、无效输入 |
+| 错误 | 实底 `--v8-danger` #cf222e，图标同文字 | `--v8-danger-text` #b91d28 | `--v8-danger-tint` rgba(207,34,46,0.09) | 失败、不可运行、删除、无效输入 |
 | 信息 | `--v8-text-muted` #66666b | 同左 | `--v8-fill` | 中性提示、未知、尚未开始 |
 
-状态图标沿用较亮原色保持辨识度，成功与警告文字分别压到 #177031 与 #8f6000，确保在各自 tint 底上通过 AA；危险的图标与文字同色。
+状态图标沿用较亮原色保持辨识度，成功与警告文字分别压到 #177031 与 #8f6000，确保在各自 tint 底上通过 AA；危险的图标与文字同用 `--v8-danger-text`，实底用 `--v8-danger`：原色压在 tint 叠灰底、选中底上不到 4.5:1。
 
 Radix 自带的绿 / 琥珀 / 红比这套设计艳一档，所以 `.radix-themes` 直接覆写组件真正读的那几档（3 / 9 / 10 / 11 与对应 alpha 档），StatusBadge、Callout、`color="red"` 的按钮就都跟着走，不用逐个组件改样式。
 
@@ -716,7 +717,7 @@ Agent 会话页的中栏是一块占满视口的聊天工作台,整页不滚:`Pa
 
 评审记录的运行详情是浮动面板，不是行内展开：桌面端 `md=768px` 起四边留 14px 悬浮在右侧，宽 920px（上限 `calc(100vw-28px)`），`--v8-radius-overlay` 圆角、`--v8-drawer-bg` + blur(40px) 材质、`--v8-shadow-overlay` 投影；窄屏改成 86dvh 的底部抽屉，列表上半屏保持可见，关闭与「重新运行」都落在拇指够得到的位置。面板装的是代码差异与审查证据，桌面宽度为代码保留足够上下文，窄屏则由代码列 soft wrap 适配可用宽度。
 
-面板内是文件列表加逐文件 diff：每个文件一张卡，卡头写路径、新增/修改/删除、`+N −M`（增走 `--v8-success`、删走 `--v8-danger`）与这个文件的发现数，点卡头展开或收起。diff 用 `font-mono text-xs` 的三列表格——旧行号、新行号、正文，新增行的行号槽 `--v8-success-tint`、代码格同色减半，删除行同理走 `--v8-danger-tint`；整个文件全是新增行时代码格不铺底色，只留行号槽；`sm` 以下收掉旧行号列，hunk 头走 `--v8-surface-sunken`(`@@ … @@` 范围次级色、其后的所在函数或类主文字色,上下各一道 `border-overlay-line`)。Finding 卡片插在它所指的那一行下面（侧滑点进来的那一条整张摊开，它锚定的那一行新行号格走 `bg-accent-track` 加主色半粗数字；同文件的其它 Finding 收成「徽章 + 单行标题」的一行，点开才是整张卡）：那一格铺 `--v8-surface-sunken`、换回 `font-sans text-base`，卡片是内嵌其上的一张圆角卡（`border-overlay-line` + `shadow-control`，侧滑点进来的那一条描 `border-primary` 加 `bg-accent-tint`）——表格的等宽字体不传进卡片。卡里依次是徽章与标题、正文（主文字色，「影响」「建议」标签次级色，行宽封 56rem，反引号段按行内代码）、一列标签对齐的元信息（编号、报出模型 chip、行作者、指派给、延续、处置、备注；56px 定宽标签次级色、值主文字色）、处置行（行尾是 Forge 外链）；容器宽到 64rem 时元信息与处置行挪到右栏。文件位置一律走 `FilePath`：目录次级色、文件名主文字色半粗。已处置项标题划线加绿勾、正文退成次级色（不整段划线），未处置项带优先级徽章；模型失败原因整段摊在最上面的红色 Callout 里，不折叠。
+面板内是文件列表加逐文件 diff：每个文件一张卡，卡头写路径、新增/修改/删除、`+N −M`（增走 `--v8-success`、删走 `--v8-danger-text`）与这个文件的发现数，点卡头展开或收起。diff 用 `font-mono text-xs` 的三列表格——旧行号、新行号、正文，新增行的行号槽 `--v8-success-tint`、代码格同色减半，删除行同理走 `--v8-danger-tint`；整个文件全是新增行时代码格不铺底色，只留行号槽；`sm` 以下收掉旧行号列，hunk 头走 `--v8-surface-sunken`(`@@ … @@` 范围次级色、其后的所在函数或类主文字色,上下各一道 `border-overlay-line`)。Finding 卡片插在它所指的那一行下面（侧滑点进来的那一条整张摊开，它锚定的那一行新行号格走 `bg-accent-track` 加主色半粗数字；同文件的其它 Finding 收成「徽章 + 单行标题」的一行，点开才是整张卡）：那一格铺 `--v8-surface-sunken`、换回 `font-sans text-base`，卡片是内嵌其上的一张圆角卡（`border-overlay-line` + `shadow-control`，侧滑点进来的那一条描 `border-primary` 加 `bg-accent-tint`）——表格的等宽字体不传进卡片。卡里依次是徽章与标题、正文（主文字色，「影响」「建议」标签次级色，行宽封 56rem，反引号段按行内代码）、一列标签对齐的元信息（编号、报出模型 chip、行作者、指派给、延续、处置、备注；56px 定宽标签次级色、值主文字色）、处置行（行尾是 Forge 外链）；容器宽到 64rem 时元信息与处置行挪到右栏。文件位置一律走 `FilePath`：目录次级色、文件名主文字色半粗。已处置项标题划线加绿勾、正文退成次级色（不整段划线），未处置项带优先级徽章；模型失败原因整段摊在最上面的红色 Callout 里，不折叠。
 
 阶段详情使用同一浮层规格承载单条 Finding 的代码差异与单轮审查轨迹。Finding 侧滑头部右侧是「n / N」计数与上一条 / 下一条两颗 soft 灰 `IconButton`(`J` / `K` 同效),顺序跟列表当前筛选走。diff 代码按文件扩展名做语法高亮,用 GitHub 亮色主题(Primer)的七色,收成 `--v8-code-*` 令牌——关键字 #cf222e、函数与类名 #6639ba、常量与数字 #0550ae、字符串 #0a3069、内建 #953800、标签名 #116329、注释 #59636e,每一种在白底与增删行 tint 上都过 4.5:1;认不出语言的文件显示纯文本。`sm` 起 Finding 列表入口使用 `FileTextIcon` 图标加「代码差异」字样与动态可访问名称;`sm` 以下整个上半块是入口,链接只包标题,Review Run 入口使用 `ReaderIcon` 加「审查轨迹」;界面不使用「看这处」「看这一轮」等依赖视觉上下文的动作名称。diff 的旧 / 新行号列固定,代码列按可用宽度 soft wrap，续段悬挂缩进、与代码列对齐；续行仍属于同一个逻辑行,不重复行号,缩进与空格保留,侧滑自身不产生横向滚动。移动端关闭、Forge 外链、处置和 Reviewer 展开动作的触控区域至少 44px。该 Primitive Dialog 的 Portal 固定挂到 `PanelTheme` 内的 `#panel-portal`,确保 Themes 组件继承同一套颜色、字号和圆角变量。
 
@@ -823,7 +824,7 @@ Calendar 与 Command 留在 `components/ui` 作为第三方行为适配层，只
 2. 导航指示条：激活项 3px 圆头蓝条左右各内缩 12px；激活与未激活切换时文字基线不上下跳；导航项上没有计数徽章；模型服务异常时琥珀点出现并有可访问名称。
 3. 选中态与 hover 的组合：主从列表选中项是蓝 tint 底 + 左条 + 字重 650，鼠标扫过整列时选中项不换色，未选项 hover 是 `bg-sunken`；选中行的行内容与未选行左对齐（伪元素左条不占位）；焦点环不被相邻行裁切。
 4. 移动端 Tab 栏：390px 下顶栏第二层收起、底部 Tab 栏出现；取前 4 个有权限的页面 + 「我的」；当前项蓝色并带 `aria-current`；安全区留白生效，Tab 栏不被 home indicator 压住。
-5. 主按钮颜色：`accentColor="blue"` 下主按钮是 `--v8-accent` 蓝而不是近黑（确认没有误开 `highContrast`）；灰色次要按钮保留 `highContrast`，文字是 `--v8-text`；红色删除按钮走 `--v8-danger`。
+5. 主按钮颜色：`accentColor="blue"` 下主按钮是 `--v8-accent` 蓝而不是近黑（确认没有误开 `highContrast`）；灰色次要按钮保留 `highContrast`，文字是 `--v8-text`；红色删除按钮实底走 `--v8-danger`，无底色的文字走 `--v8-danger-text`。
 6. 命令面板：任意页面、输入框内外按 ⌘K / Ctrl+K 都能唤起；毛玻璃与内高光边可见；键盘上下选择时选中项是蓝色实底反白；Esc 关闭后焦点回到触发入口。390px 下面板顶靠视口、整宽、搜索行在最上，列表在自己内部滚动，搜索行右端的关闭键点一下就关；触屏上键位提示页脚不出现。
 7. 三个断点：外壳在 `sm=640px` 切换（顶栏导航 ↔ 底部 Tab 栏）；运行详情面板在 `md=768px` 切换（底部抽屉 ↔ 右侧浮动面板）；主从双栏在 `lg=1024px` 切换。确认 640–1023px 仍为单层列表／详情且无拥挤，三个宽度均无页面横向溢出。
 8. 状态语义色：成功、警告、错误徽章都是 soft tint 加图标加文字；警告图标是 `--v8-warning-icon`、文字是 `--v8-warning`，两者不混。
