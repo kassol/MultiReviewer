@@ -2118,6 +2118,12 @@ export async function runReview(
     // 本轮各批文件的并集:批外丢弃那一道拿它分辨「别的批次会审这个文件」与「这个文件
     // 根本不在本轮的变更范围里」。
     const inRange = new Set(range.files);
+    // 被整个删除的文件不进任何一批(`reviewableFiles` 滤掉了它们),分批的完整审查另把路径
+    // 告诉每一批。改名按同一份清单的规则算:旧路径是删除、新路径是新增(issue #251)。
+    const deletedFiles =
+      batches.length > 1 && !verdictOnly
+        ? changedFiles.filter((file) => file.status === "deleted").map((file) => file.path)
+        : [];
 
     // 续跑核对重新切批的结果(issue #248):批数、每一批与开跑时冻结的完整计划
     // (issue #253)、每个已落库批次的文件清单都要逐字相同,Reviewer 也要还是那几个、
@@ -2285,7 +2291,7 @@ export async function runReview(
             // 工作副本每批都是同一份完整的 head commit:Reviewer 要能读到其他批次
             // 改动后的代码,否则会报出"这个新函数没有调用者"这类因分批而来的误报。
             const outcome = await reviewer.review({
-              range: { ...range, files },
+              range: { ...range, files, ...(deletedFiles.length === 0 ? {} : { deletedFiles }) },
               worktreePath: worktree.path,
               // 可评论行区间给整个 Review Range 的那一份,不按批次裁剪(issue #224)。
               commentable: diffRanges,

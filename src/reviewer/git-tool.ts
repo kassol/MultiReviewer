@@ -181,7 +181,7 @@ export function gitTool(worktreePath: string) {
     name: GIT_TOOL,
     label: "Git",
     description:
-      "Read-only git against this repository. First argument is the subcommand: diff, show, log or blame. Refs are commit SHAs (ranges like <base>..<head> work) or HEAD; paths are repository-relative, after a `--` separator. Only output-shaping flags are allowed. Examples: [\"diff\", \"<base>..<head>\", \"--stat\"], [\"diff\", \"<base>..<head>\", \"--\", \"src/a.ts\"], [\"show\", \"<sha>:src/a.ts\"], [\"log\", \"--oneline\", \"<base>..<head>\"], [\"blame\", \"-L10,40\", \"HEAD\", \"--\", \"src/a.ts\"].",
+      "Read-only git against this repository. First argument is the subcommand: diff, show, log or blame. Refs are commit SHAs (ranges like <base>..<head> work) or HEAD; paths are repository-relative, after a `--` separator. Only output-shaping flags are allowed. Examples: [\"diff\", \"<base>..<head>\", \"--\", \"src/a.ts\"], [\"diff\", \"-U0\", \"<base>..<head>\", \"--\", \"src/a.ts\", \"src/b.ts\"], [\"show\", \"<sha>:src/a.ts\"], [\"log\", \"--oneline\", \"<base>..<head>\"], [\"blame\", \"-L10,40\", \"HEAD\", \"--\", \"src/a.ts\"].",
     parameters: Type.Object({
       args: Type.Array(Type.String(), {
         description: "Arguments passed to git, subcommand first, one token per element.",
