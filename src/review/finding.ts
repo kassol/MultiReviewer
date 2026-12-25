@@ -120,6 +120,12 @@ export type ReviewRange = {
   baseSha: string;
   headSha: string;
   files: string[];
+  /**
+   * 这个范围里被整个删除的文件。它们不在 `files` 里,因此不属于任何批次;分批的完整审查
+   * 才带,且只在有删除时带——那一档的提示不再让模型看全范围改动,不给这份清单就没有哪
+   * 一批知道有文件没了。
+   */
+  deletedFiles?: string[];
 };
 
 /**

@@ -16,6 +16,7 @@ import {
   splitIntoBatches,
 } from "../src/review/batch.ts";
 import { runReview } from "../src/review/run.ts";
+import { reviewPrompt } from "../src/reviewer/worker.ts";
 import { openStore } from "../src/review/store/index.ts";
 import type { FileTree } from "./support/git-fixture.ts";
 import { makeCacheDir, makeTestDatabase, makeRepo, testCleanups } from "./support/git-fixture.ts";
@@ -1086,4 +1087,139 @@ test("单批审查不过批外这一道:范围外文件的报出仍按锚不进 
   const kinds = (await runTrace(db.url)).map((event) => event.kind);
   assert.equal(kinds.filter((kind) => kind === "finding_discarded").length, 1);
   assert.equal(kinds.includes("finding_out_of_batch"), false);
+});
+
+/**
+ * 分批的完整审查要知道哪些文件被整个删除:它们不进任何一批的清单,而那一档的提示不再让
+ * 模型看全范围改动。下面都拿编排层真正交下去的输入组装提示,断言打在模型读到的文字上。
+ */
+
+/** 两个改动文件各一批,另删 `deleted` 里的那些;`renamed` 是从 src/old.ts 挪到 src/new.ts。 */
+async function withDeletions(deleted: readonly string[], options: { renamed?: boolean } = {}) {
+  const base: FileTree = { "src/a.ts": STUB, "src/b.ts": STUB };
+  const head: FileTree = {
+    "src/a.ts": `${STUB}const x = 1;\n`,
+    "src/b.ts": `${STUB}const x = 1;\n`,
+  };
+  for (const path of deleted) {
+    base[path] = STUB;
+    head[path] = null;
+  }
+  if (options.renamed === true) {
+    base["src/old.ts"] = STUB;
+    head["src/old.ts"] = null;
+    head["src/new.ts"] = STUB;
+  }
+  const fixture = await setupRepo(cleanups, { tree: { base, head } });
+  return {
+    db: fixture.db,
+    deps: {
+      forge: fixture.forge.forge,
+      cacheDir: fixture.cache.dir,
+      store: openStore(fixture.db.url),
+      maxFilesPerBatch: 1,
+      maxParallelBatches: 1,
+    },
+  };
+}
+
+/** 记下每一批组装出来的提示。`throwOnCall` 模拟服务在那一批上被重启。 */
+function promptReviewer(throwOnCall?: number): Reviewer & { inputs: ReviewerInput[]; prompts: string[] } {
+  const inner = scriptedReviewer("model-a", []);
+  const inputs: ReviewerInput[] = [];
+  const prompts: string[] = [];
+  return {
+    model: inner.model,
+    inputs,
+    prompts,
+    review: async (input) => {
+      inputs.push(input);
+      prompts.push(reviewPrompt(input));
+      if (throwOnCall === prompts.length) throw new Error("进程被重启了");
+      return inner.review(input);
+    },
+  };
+}
+
+test("分批的完整审查:每一批都看得到被整个删除的文件,报出范围仍只是本批", async () => {
+  const { deps } = await withDeletions(["src/auth.ts", "src/guard.ts"], { renamed: true });
+  const reviewer = promptReviewer();
+  await runReview(EVENT, { ...deps, reviewers: [reviewer] });
+
+  assert.deepEqual(
+    reviewer.inputs.map((input) => input.range.files),
+    [["src/a.ts"], ["src/b.ts"], ["src/new.ts"]],
+  );
+  for (const prompt of reviewer.prompts) {
+    const [own, listed] = prompt.split("The following files no longer exist at the head commit.");
+    // 改名按变更文件清单的规则算:旧路径是删除,新路径自成一批。
+    assert.match(listed!, /\n- src\/auth\.ts\n- src\/guard\.ts\n- src\/old\.ts\n\n/);
+    assert.match(listed!, /belong to no batch/);
+    assert.match(listed!, /`diff [0-9a-f]{40}\.\.[0-9a-f]{40} -- <path>`/);
+    // 约束与起手那一句都排在被删清单之前,「listed above」指的只是本批文件。
+    assert.match(own!, /Report findings only on the files listed above/);
+    assert.match(own!, /per-file diff of each file listed above/);
+    // 「清单外由别的批次审」对被删的文件不成立,两处都要让开。
+    assert.match(own!, /another batch reviews that file with its own diff, unless the change deleted it\./);
+    assert.match(own!, /other batches review those that still exist\./);
+    assert.doesNotMatch(prompt, /--stat/);
+  }
+});
+
+test("没有删除、只复核、不分批三档:输入不带被删清单,提示逐字不变", async () => {
+  const none = await withDeletions([]);
+  const plain = promptReviewer();
+  await runReview(EVENT, { ...none.deps, reviewers: [plain] });
+  assert.equal(plain.prompts.length, 2);
+  for (const prompt of plain.prompts) {
+    assert.match(prompt, /another batch reviews that file with its own diff\.\n\nStart with/);
+    assert.match(prompt, /and other batches review those\. Then read the changed files and judge the current state of the code\.\n$/);
+  }
+
+  const { deps } = await withDeletions(["src/auth.ts"]);
+  const single = promptReviewer();
+  await runReview(EVENT, { ...deps, maxFilesPerBatch: 40, reviewers: [single] });
+  await runReview(EVENT, {
+    ...deps,
+    reviewers: [
+      scriptedReviewer("model-a", [findingAt("src/a.ts", "a 的问题"), findingAt("src/b.ts", "b 的问题")]),
+    ],
+  });
+  const verdictOnly = promptReviewer();
+  await runReview(EVENT, { ...deps, reviewers: [verdictOnly], mode: "verdict-only" });
+
+  assert.equal(single.inputs.length, 1);
+  assert.equal(verdictOnly.inputs.length, 2);
+  for (const reviewer of [plain, single, verdictOnly]) {
+    for (const [index, input] of reviewer.inputs.entries()) {
+      assert.equal("deletedFiles" in input.range, false);
+      assert.doesNotMatch(reviewer.prompts[index]!, /no longer exist at the head|deleted it|still exist\./);
+    }
+  }
+});
+
+test("被删文件超过上限:只列前 100 个,写明还有多少个", async () => {
+  const deleted = Array.from({ length: 103 }, (_, i) => `gone/f${String(i).padStart(3, "0")}.ts`);
+  const { deps } = await withDeletions(deleted);
+  const reviewer = promptReviewer();
+  await runReview(EVENT, { ...deps, reviewers: [reviewer] });
+
+  assert.equal(reviewer.prompts.length, 2);
+  for (const prompt of reviewer.prompts) {
+    assert.deepEqual(prompt.match(/^- gone\/.*$/gm), deleted.slice(0, 100).map((path) => `- ${path}`));
+    assert.match(prompt, /\(3 more deleted files not listed;/);
+  }
+});
+
+test("续跑的批次拿到与原轮同一份被删清单", async () => {
+  const { db, deps } = await withDeletions(["src/auth.ts"]);
+  const crashed = promptReviewer(2);
+  await assert.rejects(() => runReview(EVENT, { ...deps, reviewers: [crashed] }), /进程被重启了/);
+  const [run] = await query(db.url, "SELECT id FROM review_run WHERE finished_at IS NULL");
+
+  const resumed = promptReviewer();
+  await runReview(EVENT, { ...deps, reviewers: [resumed], resumeRunId: Number(run!["id"]) });
+  assert.match(resumed.prompts[0]!, /\n- src\/auth\.ts\n/);
+  // 只补跑被打断的那一批,提示与原轮给它的那一份逐字相同。
+  assert.deepEqual(resumed.prompts, [crashed.prompts[1]]);
 });

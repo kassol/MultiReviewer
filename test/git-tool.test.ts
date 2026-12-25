@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
-import { rejectGitArgs, runGit, truncateOutput } from "../src/reviewer/git-tool.ts";
+import { gitTool, rejectGitArgs, runGit, truncateOutput } from "../src/reviewer/git-tool.ts";
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -80,6 +80,19 @@ test("常规审查调用全部放行", () => {
   assert.equal(rejectGitArgs(["log", "--oneline", "-n20", `${baseSha}..${headSha}`]), undefined);
   assert.equal(rejectGitArgs(["blame", "-L10,40", "HEAD", "--", "a.ts"]), undefined);
   assert.equal(rejectGitArgs(["log", "-Sneedle", "--", "a.ts"]), undefined);
+});
+
+test("工具说明里的 diff 示例都带路径,且都过得了参数闸", () => {
+  const examples = gitTool(".").description.match(/\["[^\]]+\]/g)!.map((one) => JSON.parse(one) as string[]);
+  const diffs = examples.filter(([subcommand]) => subcommand === "diff");
+  assert.ok(diffs.length > 0);
+  for (const args of diffs) {
+    assert.ok(args.includes("--"), args.join(" "));
+    assert.equal(
+      rejectGitArgs(args.map((arg) => arg.replace("<base>..<head>", `${baseSha}..${headSha}`))),
+      undefined,
+    );
+  }
 });
 
 test("超限输出截断并留续查提示", () => {

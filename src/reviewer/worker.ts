@@ -433,6 +433,35 @@ function minReportSeveritySection(minReportSeverity: Severity): string {
   ].join("\n");
 }
 
+/**
+ * 提示里最多列几个被删文件。清单每批都给、此后每个回合都带着:一条路径约 60 到 80 字符,
+ * 一百条不到 1 万字符,是单次 git 输出上限的十分之一;再多就走回全范围 `--stat` 撑满
+ * 上下文的老路。
+ */
+const MAX_LISTED_DELETED_FILES = 100;
+
+/**
+ * 本轮被整个删除的文件。没有哪一批会审它们,也没有新侧的行可报:给出来只为让每一批判断
+ * 自己的文件是否还在引用它们。改名的旧路径也在里面,写明是免得模型把挪走当成删掉。
+ */
+function deletedFilesSection(range: ReviewerRequest["range"], deleted: readonly string[]): string {
+  const omitted = deleted.length - MAX_LISTED_DELETED_FILES;
+  return [
+    "",
+    "The following files no longer exist at the head commit. They belong to no batch and have no lines left to report on. Use this list only to check whether the files you review still depend on them; when one does, report the problem on the changed line in your own files.",
+    "",
+    ...deleted.slice(0, MAX_LISTED_DELETED_FILES).map((file) => `- ${file}`),
+    ...(omitted > 0
+      ? [
+          `- (${omitted} more deleted files not listed; \`diff --name-status ${range.baseSha}..${range.headSha} -- <directory>\` shows the ones in one directory)`,
+        ]
+      : []),
+    "",
+    `A renamed file is listed here under its old path. To see what one of them contained, run \`diff ${range.baseSha}..${range.headSha} -- <path>\`.`,
+    "",
+  ].join("\n");
+}
+
 export function reviewPrompt(
   request: Pick<
     ReviewerRequest,
@@ -485,17 +514,26 @@ export function reviewPrompt(
     request.directive === undefined || request.directive === ""
       ? ""
       : `${directiveSection(request.directive)}\n`;
+  // 只有分批的完整审查列被删文件:不分批的那一档有全范围 `--stat`,只复核那一档报不出新问题。
+  // 排在「看上面每个文件的 diff」之后:排在前面的话那句里的「上面」会把它们也算进去。
+  const deleted =
+    request.batched === true && !verdictOnly ? (request.range.deletedFiles ?? []) : [];
+  const deletedFiles = deleted.length === 0 ? "" : deletedFilesSection(request.range, deleted);
   // 分批时紧跟文件清单的那一句(issue #306):批外文件是阅读上下文,报在它们上面的条目
   // 由编排层丢弃。只复核那一轮不渲染——那一轮没有报出工具,这句话一个字都执行不了。
   const onlyTheseFiles =
     request.batched === true && !verdictOnly
-      ? "Report findings only on the files listed above. Read anything else in the repository as context, but a finding on a file outside this list is discarded — another batch reviews that file with its own diff.\n\n"
+      ? `Report findings only on the files listed above. Read anything else in the repository as context, but a finding on a file outside this list is discarded — another batch reviews that file with its own diff${
+          deleted.length === 0 ? "" : ", unless the change deleted it"
+        }.\n\n`
       : "";
   // 分批那一轮不要求先跑全范围的 `--stat`:它列的是整个 Review Range 的文件,线上大范围里每批
   // 都顶到 10 万字符上限,此后每个回合都带着,占去约三成 token;本批的文件清单已经在上面了。
   const start =
     request.batched === true
-      ? `Start with the git tool: the per-file diff of each file listed above (\`diff ${request.range.baseSha}..${request.range.headSha} -- <file>\`) — that is the only way to see removed lines. Always pass paths to diff: without them it covers every file in the range, and other batches review those.`
+      ? `Start with the git tool: the per-file diff of each file listed above (\`diff ${request.range.baseSha}..${request.range.headSha} -- <file>\`) — that is the only way to see removed lines. Always pass paths to diff: without them it covers every file in the range, and other batches review those${
+          deleted.length === 0 ? "" : " that still exist"
+        }.`
       : `Start with the git tool: \`diff ${request.range.baseSha}..${request.range.headSha} --stat\` for the shape of the change, then per-file diffs — that is the only way to see removed lines and deleted files.`;
   return `Review the changes between commit ${request.range.baseSha} and commit ${request.range.headSha}.
 ${intent}${product}${rules}${facts}${minReportSeverity}${directive}
@@ -504,7 +542,7 @@ The following files changed. Review the changes in them, using the rest of the r
 ${files}
 
 ${onlyTheseFiles}${start} Then read the changed files and judge the current state of the code.
-${history}`;
+${deletedFiles}${history}`;
 }
 
 /**
