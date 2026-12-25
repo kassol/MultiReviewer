@@ -9,7 +9,7 @@ export type LiveRetry = {
   errorMessage: string;
 };
 
-/** 「模型服务暂时出错，第 2/10 次重试，约 4 秒后再试」。等待不足一秒按一秒说。 */
+/** 「模型服务暂时出错，第 2/12 次重试，约 4 秒后再试」。等待不足一秒按一秒说。 */
 export function retryNotice(retry: Pick<LiveRetry, "attempt" | "maxAttempts" | "delayMs">): string {
   const seconds = Math.max(1, Math.ceil(retry.delayMs / 1000));
   return `模型服务暂时出错，第 ${retry.attempt}/${retry.maxAttempts} 次重试，约 ${seconds} 秒后再试`;

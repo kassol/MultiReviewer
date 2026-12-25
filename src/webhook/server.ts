@@ -34,6 +34,7 @@ import {
   THINKING_LEVELS,
   type ThinkingLevel,
 } from "../config.ts";
+import type { AgentSessionWrote } from "../contracts/agent-sessions.ts";
 import type { StageTimelineEntry } from "../contracts/stages.ts";
 import type { Drain } from "../drain.ts";
 import type { ModelSpecFields, ModelSpecOverrides, ModelSpecProjection, ModelSpecMutationResponse } from "../contracts/model-specs.ts";
@@ -3053,17 +3054,13 @@ async function visibleQueue(
  * 按它列出「本会话写的」,点一条跳产品页读全文。
  *
  * 按 `sessionId` 过产品那两份清单,不另开索引:一个产品的 spec 与票是几十行的量级,而多一条
- * 按会话查的路径就多一处要与可见性对齐的地方。正文不回——右栏只列标题。票另带它所属 spec 的
- * id:产品页按 spec 展开,没有它点票只能落到 tracker 列表上让人自己找。
+ * 按会话查的路径就多一处要与可见性对齐的地方。正文不回——右栏只列标题。
  */
 async function agentSessionWrote(
   deps: WebhookServerDeps,
   productId: number,
   sessionId: number,
-): Promise<{
-  specs: { id: number; title: string }[];
-  tickets: { id: number; title: string; specId: number }[];
-}> {
+): Promise<AgentSessionWrote> {
   return {
     specs: (await deps.store
       .listProductSpecs(productId))

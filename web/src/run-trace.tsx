@@ -8,9 +8,8 @@ import { CommitChip } from "@/components/commit-chip";
 import { EmptyState } from "@/components/empty-state";
 import { StatusBadge, type StatusTone } from "@/components/status-badge";
 import { num, reason as reasonOf, str } from "@/lib/payload";
-import { roundChanges, type RoundChange } from "@/lib/round-changes";
+import { ROUND_CHANGE_TONE, roundChanges } from "@/lib/round-changes";
 import {
-  batchDuration,
   batchProgress,
   type BatchProgress,
   type BatchRow,
@@ -19,7 +18,7 @@ import {
   groupReviewerEvents,
   isBatchEvent,
 } from "@/lib/run-trace-groups";
-import { localSecond } from "@/lib/time";
+import { durationText, localSecond } from "@/lib/time";
 
 import type { StageTimelineEntry } from "../../src/contracts/stages.ts";
 
@@ -415,7 +414,7 @@ function BatchLine({ row, total, live }: { row: BatchRow; total: number; live: b
           ) : (
             <span className="text-sm text-text-secondary">
               {row.resumed ? "续跑耗时" : "耗时"}{" "}
-              <span className="font-mono tabular-nums">{batchDuration(row.durationMs)}</span>
+              <span className="font-mono tabular-nums">{durationText(row.durationMs)}</span>
             </span>
           )}
           {row.resumed ? <Badge color="gray" variant="soft" radius="full">续跑</Badge> : null}
@@ -480,13 +479,6 @@ function BatchMilestones({ batches, live }: { batches: BatchProgress; live: bool
   );
 }
 
-const CHANGE_TONE: Record<RoundChange["tone"], string> = {
-  plain: "text-text",
-  muted: "text-text-secondary",
-  success: "text-success",
-  warning: "text-warning",
-};
-
 /**
  * 这一轮对阶段做了什么。只复核那一轮不新报,不写这几个数就看不出它修掉了多少。
  *
@@ -498,7 +490,7 @@ export function RoundChanges({ entry }: { entry: StageTimelineEntry }) {
   return (
     <section aria-label="本轮变化" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-base">
       {changes.map((change) => (
-        <span key={change.label} className={CHANGE_TONE[change.tone]}>
+        <span key={change.label} className={ROUND_CHANGE_TONE[change.tone]}>
           {change.label} <span className="font-mono font-bold tabular-nums">{change.value}</span>
         </span>
       ))}
@@ -762,7 +754,7 @@ function RunMilestone({ event }: { event: TraceEvent }) {
           </span>
         );
       // 服务排空停在批次边界(issue #249):这一轮没有结束事件,轨迹里只有这一条说得出
-      // 它停在第几批、为什么没收尾。
+      // 它还剩几批、为什么没收尾。
       case "run_aborted": {
         const batch = num(payload, "batch");
         const total = num(payload, "total");

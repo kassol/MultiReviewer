@@ -1182,8 +1182,6 @@ export function RerunPullRequest({
             </Text>
             <TextField.Root
               size={{ initial: "3", sm: "2" }}
-              // 触屏上外框的 44px 地板连着上下各 1px 边,里面那个输入只剩 42px。
-              className="pointer-coarse:min-h-11.5!"
               placeholder="如：42"
               inputMode="numeric"
               value={pullNumber}
@@ -1196,7 +1194,6 @@ export function RerunPullRequest({
             </Text>
             <TextField.Root
               size={{ initial: "3", sm: "2" }}
-              className="pointer-coarse:min-h-11.5!"
               placeholder={RUN_DIRECTIVE_PLACEHOLDER}
               maxLength={500}
               value={directive}

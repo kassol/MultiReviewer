@@ -41,6 +41,7 @@ import {
   type SeverityFilter,
   type StageFilters,
 } from "@/lib/stage-filters";
+import { ROUND_CHANGE_TONE, roundChanges } from "@/lib/round-changes";
 import { firstReportedFrom, roundFilterOptions, roundNumbers } from "@/lib/stage-rounds";
 import { localMinute } from "@/lib/time";
 import { useMediaQuery } from "@/lib/use-media-query";
@@ -1301,17 +1302,7 @@ export function StageRound({
     onClick: MouseEventHandler<HTMLAnchorElement>;
   };
 }) {
-  const cells = (
-    [
-      ["新报出", entry.reported, "text-text"],
-      ["折叠", entry.folded, "text-text-secondary"],
-      ["已修复", entry.fixed, "text-success"],
-      ["已延续", entry.continued, "text-text-secondary"],
-      ["漏复核", entry.missedVerdicts, "text-warning"],
-      ["批次没跑成", entry.batchFailedVerdicts, "text-warning"],
-      ["本轮没审到", entry.uncoveredVerdicts, "text-warning"],
-    ] as const
-  ).filter(([, value]) => value > 0);
+  const changes = roundChanges(entry);
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-base">
       {/* 来源(issue #312):这一轮是投递带来的、人点的,还是每日增量自己跑的。 */}
@@ -1336,10 +1327,10 @@ export function StageRound({
           {entry.republish !== "running" ? null : (
             <span className="text-text-secondary">正在发布评论…</span>
           )}
-          {cells.length === 0 ? (
+          {changes.length === 0 ? (
             <span className="text-text-secondary">本轮未产生 Finding 状态变化</span>
           ) : (
-            cells.map(([label, value, tone]) => {
+            changes.map(({ label, value, tone }) => {
               const text = (
                 <>
                   {label} <span className="font-mono font-bold tabular-nums">{value}</span>
@@ -1370,7 +1361,7 @@ export function StageRound({
                   {text}
                 </Link>
               ) : (
-                <span key={label} className={tone}>
+                <span key={label} className={ROUND_CHANGE_TONE[tone]}>
                   {text}
                 </span>
               );

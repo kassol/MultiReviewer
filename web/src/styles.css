@@ -499,7 +499,6 @@
     :where(
       .rt-Button,
       .rt-IconButton,
-      .rt-TextFieldRoot,
       .rt-SelectTrigger,
       .rt-SegmentedControlItem,
       .rt-BaseMenuItem,
@@ -507,6 +506,11 @@
       .rt-BaseTabListTrigger
     ) {
     min-height: 44px;
+  }
+
+  /* 输入框的外框带上下各 1px 边,点边上落不到里面的输入:外框 46px,输入才够 44px。 */
+  .radix-themes :where(.rt-TextFieldRoot) {
+    min-height: 46px;
   }
 
   /* 分段控件的外框是 Radix 写死的高度,选项撑高后会溢出去、文字偏下:外框跟着选项走。 */

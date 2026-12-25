@@ -5,7 +5,7 @@ import {
   CopyIcon,
   Cross2Icon,
 } from "@radix-ui/react-icons";
-import { IconButton } from "@radix-ui/themes";
+import { IconButton, Tooltip } from "@radix-ui/themes";
 import { memo, type ComponentProps } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -30,7 +30,8 @@ function fenceSource(node: ExtraProps["node"]): { text: string; mermaid: boolean
 
 /**
  * 代码块与它的复制键。指针设备上键浮在右上角、指到才显,实底——代码会从它下面横向滚过;触屏
- * 与代码左右并排、常显:单行代码块只有约 41px 高,44px 的键叠上去会盖住整行。
+ * 与代码左右并排、常显:单行代码块只有约 41px 高,44px 的键叠上去会盖住整行。定位、实底与显隐
+ * 都由键外面那层容器承担,键的状态外观归 Themes。
  */
 function CodeBlock({
   source,
@@ -57,23 +58,30 @@ function CodeBlock({
       />
       {code === "" ? null : (
         <>
-          <IconButton
-            type="button"
-            size="1"
-            variant="soft"
-            color={copied ? "green" : failed ? "red" : "gray"}
-            aria-label={copied ? "已复制" : failed ? "复制失败" : "复制代码"}
+          <div
             className={cn(
-              "shrink-0 pointer-coarse:bg-transparent",
-              "pointer-fine:absolute pointer-fine:top-1.5 pointer-fine:right-1.5 pointer-fine:border pointer-fine:border-card-line pointer-fine:bg-surface pointer-fine:shadow-control pointer-fine:transition-opacity pointer-fine:hover:brightness-95",
+              "flex shrink-0 items-center justify-center pointer-coarse:size-11",
+              "pointer-fine:absolute pointer-fine:top-1.5 pointer-fine:right-1.5 pointer-fine:size-6 pointer-fine:rounded-md pointer-fine:border pointer-fine:border-card-line pointer-fine:bg-surface pointer-fine:shadow-control pointer-fine:transition-opacity",
               copied || failed
                 ? null
                 : "pointer-fine:opacity-0 pointer-fine:group-focus-within/code:opacity-100 pointer-fine:group-hover/code:opacity-100",
             )}
-            onClick={() => void copy(code)}
           >
-            <Icon aria-hidden />
-          </IconButton>
+            <Tooltip content="复制代码">
+              <IconButton
+                type="button"
+                size="1"
+                variant="ghost"
+                color={copied ? "green" : failed ? "red" : "gray"}
+                aria-label={copied ? "已复制" : failed ? "复制失败" : "复制代码"}
+                // ghost 的内边距算在 44px 地板之外,不收进来触屏上会到 52px、压住代码与外框。
+                className="box-border"
+                onClick={() => void copy(code)}
+              >
+                <Icon aria-hidden />
+              </IconButton>
+            </Tooltip>
+          </div>
           <span role="status" className="sr-only">
             {copied ? "已复制" : failed ? "复制失败" : ""}
           </span>

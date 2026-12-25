@@ -49,3 +49,12 @@ export function localSecond(iso: string): string {
 export function localMinute(iso: string): string {
   return `${localDay(iso)} ${localClock(iso)}`;
 }
+
+/** 一段耗时。满一小时按时分写,不满的带秒:「313m1s」没人换算得过来。 */
+export function durationText(durationMs: number): string {
+  const seconds = Math.round(durationMs / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  if (hours > 0) return `${hours}h${minutes % 60}m`;
+  return minutes > 0 ? `${minutes}m${seconds % 60}s` : `${seconds}s`;
+}

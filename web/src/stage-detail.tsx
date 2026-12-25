@@ -46,7 +46,7 @@ import { parseStageFilters, stageFilterSearch, type StageFilters } from "@/lib/s
 /* 这一页那份详情查询的键、请求与保鲜时间与路由预取共用一份工厂(issue #439)。 */
 import { stageDetailQuery, stageRunsSignature, type StageScope } from "@/lib/stage-queries";
 import { roundNumbers, roundRange, timelineSegments } from "@/lib/stage-rounds";
-import { localClock, localDay, localMinute } from "@/lib/time";
+import { durationText, localClock, localDay, localMinute } from "@/lib/time";
 
 import { fetchJson, send } from "./api.ts";
 import {
@@ -1612,18 +1612,9 @@ function triggerLabel(run: RunItem): string {
   return run.triggeredBy === null ? source : `${source} · ${run.triggeredBy}`;
 }
 
-/**
- * 还没跑完的一轮没有耗时可言,返回 null 让调用点整段省掉,而不是显示一个 0。满一小时按
- * 时分写,不满的带秒:「313m1s」没人换算得过来。
- */
+/** 还没跑完的一轮没有耗时可言,返回 null 让调用点整段省掉,而不是显示一个 0。 */
 function runDuration(run: { startedAt: string; finishedAt: string | null }): string | null {
   if (run.finishedAt === null) return null;
-  const seconds = Math.round(
-    (new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime()) / 1000,
-  );
-  if (!Number.isFinite(seconds) || seconds < 0) return null;
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  if (hours > 0) return `${hours}h${minutes % 60}m`;
-  return minutes > 0 ? `${minutes}m${seconds % 60}s` : `${seconds}s`;
+  const elapsed = new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime();
+  return !Number.isFinite(elapsed) || elapsed < 0 ? null : durationText(elapsed);
 }

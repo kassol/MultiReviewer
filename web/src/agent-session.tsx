@@ -102,6 +102,7 @@ import { localMinute, localSecond } from "@/lib/time";
 import { useCopyFeedback } from "@/lib/use-copy-feedback";
 import { cn } from "@/lib/utils";
 
+import type { AgentSessionWrote } from "../../src/contracts/agent-sessions.ts";
 import { api, apiUrl, errorText, fetchJson, send } from "./api.ts";
 import { ProductRail, useProductDetail } from "./product-rail.tsx";
 import { StreamStatus, useTrace } from "./run-trace.tsx";
@@ -1561,14 +1562,7 @@ function QueueBlock({
   );
 }
 
-/** 这个会话写进产品 tracker 的 spec 与票(issue #366)。读会话那一份带着它一起回。 */
-type SessionWrote = {
-  specs: readonly { id: number; title: string }[];
-  /** `specId` 是票所属的 spec。发版前后那一小段里旧服务端不回这一格。 */
-  tickets: readonly { id: number; title: string; specId?: number }[];
-};
-
-const EMPTY_WROTE: SessionWrote = { specs: [], tickets: [] };
+const EMPTY_WROTE: AgentSessionWrote = { specs: [], tickets: [] };
 
 /**
  * 右栏:本会话写进产品 tracker 的 spec 与票(CONTEXT.md 产品 tracker,issue #366)。
@@ -1576,12 +1570,12 @@ const EMPTY_WROTE: SessionWrote = { specs: [], tickets: [] };
  * 只列标题,点一条去产品页——正文、认领、改标签、开关与评论都在那里,这里再放一份只会分叉。
  * 不另开查询:读会话那一份带着它回,在跑时的续查因此就是这一栏的刷新。
  */
-function WrotePanel({ productId, wrote }: { productId: number; wrote: SessionWrote }) {
+function WrotePanel({ productId, wrote }: { productId: number; wrote: AgentSessionWrote }) {
   /*
    * 每一行链接都带上 `?spec=`:产品页落地即展开那一条的全文弹窗,不用人在 tracker 区里再找
-   * 一遍。票展开的是它所属的那条 spec;说不出是哪一条时落到 tracker 那一页。
+   * 一遍。票展开的是它所属的那条 spec。
    */
-  const rows: { key: string; label: string; title: string; spec: number | undefined }[] = [
+  const rows: { key: string; label: string; title: string; spec: number }[] = [
     ...wrote.specs.map((spec) => ({
       key: `spec-${spec.id}`,
       label: "spec",
@@ -1609,7 +1603,7 @@ function WrotePanel({ productId, wrote }: { productId: number; wrote: SessionWro
             <Link
               to="/products/$productId"
               params={{ productId: String(productId) }}
-              search={row.spec === undefined ? { tab: "tracker" } : { spec: row.spec }}
+              search={{ spec: row.spec }}
               className="flex min-w-0 items-start gap-2 rounded-md px-2 py-2.5 transition-colors hover:bg-sunken focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
             >
               <Badge color="gray" variant="soft" className="shrink-0">
@@ -2113,7 +2107,7 @@ function SessionWorkspace({
       /** 重建之后前几条进不了模型上下文(ADR 0031,issue #335)。0 即记录完整。 */
       droppedFromContext: number;
       /** 这个会话写进产品 tracker 的 spec 与票(issue #366)。 */
-      wrote: SessionWrote;
+      wrote: AgentSessionWrote;
     }>(sessionId),
     // 在跑时轮询:回合结束与队列变动都没有单独的事件,状态与排队列表是会话自己那两格
     // (issue #333、#334)。

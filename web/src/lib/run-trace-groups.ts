@@ -145,12 +145,3 @@ export function batchProgress(events: readonly GroupableEvent[]): BatchProgress 
     failed: rows.filter((row) => row.failedReviewers.length > 0).length,
   };
 }
-
-/** 批次耗时,写法与侧滑头部那一轮的耗时一致。 */
-export function batchDuration(durationMs: number): string {
-  const seconds = Math.round(durationMs / 1000);
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  if (hours > 0) return `${hours}h${minutes % 60}m`;
-  return minutes > 0 ? `${minutes}m${seconds % 60}s` : `${seconds}s`;
-}
