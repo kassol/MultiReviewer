@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowDownIcon,
@@ -52,6 +52,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 
@@ -96,6 +97,7 @@ import {
   type AgentSession,
   type AgentSessionBaseline,
 } from "@/lib/agent-sessions";
+import { sessionDrafts } from "@/lib/session-drafts";
 import { localMinute, localSecond } from "@/lib/time";
 import { useCopyFeedback } from "@/lib/use-copy-feedback";
 import { cn } from "@/lib/utils";
@@ -2013,8 +2015,9 @@ function BaselineUpdateDialog({
  * 执行中输入框照样能写:发出去的那一条按所选模式排队或插话,停止只中止当前这一步。空闲时
  * 两种模式等同直接开跑,切换因此只在执行中才出现。
  *
- * 左栏在这一层、其余按会话 id 挂 `key`:切会话时草稿、待发的图片与文件、发送模式全部跟着
- * 换新,不会把写给这一场的话发进另一场;左栏自己的滚动位置与展开状态不受影响。
+ * 左栏在这一层、其余按会话 id 挂 `key`:切会话时待发的图片与文件、发送模式全部跟着换新
+ * (草稿按会话 id 存着,各是各的),不会把写给这一场的话发进另一场;左栏自己的滚动位置与展开
+ * 状态不受影响。
  */
 export function AgentSessionPage({
   productId,
@@ -2084,7 +2087,8 @@ function SessionWorkspace({
   const [confirming, setConfirming] = useState(false);
   /** 正在确认更新基点的那一行(issue #356)。null 即弹窗关着。 */
   const [updating, setUpdating] = useState<AgentSessionBaseline | null>(null);
-  const [draft, setDraft] = useState("");
+  /** 没发出去的那段文字按会话存着(`lib/session-drafts.ts`),切走、刷新再回来都还在。 */
+  const draft = useSyncExternalStore(sessionDrafts.subscribe, () => sessionDrafts.read(sessionId));
   const [mode, setMode] = useState<QueuedMessage["mode"]>("followUp");
   /** 这一条消息带的图片 id(issue #336)。发出去就清空;移除只是不带它,文件留在会话里。 */
   const [images, setImages] = useState<string[]>([]);
@@ -2170,9 +2174,14 @@ function SessionWorkspace({
     setPendingMessage((current) => (current === null ? null : { ...current, accepted: true }));
   /**
    * 空闲时发的那条点下去就上屏(`optimistic`):草稿与图片当场清掉、待定气泡顶上;失败再把
-   * 两样放回输入区。执行中发的照旧等 202 再清,那一条由排队块接住。
+   * 两样放回输入区。执行中发的照旧等 202 再清,那一条由排队块接住。草稿的去留落在
+   * `sessionDrafts` 上:等结果时人可能已经切走,这个组件的状态那时没有了。
    */
+  const postKey = ["agent-session-post", sessionId];
+  // 按键数而不看 `post.isPending`:切走再回来时那一条可能还在途,输入框里正是它,不能再发一次。
+  const sending = useIsMutating({ mutationKey: postKey }) > 0;
   const post = useMutation({
+    mutationKey: postKey,
     mutationFn: ({ text, images, files }: { text: string; images: string[]; files: SessionFile[]; optimistic: boolean }) =>
       send(`/agent-sessions/${sessionId}/messages`, "POST", {
         // 一次发送一个 id:同一个 id 重发服务端不会再入队,回的是第一次的受理结果。
@@ -2185,25 +2194,23 @@ function SessionWorkspace({
     onMutate: ({ text, images, optimistic }) => {
       if (!optimistic) return;
       showPending(text, images);
-      setDraft("");
+      sessionDrafts.take(sessionId, text);
       setImages([]);
     },
-    onSuccess: async (_data, { images: sent, optimistic }) => {
-      // 乐观那一路草稿早清了,人在等 202 时新打的字不该被这一下抹掉。
-      if (!optimistic) {
-        setDraft("");
-        setImages([]);
-      }
+    onSuccess: async (_data, { text, images: sent, optimistic }) => {
+      // 人在等 202 时新打的字不该被这一下抹掉。
+      sessionDrafts.accepted(sessionId, text);
+      if (!optimistic) setImages([]);
       setFiles([]);
       sent.forEach(dropPreview);
       setFeedback(null);
       await refresh();
       if (optimistic) acceptPending();
     },
-    onError: (error: Error, { text, images: sent, files: sentFiles, optimistic }) => {
+    onError: (error: Error, { images: sent, files: sentFiles, optimistic }) => {
       if (optimistic) {
         setPendingMessage(null);
-        setDraft(text);
+        sessionDrafts.failed(sessionId);
         setImages(sent);
         setFiles(sentFiles);
       }
@@ -2351,6 +2358,7 @@ function SessionWorkspace({
     mutationFn: () => send(`/agent-sessions/${sessionId}`, "DELETE"),
     onSuccess: async () => {
       setConfirming(false);
+      sessionDrafts.drop(sessionId);
       await queryClient.invalidateQueries({ queryKey: sessionsQueryKey(productId) });
       // 这一条已经不在了,回产品页;留在这里只会看到一句 404。
       void navigate({ to: "/products/$productId", params: { productId: String(productId) } });
@@ -2362,6 +2370,11 @@ function SessionWorkspace({
   });
 
   const loadError = sessionQuery.error;
+  /** 会话不存在或不再读得到。一时读不出来(断网、5xx)不算,草稿留着。 */
+  const gone = session === undefined && (loadError as { status?: number } | null)?.status === 404;
+  useEffect(() => {
+    if (gone) sessionDrafts.drop(sessionId);
+  }, [gone, sessionId]);
   const wrotePanel = <WrotePanel productId={productId} wrote={wrote} />;
   // 打不开(不存在、没有权限、读不出来):没有头部与对话可画,给一句话和回产品的路。
   if (loadError !== null && session === undefined) {
@@ -2477,12 +2490,14 @@ function SessionWorkspace({
                 {session === undefined ? null : (
                   // 有右栏时中栏窄,标题至少留 45%,这一行放不下就截断(会话号在最前,截不掉)。
                   <p className="text-sm text-text-muted lg:truncate">
-                    {/* 标题已经把用途说没了,元信息行不重复它;标题缺席时 h1 本身就是用途名。
-                        克制成一行素文字,不再用 Badge 强调用途——三行封顶,用途只是其中一项元信息。 */}
+                    {/* 用途平时由顶栏面包屑说;`lg` 以下面包屑不出现,才在这里补一句。没有标题时
+                        h1 本身就是用途名,不再写一遍。 */}
                     {/* 日志、数据库与 API 都按会话的全局 id 索引,口头排障报的号要在
                         面板上找得到,因此放在元信息的第一项。 */}
                     会话 <span className="font-mono tabular-nums">#{session.id}</span> ·{" "}
-                    {session.title === null ? `${PURPOSE_LABEL[session.purpose]} · ` : null}
+                    {session.title === null ? null : (
+                      <span className="lg:hidden">{PURPOSE_LABEL[session.purpose]} · </span>
+                    )}
                     {session.createdBy} · {localMinute(session.createdAt)} ·{" "}
                     <span className="whitespace-nowrap">
                       <UsageLine usage={session.usage} /> token
@@ -2608,11 +2623,11 @@ function SessionWorkspace({
                   mode={mode}
                   onMode={setMode}
                   draft={draft}
-                  onDraft={setDraft}
+                  onDraft={(next) => sessionDrafts.write(sessionId, next)}
                   attachments={attachments}
                   files={files}
                   imageInput={imageInput}
-                  sending={post.isPending}
+                  sending={sending}
                   stopping={stop.isPending}
                   onSend={() =>
                     post.mutate({ text: draft.trim(), images, files, optimistic: !running })

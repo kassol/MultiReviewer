@@ -1,3 +1,5 @@
+import { sessionDrafts } from "@/lib/session-drafts";
+
 import { api, errorText } from "./api.ts";
 
 export const PANEL_PERMISSIONS = [
@@ -76,6 +78,8 @@ export function loadPanelSession(): Promise<PanelSession | null> {
       if (response.status === 401) {
         const body = (await response.json().catch(() => null)) as { bootstrap?: boolean } | null;
         bootstrapNeeded = body?.bootstrap === true;
+        // 接下来登录的可能是另一个人:同一标签页里上一个人的草稿不留给他。
+        sessionDrafts.clear();
         return null;
       }
       // 与 `fetchJson` 同形带上状态码:阶段详情页拿它当 `useQuery` 的 queryFn,全局重试判据

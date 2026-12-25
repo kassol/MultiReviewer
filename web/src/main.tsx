@@ -32,9 +32,10 @@ import { PanelTheme } from "@/components/panel-theme";
 import { Button } from "@/components/theme-button";
 import { DropdownMenu, Skeleton } from "@radix-ui/themes";
 
-import { PURPOSE_LABEL, sessionTitle } from "@/lib/agent-sessions";
+import { PURPOSE_LABEL } from "@/lib/agent-sessions";
 import { agentSessionQuery, productDetailQuery } from "@/lib/product-queries";
 import { shouldRetryQuery } from "@/lib/query-retry";
+import { sessionDrafts } from "@/lib/session-drafts";
 /*
  * 阶段详情路由的预取(issue #439)。这两份工厂在 `lib/` 而不在阶段详情页里:静态引那一页
  * 就等于把整页代码搬回入口包,懒加载白做;这个模块不含 JSX、只引 `api.ts`。
@@ -224,6 +225,7 @@ function Shell() {
   async function logout(): Promise<void> {
     await api("/session", { method: "DELETE" }).catch(() => undefined);
     clearPanelSession();
+    sessionDrafts.clear();
     await router.navigate({ to: "/login" });
   }
 
@@ -368,9 +370,7 @@ function useProductCrumbs(pathname: string): string[] {
   const product = useQuery(productDetailQuery(productId));
   const session = useQuery(agentSessionQuery(sessionId));
   const data = session.data?.session;
-  // 会话标题(`title`,服务端从首条用户消息派生)优先于用途名,与头部标题同一读法。
-  const sessionCrumb =
-    data === undefined ? undefined : sessionTitle(data.title, PURPOSE_LABEL[data.purpose]);
+  const sessionCrumb = data === undefined ? undefined : PURPOSE_LABEL[data.purpose];
   return [product.data?.product.name, sessionCrumb].filter((crumb) => crumb !== undefined);
 }
 
