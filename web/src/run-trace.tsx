@@ -8,7 +8,21 @@ import { CommitChip } from "@/components/commit-chip";
 import { EmptyState } from "@/components/empty-state";
 import { StatusBadge, type StatusTone } from "@/components/status-badge";
 import { num, reason as reasonOf, str } from "@/lib/payload";
+import { roundChanges, type RoundChange } from "@/lib/round-changes";
+import {
+  batchDuration,
+  batchProgress,
+  type BatchProgress,
+  type BatchRow,
+  GROUP_SEP,
+  groupKey,
+  groupReviewerEvents,
+  isBatchEvent,
+} from "@/lib/run-trace-groups";
+import { stageDetailQuery, stageIdOf } from "@/lib/stage-queries";
 import { localSecond } from "@/lib/time";
+
+import type { StageDetail } from "../../src/contracts/stages.ts";
 
 import { apiUrl, fetchJson } from "./api.ts";
 import { type RunItem } from "./runs.tsx";
@@ -384,6 +398,127 @@ function BatchFiles({ files }: { files: readonly string[] }) {
   );
 }
 
+/** 展开后的一批:序号、耗时、续跑与失败。续跑的第二次起止并在同一行。 */
+function BatchLine({ row, total, live }: { row: BatchRow; total: number; live: boolean }) {
+  return (
+    <li className="flex items-start gap-2 border-t border-overlay-line py-2 pr-3 pl-9">
+      <EventTime at={row.at} />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base text-text">
+          <span>
+            第 <span className="font-mono tabular-nums">{row.index}</span>/
+            <span className="font-mono tabular-nums">{total}</span> 批
+          </span>
+          {row.durationMs === null ? (
+            <span className="text-sm text-text-secondary">
+              {row.finished ? "耗时未记录" : live ? "进行中" : "没有跑完"}
+            </span>
+          ) : (
+            <span className="text-sm text-text-secondary">
+              {row.resumed ? "续跑耗时" : "耗时"}{" "}
+              <span className="font-mono tabular-nums">{batchDuration(row.durationMs)}</span>
+            </span>
+          )}
+          {row.resumed ? <Badge color="gray" variant="soft" radius="full">续跑</Badge> : null}
+          {row.failedReviewers.length === 0 ? null : <StatusBadge tone="error">失败</StatusBadge>}
+          <BatchFiles files={row.files} />
+        </div>
+        {row.failedReviewers.length === 0 ? null : (
+          <span className="min-w-0 text-sm break-words text-danger">
+            {row.failedReviewers.join("、")} 没跑成
+          </span>
+        )}
+        {row.resumed && row.models.length > 0 ? (
+          <span className="min-w-0 text-sm break-words text-text-secondary">
+            续跑只跑 {row.models.join("、")}
+          </span>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+/**
+ * 全部批次的起止并成的一段,默认折叠:大轮次有上百批,起止逐条平铺会把第一个 Reviewer
+ * 块推到几十屏之外。开合只由人动,运行中标题跟着事件更新,不自己展开收起。
+ */
+function BatchMilestones({ batches, live }: { batches: BatchProgress; live: boolean }) {
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  return (
+    <li className="border-t border-overlay-line first:border-t-0">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        aria-controls={listId}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left text-base text-text pointer-coarse:min-h-11 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+      >
+        {open ? (
+          <ChevronDownIcon className="size-4 shrink-0 text-text-faint" aria-hidden />
+        ) : (
+          <ChevronRightIcon className="size-4 shrink-0 text-text-faint" aria-hidden />
+        )}
+        <span>
+          <span className="font-mono tabular-nums">{batches.total}</span> 批 · 完成{" "}
+          <span className="font-mono tabular-nums">{batches.completed}</span>
+          {batches.failed === 0 ? null : (
+            <span className="text-danger">
+              {" "}
+              · 失败 <span className="font-mono tabular-nums">{batches.failed}</span>
+            </span>
+          )}
+        </span>
+      </button>
+      {open ? (
+        <ul id={listId} className="flex flex-col">
+          {batches.rows.map((row) => (
+            <BatchLine key={row.index} row={row} total={batches.total} live={live} />
+          ))}
+        </ul>
+      ) : null}
+    </li>
+  );
+}
+
+const CHANGE_TONE: Record<RoundChange["tone"], string> = {
+  plain: "text-text",
+  muted: "text-text-secondary",
+  success: "text-success",
+  warning: "text-warning",
+};
+
+/**
+ * 这一轮对阶段做了什么。只复核那一轮不新报,不写这几个数就看不出它修掉了多少。
+ *
+ * 只读阶段页已经取回的那份详情,自己不发请求:侧滑总开在阶段页上,数字因此与背后时间线
+ * 那一行永远是同一份。详情还没到、或一个数都没有时不占位置。
+ */
+function RoundChanges({ run }: { run: RunItem }) {
+  const { data } = useQuery({
+    ...stageDetailQuery<StageDetail>(
+      stageIdOf(
+        run.rangeReviewId === null
+          ? { kind: "pull-request", owner: run.owner, repo: run.repo, pullNumber: run.pullNumber }
+          : { kind: "range-review", rangeReviewId: run.rangeReviewId },
+      ),
+    ),
+    enabled: false,
+  });
+  const entry = data?.groups.flatMap((group) => group.runs).find((item) => item.runId === run.id);
+  const changes = entry === undefined ? [] : roundChanges(entry);
+  if (changes.length === 0) return null;
+  return (
+    <section aria-label="本轮变化" className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-base">
+      {changes.map((change) => (
+        <span key={change.label} className={CHANGE_TONE[change.tone]}>
+          {change.label} <span className="font-mono font-bold tabular-nums">{change.value}</span>
+        </span>
+      ))}
+    </section>
+  );
+}
+
 /** 轮次级的一条编排里程碑。 */
 function RunMilestone({ event }: { event: TraceEvent }) {
   const payload = event.payload;
@@ -399,30 +534,6 @@ function RunMilestone({ event }: { event: TraceEvent }) {
             {base === null || head === null ? null : <span aria-hidden>→</span>}
             {head === null ? null : <CommitChip sha={head} />}
           </span>
-        );
-      }
-      case "batch_started":
-      case "batch_finished": {
-        const index = num(payload, "index");
-        const total = num(payload, "total");
-        const files = strings(payload, "files");
-        // 续跑重新进入的批次(issue #416):这一批在轨迹上因此有两对起止,中间隔着停机。
-        // 没有这个标记的旧事件与没中断过的轮次显示不变。
-        const resumed = payload["resumed"] === true;
-        const models = strings(payload, "models");
-        const label = event.kind === "batch_started" ? "开始" : "结束";
-        return (
-          <div className="flex min-w-0 flex-col gap-1">
-            <span className="text-base text-text">
-              第 <span className="font-mono tabular-nums">{index ?? "?"}</span>/
-              <span className="font-mono tabular-nums">{total ?? "?"}</span> 批
-              {resumed ? `续跑${label}` : label}
-            </span>
-            {resumed && models.length > 0 ? (
-              <span className="text-sm text-text-secondary">本次只跑 {models.join("、")}</span>
-            ) : null}
-            <BatchFiles files={files} />
-          </div>
         );
       }
       case "finding_merged": {
@@ -958,13 +1069,6 @@ function ReviewerEvent({ event }: { event: TraceEvent }) {
   );
 }
 
-/** 一个模型 × 批的分组键。模型标识里不会有这个分隔符。 */
-const GROUP_SEP = "\u0000";
-
-function groupKey(reviewer: string, batch: number | null): string {
-  return `${reviewer}${GROUP_SEP}${batch ?? ""}`;
-}
-
 /**
  * 这个模型出现过的批次序号,升序,不带序号的那一组排最后。旧轨迹的事件没有 `batch`,
  * 只有那一组;新轨迹里模型级的收尾事件(`reviewer_finished` / `reviewer_failed`)也不带
@@ -1343,15 +1447,11 @@ export function RunTrace({ run }: { run: RunItem }) {
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
 
   const milestones = events.filter((event) => event.scope === "run");
-  // Reviewer 事件按模型 × 批分组(issue #232):批次受限并行之后同一个模型几批的事件在
-  // 轨迹里交错到达,混在一块读不出哪条属于哪一批。旧轨迹的事件没有 `batch`,归到「无批次」
-  // 那一组,标题只写模型名,与批次并行之前的呈现一致。
-  const byGroup = new Map<string, TraceEvent[]>();
-  for (const event of events) {
-    if (event.scope !== "reviewer" || event.reviewer === undefined) continue;
-    const key = groupKey(event.reviewer, num(event.payload, "batch"));
-    byGroup.set(key, [...(byGroup.get(key) ?? []), event]);
-  }
+  const byGroup = groupReviewerEvents(events);
+  // 批次起止并成一段,排在头一条批次事件的位置上;其余里程碑照旧逐条平铺,次序不变。
+  const batches = batchProgress(events);
+  const batchesAt = milestones.findIndex(isBatchEvent);
+  const milestoneItems = milestones.filter((event, index) => index === batchesAt || !isBatchEvent(event));
   // 参与本轮的 Reviewer 按轮次投影的顺序排;轨迹里出现而投影里没有的接在后面——
   // 那说明两处对不上,藏起来等于把它的事件从面板上抹掉。
   const names = [...new Set([...byGroup.keys()].map((key) => key.split(GROUP_SEP)[0]!))];
@@ -1406,6 +1506,8 @@ export function RunTrace({ run }: { run: RunItem }) {
 
   return (
     <div className="flex flex-col gap-3">
+      <RoundChanges run={run} />
+
       {trace.isError ? (
         <Callout.Root role="alert" color="red" size="1">
           <Callout.Icon><CrossCircledIcon aria-hidden /></Callout.Icon>
@@ -1416,7 +1518,8 @@ export function RunTrace({ run }: { run: RunItem }) {
       {live ? <StreamStatus stream={stream} /> : null}
 
       {trace.isPending ? (
-        <div className="flex flex-col gap-2" role="status" aria-live="polite">
+        // 占满一屏:轨迹多半比一屏长,占位短了,排在它后面的动作会先露出来再被顶走。
+        <div className="flex min-h-dvh flex-col gap-2" role="status" aria-live="polite">
           <span className="sr-only">正在加载本轮审查轨迹</span>
           {[0, 1, 2].map((slot) => <Skeleton key={slot} className="h-12" />)}
         </div>
@@ -1427,16 +1530,23 @@ export function RunTrace({ run }: { run: RunItem }) {
           <h3 className="border-b border-overlay-line px-3 py-2.5 text-2xl font-bold">
             本轮里程碑
             <span className="ml-2 font-mono text-base font-normal tabular-nums text-text-secondary">
-              {milestones.length}
+              {milestoneItems.length}
             </span>
           </h3>
           <ul className="flex flex-col">
-            {milestones.map((event) => <RunMilestone key={event.seq} event={event} />)}
+            {milestoneItems.map((event) =>
+              batches !== null && isBatchEvent(event) ? (
+                <BatchMilestones key="batches" batches={batches} live={live} />
+              ) : (
+                <RunMilestone key={event.seq} event={event} />
+              ),
+            )}
           </ul>
         </section>
       )}
 
-      {sections.map((section) => (
+      {/* 轨迹到齐之前不画 Reviewer 块:那时只有轮次投影给的空壳,里程碑一到整片往下跳。 */}
+      {trace.isPending ? null : sections.map((section) => (
         <ReviewerTrace
           key={section.key}
           reviewer={section.reviewer}
