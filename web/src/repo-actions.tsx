@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   CheckCircledIcon,
   Cross2Icon,
@@ -25,6 +25,7 @@ import {
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { HelpTooltip } from "@/components/help-tooltip";
 import { EmptyState } from "@/components/empty-state";
+import { FeedbackCallout } from "@/components/feedback-callout";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { AuxiliaryModelLine } from "@/components/auxiliary-model-line";
@@ -308,11 +309,19 @@ export function RepoRowMenu({
     if (dirty) setConfirmingDiscard(true);
     else closeConfigure();
   };
-  // 菜单项一选中菜单就关,触发元素因此不是浮层自己记得住的那一个:点开菜单时记下这个
-  // 「…」,关闭后显式还回去。这一行连同它的菜单被移除掉时退到注册按钮。
+  // 菜单项一选中菜单就关,触发元素因此不是浮层自己记得住的那一个:选中菜单项时记下这个
+  // 「…」,关闭后显式还回去。不在它自己的 `onClick` 里记——菜单在按下那一刻就打开并盖住整页,
+  // 鼠标与键盘都等不到那次 click。这一行连同它的菜单被移除掉时退到注册按钮。
   const returnFocus = useDialogReturnFocus(() =>
     visibleElement("[data-register-repo-trigger]"),
   );
+
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const captureMenuTrigger = (): void => {
+    if (menuTrigger.current !== null) {
+      returnFocus.captureTrigger({ currentTarget: menuTrigger.current });
+    }
+  };
 
   const remove = useMutation({
     mutationFn: async () => {
@@ -331,19 +340,32 @@ export function RepoRowMenu({
       <DropdownMenu.Root>
         <DropdownMenu.Trigger>
           <IconButton
+            ref={menuTrigger}
             variant="ghost"
             color="gray"
             size={{ initial: "3", sm: "1" }}
             className={className}
             aria-label={`${repo.owner}/${repo.repo} 的操作`}
-            onClick={returnFocus.captureTrigger}
           >
             <DotsHorizontalIcon aria-hidden />
           </IconButton>
         </DropdownMenu.Trigger>
         <DropdownMenu.Content align="end" size="2">
-          <DropdownMenu.Item onSelect={() => setConfiguring(true)}>配置</DropdownMenu.Item>
-          <DropdownMenu.Item color="red" onSelect={() => setConfirmingRemoval(true)}>
+          <DropdownMenu.Item
+            onSelect={() => {
+              captureMenuTrigger();
+              setConfiguring(true);
+            }}
+          >
+            配置
+          </DropdownMenu.Item>
+          <DropdownMenu.Item
+            color="red"
+            onSelect={() => {
+              captureMenuTrigger();
+              setConfirmingRemoval(true);
+            }}
+          >
             移除
           </DropdownMenu.Item>
         </DropdownMenu.Content>
@@ -1095,6 +1117,7 @@ export function RerunPullRequest({
   const [pullNumber, setPullNumber] = useState("");
   const [directive, setDirective] = useState("");
   const [fullReview, setFullReview] = useState(false);
+  const [invalid, setInvalid] = useState(false);
   const rerun = useMutation({
     mutationFn: rerunRequest,
     onSuccess: (text) => {
@@ -1106,14 +1129,19 @@ export function RerunPullRequest({
       // 模式同律:下一次重跑仍从「只复核」起步。
       setFullReview(false);
     },
-    onError: (error: Error) => onFeedback({ text: error.message, isError: true }),
+    // 失败写在浮层里;请求还在路上时人已经关掉浮层的那一档,才写到页面那条提示上。
+    onError: (error: Error) => {
+      if (!open) onFeedback({ text: error.message, isError: true });
+    },
   });
 
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     const number = Number(pullNumber);
-    if (!Number.isSafeInteger(number) || number <= 0) {
-      onFeedback({ text: "PR 编号必须是正整数。", isError: true });
+    const valid = Number.isSafeInteger(number) && number > 0;
+    setInvalid(!valid);
+    if (!valid) {
+      rerun.reset();
       return;
     }
     const trimmed = directive.trim();
@@ -1126,8 +1154,19 @@ export function RerunPullRequest({
     });
   };
 
+  const problem = invalid ? "PR 编号必须是正整数。" : (rerun.error?.message ?? null);
+
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (next) {
+          setInvalid(false);
+          if (!rerun.isPending) rerun.reset();
+        }
+        setOpen(next);
+      }}
+    >
       <Popover.Trigger>
         <Button variant="soft" color="gray" size={{ initial: "3", sm: "2" }}>
           重跑 PR
@@ -1143,6 +1182,8 @@ export function RerunPullRequest({
             </Text>
             <TextField.Root
               size={{ initial: "3", sm: "2" }}
+              // 触屏上外框的 44px 地板连着上下各 1px 边,里面那个输入只剩 42px。
+              className="pointer-coarse:min-h-11.5!"
               placeholder="如：42"
               inputMode="numeric"
               value={pullNumber}
@@ -1155,6 +1196,7 @@ export function RerunPullRequest({
             </Text>
             <TextField.Root
               size={{ initial: "3", sm: "2" }}
+              className="pointer-coarse:min-h-11.5!"
               placeholder={RUN_DIRECTIVE_PLACEHOLDER}
               maxLength={500}
               value={directive}
@@ -1179,6 +1221,7 @@ export function RerunPullRequest({
               {FULL_REVIEW_HINT}。指令只作用于这一轮；要长期生效的要求请录进知识集。
             </p>
           </div>
+          <FeedbackCallout feedback={problem === null ? null : { text: problem, error: true }} />
           {/* 触屏上点浮层外收起是唯一出口,人看不见它;给一个明说的「取消」(issue #378)。 */}
           <Flex justify="end" gap="2" mt="1">
             <Popover.Close>

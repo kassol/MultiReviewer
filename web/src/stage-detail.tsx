@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef, useState, type MouseEventHandler } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEventHandler } from "react";
 
 import {
   ArrowLeftIcon,
@@ -28,6 +28,7 @@ import { Dialog } from "radix-ui";
 import { CommitChip } from "@/components/commit-chip";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
+import { FeedbackCallout } from "@/components/feedback-callout";
 import { FilePath } from "@/components/file-path";
 import { MasterListItem } from "@/components/master-list-item";
 import { PageBody } from "@/components/page-body";
@@ -42,6 +43,7 @@ import { lineAuthorNames } from "@/lib/finding-assignee";
 import { briefContextOf } from "@/lib/finding-brief";
 import { findingDiffSource } from "@/lib/finding-position";
 import { isRepublishing } from "@/lib/republish";
+import { parseStageFilters, stageFilterSearch, type StageFilters } from "@/lib/stage-filters";
 /* 这一页那份详情查询的键、请求与保鲜时间与路由预取共用一份工厂(issue #439)。 */
 import { stageDetailQuery, stageRunsSignature, type StageScope } from "@/lib/stage-queries";
 import { localClock, localDay, localMinute } from "@/lib/time";
@@ -76,6 +78,8 @@ import {
 import { loadPanelSession, pullRequestUrl } from "./session.ts";
 import { type MinReportSeverity } from "./settings.tsx";
 import {
+  findingFocusTarget,
+  partialFailure,
   rootCauseTriggerFor,
   StageRound,
   StageSummaryView,
@@ -245,11 +249,20 @@ export function StageDetailPage({
         tab: tabOf(search, trace),
         // Forge 评论尾行链进来的那个组(issue #308、#309):列表展开它并滚到它。
         rootCause: positiveId(search.rootCause),
+        stageFilters: parseStageFilters(search),
       };
     },
+    // 一次导航里路由状态要变好几回,而这里每次都返回新对象:不按内容比的话,换一条 Finding
+    // 会让整页重渲染五遍。
+    structuralSharing: true,
   });
   // 列表此刻的 Finding 顺序,由 `StageSummaryView` 报上来;侧滑的上一条 / 下一条按它走。
   const [findingOrder, setFindingOrder] = useState<number[]>([]);
+  // 侧滑那条在列表里排第几。处置之后它可能被筛选滤掉(停在「待处置」时最常见):记住它原来
+  // 的位置,「下一条」与关掉侧滑之后的焦点都落在滑进这个位置的那一条上。
+  const drawerIndex = useRef(0);
+  const visibleOrder = useRef(findingOrder);
+  visibleOrder.current = findingOrder;
   const openFinding = (id: number): void => {
     void navigate({
       to: "/stages/$stageId",
@@ -289,6 +302,19 @@ export function StageDetailPage({
       replace: true,
     });
   };
+  // 筛选同样走 replace,而且一次导航里连 tab 一起换:它只在 Finding 页看得见(issue #236)。
+  const changeFilters = (next: StageFilters): void => {
+    void navigate({
+      to: "/stages/$stageId",
+      params: { stageId },
+      search: (prev: Record<string, unknown>) => ({
+        ...prev,
+        ...stageFilterSearch(next),
+        tab: positiveId(prev.trace) === null ? undefined : "findings",
+      }),
+      replace: true,
+    });
+  };
   // 关掉侧滑之后按查询参数找回同一条入口。路由更新会重建 Link,不能只保存旧 DOM 节点。
   const lastDrawer = useRef(location.drawer);
   if (location.drawer !== null) lastDrawer.current = location.drawer;
@@ -317,6 +343,9 @@ export function StageDetailPage({
       if (drawer.kind === "finding") {
         const trigger = rootCauseTriggerFor(drawer.id);
         if (trigger !== null) return trigger;
+        // 在侧滑里处置完,这一条已经不在当前筛选的列表里了:给顶上它位置的那一张。
+        const neighbour = findingFocusTarget(visibleOrder.current, drawerIndex.current);
+        if (neighbour !== null) return neighbour;
       }
     }
     return visibleNavCurrentItem();
@@ -419,6 +448,8 @@ export function StageDetailPage({
               focusFinding={location.drawer?.kind === "finding" ? location.drawer.id : null}
               tab={location.tab}
               onTabChange={selectTab}
+              filters={location.stageFilters}
+              onFiltersChange={changeFilters}
               onFeedback={setFeedback}
               onDrawerTrigger={returnFocus.captureTrigger}
               onVisibleOrder={setFindingOrder}
@@ -442,6 +473,7 @@ export function StageDetailPage({
               scope={scopeOf(body.stage)}
               findingId={location.drawer.id}
               order={findingOrder}
+              lastIndex={drawerIndex}
               onNavigate={openFinding}
               canDispose={canDispose}
               canAssign={canAssign}
@@ -500,6 +532,9 @@ function StageActions({
    * 那一档同理。记录还没到手时先按不可用,免得点下去撞一个 409。
    */
   const frozen = stage.source === "range-review" && rangeReview?.state !== "in-progress";
+  const stageName = stageLabel(stage);
+  // 与页头那三个计数读同一份汇总;还没到手时用这份详情自带的那个数,不当成 0。
+  const pending = useStageSummary(scopeOf(stage)).data?.counts.pending ?? stage.counts.pending;
 
   return (
     // 窄屏上动作两个一行、等宽(每日增量占整行):按各自文字宽度折行时是三排参差的按钮。
@@ -525,11 +560,19 @@ function StageActions({
       {rangeReview === undefined ? null : (
         <>
           {/* 每日增量跟着阶段走(issue #313):结束的阶段没有明天,开关整个不显示。 */}
-          {canAdvance && !frozen ? <DailyIncrementAction rangeReview={rangeReview} /> : null}
-          {canComplete ? <CompleteAction rangeReview={rangeReview} disabled={frozen} /> : null}
+          {canAdvance && !frozen ? <DailyIncrementAction rangeReview={rangeReview} stageName={stageName} /> : null}
+          {canComplete ? (
+            <CompleteAction
+              rangeReview={rangeReview}
+              stageName={stageName}
+              pending={pending}
+              disabled={frozen}
+            />
+          ) : null}
           {canAdvance ? (
             <AdvanceAction
               rangeReview={rangeReview}
+              stageName={stageName}
               disabled={frozen || republishing}
               onAdvanced={onTriggered}
             />
@@ -590,29 +633,37 @@ function DisposeBelowThresholdAction({
         text === undefined ? {} : { note: text },
       ),
     onSuccess: (result) => {
-      setOpen(false);
-      // 备注只属于刚发出去的这一批,留在框里下次会被顺手带上。
-      setNote("");
-      onFeedback({
-        text:
-          result.failed.length === 0
-            ? `已标记无需处理 ${result.disposed.length} 条。`
-            : `已标记无需处理 ${result.disposed.length} 条，${result.failed.length} 条失败，可以再点一次重试。`,
-        isError: result.failed.length > 0,
-      });
+      const failure = partialFailure(result);
+      if (failure === null) {
+        setOpen(false);
+        // 备注只属于刚发出去的这一批,留在框里下次会被顺手带上。
+        setNote("");
+        onFeedback({ text: `已标记无需处理 ${result.disposed.length} 条。`, isError: false });
+      } else if (!open) {
+        onFeedback({ text: failure, isError: true });
+      }
       // 标记完的那些立刻从待处置里退出去:计数在详情上,列表在汇总里,两份都失效。
       void queryClient.invalidateQueries({ queryKey: ["stage-detail"] });
       void queryClient.invalidateQueries({ queryKey: ["stage-summary"] });
     },
-    onError: (error: Error) => onFeedback({ text: error.message, isError: true }),
+    // 失败写在弹窗里;请求还在路上时人已经关掉弹窗的那一档,才写到页头那条提示上。
+    onError: (error: Error) => {
+      if (!open) onFeedback({ text: error.message, isError: true });
+    },
   });
+
+  const problem = dispose.error?.message ?? partialFailure(dispose.data);
 
   // 标记进行中那几秒条数会先归零,按钮不能跟着消失,否则弹窗的触发器没了。
   if (targets.length === 0 && !open) return null;
   return (
     <ConfirmDialog
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => {
+        // 上一次的失败不留到下次打开;还在路上的那一次不能清,清了按钮会重新点得动。
+        if (next && !dispose.isPending) dispose.reset();
+        setOpen(next);
+      }}
       trigger={
         <Button
           variant="outline"
@@ -656,6 +707,11 @@ function DisposeBelowThresholdAction({
         value={note}
         onChange={(event) => setNote(event.target.value)}
       />
+      {problem === null ? null : (
+        <div className="mt-3">
+          <FeedbackCallout feedback={{ text: problem, error: true }} />
+        </div>
+      )}
     </ConfirmDialog>
   );
 }
@@ -709,11 +765,20 @@ function RerunAction({
       // 而带保鲜时间之后窗口聚焦也不再替它重取(issue #439)。
       void queryClient.invalidateQueries({ queryKey: ["stage-summary"] });
     },
-    onError: (error: Error) => onFeedback({ text: error.message, isError: true }),
+    // 失败写在弹窗里;请求还在路上时人已经关掉弹窗的那一档,才写到页头那条提示上。
+    onError: (error: Error) => {
+      if (!open) onFeedback({ text: error.message, isError: true });
+    },
   });
 
   return (
-    <ThemedDialog.Root open={open} onOpenChange={setOpen}>
+    <ThemedDialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (next && !rerun.isPending) rerun.reset();
+        setOpen(next);
+      }}
+    >
       <ThemedDialog.Trigger>
         <Button variant="outline" color="gray" highContrast size={{ initial: "3", sm: "2" }} disabled={disabled}>
           重跑
@@ -722,6 +787,9 @@ function RerunAction({
       <ThemedDialog.Content maxWidth="520px" size={{ initial: "2", sm: "3" }}>
         <ThemedDialog.Title size="4" mb="1">
           再跑一轮
+          <span className="ml-2 break-words text-md font-normal text-text-secondary">
+            {stageLabel(stage)}
+          </span>
         </ThemedDialog.Title>
         <ThemedDialog.Description size="2" color="gray" mb="3">
           本轮指令只作用于这一轮，下一轮不带。要长期生效的要求请录进知识集。
@@ -768,6 +836,11 @@ function RerunAction({
               {FULL_REVIEW_HINT}
             </Text>
           </Text>
+          {rerun.error === null ? null : (
+            <div className="mt-3">
+              <FeedbackCallout feedback={{ text: rerun.error.message, error: true }} />
+            </div>
+          )}
           <div className="mt-4 grid grid-cols-2 gap-2 sm:flex sm:justify-end">
             <ThemedDialog.Close>
               <Button
@@ -1031,6 +1104,7 @@ function FindingDrawer({
   scope,
   findingId,
   order,
+  lastIndex,
   onNavigate,
   canDispose,
   canAssign,
@@ -1041,6 +1115,8 @@ function FindingDrawer({
   findingId: number;
   /** 列表此刻从上到下的 Finding id。 */
   order: number[];
+  /** 这一条在列表里的位置,离开列表之后仍是它原来那一格。 */
+  lastIndex: React.RefObject<number>;
   onNavigate: (id: number) => void;
   canDispose: boolean;
   canAssign: boolean;
@@ -1050,22 +1126,28 @@ function FindingDrawer({
   // 与阶段页正文同一份查询:处置之后两处一起变,侧滑也不再多发一次请求。
   const summary = useStageSummary(scope);
   const finding = summary.data?.findings.find((entry) => entry.id === findingId);
-  const sameFile =
-    finding === undefined
-      ? []
-      : (summary.data?.findings ?? []).filter((entry) => entry.file === finding.file);
+  // 下面几份都交给 `FilePatch`:引用不变它才不跟着这层重画。
+  const findings = summary.data?.findings;
+  const file = finding?.file;
+  const sameFile = useMemo(
+    () => (findings ?? []).filter((entry) => entry.file === file),
+    [findings, file],
+  );
+  const assign = useMemo(
+    () => (canAssign ? { authors: lineAuthorNames(findings ?? []) } : undefined),
+    [canAssign, findings],
+  );
   const source =
     finding === undefined
       ? null
       : findingDiffSource(finding.placedRunId, summary.data?.timeline ?? []);
   // 复制给 AI 的简报按这个阶段的时间线取 head:行号只对那一轮成立。
-  const headOf = new Map(
-    (summary.data?.timeline ?? []).map((entry) => [entry.runId, entry.headSha]),
-  );
+  const timeline = summary.data?.timeline;
+  const briefFor = useMemo(() => {
+    const headOf = new Map((timeline ?? []).map((entry) => [entry.runId, entry.headSha]));
+    return (entry: StageFinding) => briefContextOf(entry, headOf);
+  }, [timeline]);
 
-  // 这一条在列表里的位置。处置之后它可能被筛选滤掉(停在「待处置」时最常见):记住它原来
-  // 的位置,「下一条」就是滑进这个位置的那一条,人不用关掉侧滑重新找。
-  const lastIndex = useRef(0);
   const found = order.indexOf(findingId);
   if (found !== -1) lastIndex.current = found;
   const prevId = order[(found === -1 ? lastIndex.current : found) - 1];
@@ -1165,9 +1247,9 @@ function FindingDrawer({
           path={finding.file}
           findings={sameFile}
           canDispose={canDispose}
-          {...(canAssign ? { assign: { authors: lineAuthorNames(summary.data?.findings ?? []) } } : {})}
+          {...(assign === undefined ? {} : { assign })}
           focusFindingId={finding.id}
-          briefFor={(entry) => briefContextOf(entry, headOf)}
+          briefFor={briefFor}
         />
       )}
     </StageDrawer>

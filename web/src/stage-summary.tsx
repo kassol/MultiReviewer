@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEventHandler,
@@ -16,6 +18,7 @@ import { Collapsible } from "radix-ui";
 import { CommitChip } from "@/components/commit-chip";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
+import { FeedbackCallout } from "@/components/feedback-callout";
 import { FilePath } from "@/components/file-path";
 import { Button } from "@/components/theme-button";
 import { TAB_TRIGGER } from "@/components/tab-trigger";
@@ -28,12 +31,19 @@ import {
   rootCauseRowKey,
   rowIndexOfFinding,
 } from "@/lib/root-cause";
+import {
+  NO_STAGE_FILTERS,
+  recognizedFilters,
+  type DispositionFilter,
+  type SeverityFilter,
+  type StageFilters,
+} from "@/lib/stage-filters";
 import { firstReportedFrom, roundFilterOptions, roundNumbers } from "@/lib/stage-rounds";
 import { localMinute } from "@/lib/time";
 
 import { send } from "./api.ts";
 import { ASSIGNEE_POPOVER_ATTRIBUTE, type AssignControl } from "./finding-assignee.tsx";
-import { FindingBadges, FindingRow } from "./run-diff.tsx";
+import { FindingBadges, FindingRow, type DisposedHandler } from "./run-diff.tsx";
 
 /*
  * 阶段片与这一页那份汇总查询的键、请求与保鲜时间都在 `lib/stage-queries.ts`(issue #439):
@@ -76,8 +86,6 @@ export function useStageSummary(scope: StageScope) {
 /** 阶段详情正文的两页(issue #236):Finding 列表与时间线。 */
 export type StageTab = "findings" | "timeline";
 
-type DispositionFilter = "all" | "pending" | "resolved" | "fixed";
-
 const DISPOSITION_LABEL: Record<Exclude<DispositionFilter, "all">, string> = {
   pending: "待处置",
   resolved: "人工已处置",
@@ -91,14 +99,16 @@ const COUNT_DOT: Record<Exclude<DispositionFilter, "all">, string> = {
   fixed: "bg-success-icon",
 };
 
-type SeverityFilter = "all" | "P0" | "P1" | "P2";
-
 /**
  * Finding 列表一段渲染多少项(issue #434)。384 条的阶段一次画全要花两秒、留下两万多个 DOM
  * 节点,而人一屏看得到的只有头几条。首段与之后每一段同一个数,不做成配置——它是这一页的
  * 渲染节奏,不是要人调的旋钮。
  */
 const FINDING_PAGE = 50;
+
+/** 汇总还没到手时的空列表。固定同一个引用,派生出来的那几份才不会每次渲染都换新。 */
+const NO_FINDINGS: StageFinding[] = [];
+const NO_ENTRIES: StageTimelineEntry[] = [];
 
 /** 一条 Finding 现在落在三档里的哪一档。已延续不会出现在汇总里,那不是处置。 */
 function bucketOf(finding: StageFinding): Exclude<DispositionFilter, "all"> {
@@ -110,21 +120,26 @@ function bucketOf(finding: StageFinding): Exclude<DispositionFilter, "all"> {
 /**
  * 列表里的一条 Finding:卡头是侧滑入口,卡身是与轮次页共用的那张 Finding 卡。
  * 组卡里的成员用的是同一个组件——入组不改变一条 Finding 的任何事实(ADR 0030)。
+ *
+ * `memo` 要靠调用方给稳定的 props:侧滑换一条、列表报一次次序都会让这一页重渲染,而几十张卡
+ * 一张都没变。
  */
-function FindingCard({
+const FindingCard = memo(function FindingCard({
   finding,
-  scope,
+  stageId,
   canDispose,
   assign,
+  onDisposed,
   roundOf,
   headOf,
   rowKey,
   onDrawerTrigger,
 }: {
   finding: StageFinding;
-  scope: StageScope;
+  stageId: string;
   canDispose: boolean;
   assign?: AssignControl;
+  onDisposed: DisposedHandler;
   roundOf: Map<number, number>;
   /** 轮次 → 那一轮的 head,复制给 AI 时随行号一起给出。 */
   headOf: Map<number, string>;
@@ -148,7 +163,7 @@ function FindingCard({
       */}
       <Link
         to="/stages/$stageId"
-        params={{ stageId: stageIdOf(scope) }}
+        params={{ stageId }}
         search={(prev: Record<string, unknown>) => ({
           ...prev,
           finding: finding.id,
@@ -201,11 +216,21 @@ function FindingCard({
         finding={finding}
         canDispose={canDispose}
         {...(assign === undefined ? {} : { assign })}
+        onDisposed={onDisposed}
         heading={false}
         brief={briefContextOf(finding, headOf)}
       />
     </section>
   );
+});
+
+/** 批量处置写成了一部分、另有几条没写成的那句话;全写成了、或还没有结果时是 null。 */
+export function partialFailure(
+  result: { disposed: number[]; failed: number[] } | undefined,
+): string | null {
+  return result === undefined || result.failed.length === 0
+    ? null
+    : `已标记无需处理 ${result.disposed.length} 条，${result.failed.length} 条失败，可以再点一次重试。`;
 }
 
 /**
@@ -240,27 +265,37 @@ function DisposeRootCauseGroupAction({
         text === undefined ? {} : { note: text },
       ),
     onSuccess: (result) => {
-      setOpen(false);
-      // 备注只属于刚发出去的这一组,留在框里下次会被顺手带上。
-      setNote("");
-      onFeedback({
-        text:
-          result.failed.length === 0
-            ? `已标记无需处理 ${result.disposed.length} 条，跳过已处置的 ${result.skipped.length} 条。`
-            : `已标记无需处理 ${result.disposed.length} 条，${result.failed.length} 条失败，可以再点一次重试。`,
-        isError: result.failed.length > 0,
-      });
+      const problem = partialFailure(result);
+      if (problem === null) {
+        setOpen(false);
+        // 备注只属于刚发出去的这一组,留在框里下次会被顺手带上。
+        setNote("");
+        onFeedback({
+          text: `已标记无需处理 ${result.disposed.length} 条，跳过已处置的 ${result.skipped.length} 条。`,
+          isError: false,
+        });
+      } else if (!open) {
+        onFeedback({ text: problem, isError: true });
+      }
       // 标记完的那些立刻从待处置里退出去:计数在详情上,列表在汇总里,两份都失效。
       void queryClient.invalidateQueries({ queryKey: ["stage-detail"] });
       void queryClient.invalidateQueries({ queryKey: ["stage-summary"] });
     },
-    onError: (error: Error) => onFeedback({ text: error.message, isError: true }),
+    // 失败写在弹窗里;请求还在路上时人已经关掉弹窗的那一档,才写到页头那条提示上。
+    onError: (error: Error) => {
+      if (!open) onFeedback({ text: error.message, isError: true });
+    },
   });
+  const problem = dispose.error?.message ?? partialFailure(dispose.data);
 
   return (
     <ConfirmDialog
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => {
+        // 上一次的失败不留到下次打开;还在路上的那一次不能清,清了按钮会重新点得动。
+        if (next && !dispose.isPending) dispose.reset();
+        setOpen(next);
+      }}
       trigger={
         <Button
           variant="soft"
@@ -302,6 +337,11 @@ function DisposeRootCauseGroupAction({
         value={note}
         onChange={(event) => setNote(event.target.value)}
       />
+      {problem === null ? null : (
+        <div className="mt-3">
+          <FeedbackCallout feedback={{ text: problem, error: true }} />
+        </div>
+      )}
     </ConfirmDialog>
   );
 }
@@ -323,6 +363,7 @@ function RootCauseGroupCard({
   onScrolled,
   canDispose,
   assign,
+  onDisposed,
   canDisposeBatch,
   pending,
   roundOf,
@@ -346,6 +387,7 @@ function RootCauseGroupCard({
   onScrolled: () => void;
   canDispose: boolean;
   assign?: AssignControl;
+  onDisposed: DisposedHandler;
   canDisposeBatch: boolean;
   pending: boolean;
   roundOf: Map<number, number>;
@@ -414,9 +456,10 @@ function RootCauseGroupCard({
             <FindingCard
               key={finding.id}
               finding={finding}
-              scope={scope}
+              stageId={stageIdOf(scope)}
               canDispose={canDispose}
               {...(assign === undefined ? {} : { assign })}
+              onDisposed={onDisposed}
               roundOf={roundOf}
               headOf={headOf}
               {...(onDrawerTrigger === undefined ? {} : { onDrawerTrigger })}
@@ -468,6 +511,18 @@ function scrollCardIntoView(card: HTMLElement): void {
 export function rootCauseTriggerFor(findingId: number): HTMLElement | null {
   // `~=` 按空白分词整词匹配:找 12 不会命中列着 121 的那一组。
   return document.querySelector<HTMLElement>(`[data-root-cause-members~="${findingId}"]`);
+}
+
+/**
+ * 一条 Finding 离开列表之后焦点该去哪:`ids` 是离开之后的次序,`index` 是它原来排第几。顶上来
+ * 的那张优先;离开的是最后一张时退到它前面那张;一张都不剩就给列表容器自己。
+ */
+export function findingFocusTarget(ids: readonly number[], index: number): HTMLElement | null {
+  const next = ids[index] ?? ids.at(-1);
+  return next === undefined
+    ? (listScroller()?.querySelector<HTMLElement>('[role="tabpanel"]') ?? null)
+    : (document.querySelector<HTMLElement>(`[data-finding-card="${next}"] a[href]`) ??
+        rootCauseTriggerFor(next));
 }
 
 /** 作者筛选那颗下拉:列表被指派清空之后焦点落在它上面。 */
@@ -524,6 +579,8 @@ export function StageSummaryView({
   focusFinding,
   tab,
   onTabChange,
+  filters: addressFilters,
+  onFiltersChange,
   timeline,
   onFeedback,
   onDrawerTrigger,
@@ -549,6 +606,10 @@ export function StageSummaryView({
   /** 当前在哪一页。tab 记在地址上,由阶段页读写(issue #236)。 */
   tab: StageTab;
   onTabChange: (tab: StageTab) => void;
+  /** 四个筛选也记在地址上,由阶段页读写(`lib/stage-filters.ts`)。 */
+  filters: StageFilters;
+  /** 换筛选。筛选只在 Finding 页看得见,停在时间线页时点计数也因此切回来。 */
+  onFiltersChange: (filters: StageFilters) => void;
   /** 时间线怎么摆由页面定:范围审查按比较项分组,PR 那条直接一列。 */
   timeline?: (entries: StageTimelineEntry[]) => React.ReactNode;
   /** 侧滑打开前记录触发链接,关闭后恢复焦点。 */
@@ -557,26 +618,39 @@ export function StageSummaryView({
   onVisibleOrder?: (ids: number[]) => void;
 }) {
   const summary = useStageSummary(scope);
-  const [disposition, setDisposition] = useState<DispositionFilter>("all");
-  const [round, setRound] = useState("all");
-  // 按归谁跟进筛:有指派的归到被指派的人(CONTEXT.md 指派)。
-  const [author, setAuthor] = useState("all");
-  const [severity, setSeverity] = useState<SeverityFilter>("all");
+  const stageId = stageIdOf(scope);
 
-  const findings = summary.data?.findings ?? [];
-  const entries = summary.data?.timeline ?? [];
+  const findings = summary.data?.findings ?? NO_FINDINGS;
+  const entries = summary.data?.timeline ?? NO_ENTRIES;
+  // 他名下最后一条刚被指派走的那个人此刻可能哪儿都不在了,但那是人自己选中的,照样认。
+  const chosenAuthor = useRef("all");
+  const filters =
+    summary.data === undefined
+      ? addressFilters
+      : recognizedFilters(addressFilters, {
+          rounds: entries.length,
+          authors: new Set([
+            ...lineAuthorNames(findings),
+            ...findings.map(authorFilterKey),
+            chosenAuthor.current,
+          ]),
+        });
+  if (summary.data !== undefined) chosenAuthor.current = filters.author;
+  const { disposition, round, author, severity } = filters;
   const authors = authorFilterOptions(findings, author === "all" ? null : author);
   // 轮次序号按这个阶段自己数:一条 Finding「第几轮首次报出」比一个库 id 有意义。
-  const roundOf = roundNumbers(entries);
+  const roundOf = useMemo(() => roundNumbers(entries), [entries]);
   // 复制给 AI 的简报要把行号钉在它所属那一轮的 head 上:行号是那一版代码上的行号。
-  const headOf = new Map(entries.map((entry) => [entry.runId, entry.headSha]));
-  const visible = findings.filter(
-    (finding) =>
-      (disposition === "all" || bucketOf(finding) === disposition) &&
-      firstReportedFrom(round, finding.firstRunId, roundOf) &&
-      (author === "all" || authorFilterKey(finding) === author) &&
-      (severity === "all" || finding.severity === severity),
+  const headOf = useMemo(
+    () => new Map(entries.map((entry) => [entry.runId, entry.headSha])),
+    [entries],
   );
+  const matches = (finding: StageFinding): boolean =>
+    (disposition === "all" || bucketOf(finding) === disposition) &&
+    firstReportedFrom(round, finding.firstRunId, roundOf) &&
+    (author === "all" || authorFilterKey(finding) === author) &&
+    (severity === "all" || finding.severity === severity);
+  const visible = findings.filter(matches);
   // 「处置整组」按整组算,不按筛选后看得见的那几条:筛掉的成员照样会被写进去。判据用
   // 服务端跳过的那一份,没有评论载体的成员不算待处置——否则按钮点得动而一条都写不进去。
   const pendingGroups = new Set(
@@ -595,36 +669,54 @@ export function StageSummaryView({
   }, [order, onVisibleOrder]);
 
   /*
-   * 指派之后这张卡不再符合作者筛选,就地离开列表,下面的卡顶上来。焦点原在它身上的话会随它
+   * 指派或处置之后这张卡不再符合筛选,就地离开列表,下面的卡顶上来。焦点原在它身上的话会随它
    * 掉到 body,键盘用户被扔回页顶:离开前记下它排第几,离开后把焦点给顶上来的那张卡。
+   * 指派当场改缓存,处置要等汇总重取回来才离开,因此记着的是哪一条、等到它真的不在次序里。
    */
-  const leavingIndex = useRef<number | null>(null);
-  const assign: AssignControl | undefined = canAssign
-    ? {
-        authors: lineAuthorNames(findings),
-        onAssigned: (id, assignee) => {
-          const finding = findings.find((entry) => entry.id === id);
-          const index = visible.length === 0 ? -1 : order.split(",").indexOf(String(id));
-          const leaves =
-            author !== "all" &&
-            finding !== undefined &&
-            authorFilterKey({ ...finding, assignee }) !== author;
-          leavingIndex.current = leaves && index !== -1 && focusOnCard(id) ? index : null;
-        },
-      }
-    : undefined;
+  const leaving = useRef<{ id: number; index: number; emptyFocus: string | null } | null>(null);
+  // 两个回调只在动作做完那一刻读最新的列表,自己不随列表换:换了就等于让每张卡重渲染。
+  const latest = useRef({ findings, order, matches });
+  latest.current = { findings, order, matches };
+  const noteLeaving = useCallback(
+    (id: number, change: Partial<StageFinding>, emptyFocus: string | null): void => {
+      const now = latest.current;
+      const finding = now.findings.find((entry) => entry.id === id);
+      const index = now.order === "" ? -1 : now.order.split(",").indexOf(String(id));
+      leaving.current =
+        finding !== undefined &&
+        index !== -1 &&
+        !now.matches({ ...finding, ...change }) &&
+        focusOnCard(id)
+          ? { id, index, emptyFocus }
+          : null;
+    },
+    [],
+  );
+  const onDisposed = useCallback<DisposedHandler>(
+    (id, disposition) => noteLeaving(id, { disposition }, null),
+    [noteLeaving],
+  );
+  const assign = useMemo<AssignControl | undefined>(
+    () =>
+      canAssign
+        ? {
+            authors: lineAuthorNames(findings),
+            onAssigned: (id, assignee) => noteLeaving(id, { assignee }, AUTHOR_FILTER_ID),
+          }
+        : undefined,
+    [canAssign, findings, noteLeaving],
+  );
   useEffect(() => {
-    const index = leavingIndex.current;
-    if (index === null) return;
-    leavingIndex.current = null;
+    const left = leaving.current;
     const ids = order === "" ? [] : order.split(",").map(Number);
-    // 离开的是最后一张时没有卡顶上来,退到它前面那张。
-    const next = ids[index] ?? ids.at(-1);
+    if (left === null || ids.includes(left.id)) return;
+    leaving.current = null;
+    // 等重取的那一会儿人已经把焦点移去别处了,不抢。
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
     const target =
-      next === undefined
-        ? document.getElementById(AUTHOR_FILTER_ID)
-        : (document.querySelector<HTMLElement>(`[data-finding-card="${next}"] a[href]`) ??
-          rootCauseTriggerFor(next));
+      ids.length === 0 && left.emptyFocus !== null
+        ? document.getElementById(left.emptyFocus)
+        : findingFocusTarget(ids, left.index);
     target?.focus({ preventScroll: true });
   }, [order]);
 
@@ -637,6 +729,14 @@ export function StageSummaryView({
    * 放在里面的话切一趟时间线回来就回到首段了。
    */
   const [rendered, setRendered] = useState(FINDING_PAGE);
+  // 筛选换了就回到首段(见 `refilter`)。跟着筛选值走而不在点击时改:筛选写进地址要晚一拍才
+  // 回来,点击时就缩段会让旧列表先重画一遍。
+  const filterKey = `${disposition}|${severity}|${round}|${author}`;
+  const [renderedFor, setRenderedFor] = useState(filterKey);
+  if (renderedFor !== filterKey) {
+    setRenderedFor(filterKey);
+    setRendered(FINDING_PAGE);
+  }
   const renderedRows = rows.slice(0, rendered);
   const more = rendered < rows.length;
   const shown = renderedRows.reduce(
@@ -733,11 +833,11 @@ export function StageSummaryView({
    *
    * 只滚到工具条那条线,不滚回页顶(issue #444):工具条吸顶之后,滚回页顶那一下它先脱开再
    * 落回原处,整页跳一截。列表起点(第一张卡)还没滚过那条线——人就在页顶附近——就一格不动。
-   * 在 `apply` 的状态落地之前量:第一张卡以上是页头与筛选那一排,换筛选不改它们的高度。
+   * 在新筛选落地之前量:第一张卡以上是页头与筛选那一排,换筛选不改它们的高度。
    * 停在时间线页时点计数会切回 Finding 页,那一刻 DOM 里没有卡,改量当前那一页 tab 内容的
    * 起点——两页从同一处开始。
    */
-  const refilter = (apply: () => void): void => {
+  const refilter = (change: Partial<StageFilters>): void => {
     const container = listScroller();
     const first =
       container?.querySelector<HTMLElement>("[data-row-key]")
@@ -746,9 +846,9 @@ export function StageSummaryView({
       const past = first.getBoundingClientRect().top - listTop();
       if (past < 0) container.scrollTop += past;
     }
-    apply();
-    setRendered(FINDING_PAGE);
     listAnchor.current = null;
+    leaving.current = null;
+    onFiltersChange({ ...filters, ...change });
   };
 
   /*
@@ -841,12 +941,7 @@ export function StageSummaryView({
                 aria-pressed={disposition === id}
                 // 计数兼任处置状态筛选,筛选只在 Finding 页可见:停在时间线页时点它先切回去,
                 // 否则改的是一个看不见的筛选(issue #236)。
-                onClick={() =>
-                  refilter(() => {
-                    setDisposition(disposition === id ? "all" : id);
-                    if (tab !== "findings") onTabChange("findings");
-                  })
-                }
+                onClick={() => refilter({ disposition: disposition === id ? "all" : id })}
                 className={`flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-left max-sm:py-1 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 sm:min-w-40 ${
                   disposition === id
                     ? "border-primary bg-accent-tint"
@@ -880,25 +975,29 @@ export function StageSummaryView({
           </Tabs.List>
         </div>
 
-        {/* 三个筛选只属于 Finding 页;筛选值是组件内状态,切到时间线再切回来仍在。 */}
+        {/* 三个筛选只属于 Finding 页;筛选值记在地址上,切到时间线再切回来仍在。 */}
         <Tabs.Content value="findings" className="flex flex-col gap-3 pt-3">
           <div className="flex flex-wrap items-center gap-2">
             {/*
               轮次筛选(issue #369):选中第 N 轮即「首次报出在第 N 轮或之后」。每天看一次
               的人要的是这几天新出的那批,与「待处置」叠起来就是当天的工作集。
             */}
-            <Select.Root value={round} onValueChange={(next) => refilter(() => setRound(next))} size="1">
+            <Select.Root value={round} onValueChange={(next) => refilter({ round: next })} size="1">
               <Select.Trigger aria-label="按首次报出轮次筛选" />
               <Select.Content>
                 <Select.Item value="all">全部轮次</Select.Item>
-                {roundFilterOptions(entries).map((option) => (
+                {/* 汇总到手之前先认地址上那一轮,否则这一格先空着。 */}
+                {(summary.data === undefined && round !== "all"
+                  ? [{ value: round, label: `第 ${round} 轮` }]
+                  : roundFilterOptions(entries)
+                ).map((option) => (
                   <Select.Item key={option.value} value={option.value}>{option.label}</Select.Item>
                 ))}
               </Select.Content>
             </Select.Root>
             <Select.Root
               value={author}
-              onValueChange={(next) => refilter(() => setAuthor(next))}
+              onValueChange={(next) => refilter({ author: next })}
               size="1"
             >
               <Select.Trigger id={AUTHOR_FILTER_ID} aria-label="按作者筛选，已指派的归到被指派的人" />
@@ -911,7 +1010,7 @@ export function StageSummaryView({
             </Select.Root>
             <Select.Root
               value={severity}
-              onValueChange={(next) => refilter(() => setSeverity(next as SeverityFilter))}
+              onValueChange={(next) => refilter({ severity: next as SeverityFilter })}
               size="1"
             >
               <Select.Trigger aria-label="按问题等级筛选" />
@@ -933,14 +1032,7 @@ export function StageSummaryView({
                 variant="ghost"
                 color="gray"
                 size={{ initial: "3", sm: "1" }}
-                onClick={() =>
-                  refilter(() => {
-                    setDisposition("all");
-                    setRound("all");
-                    setAuthor("all");
-                    setSeverity("all");
-                  })
-                }
+                onClick={() => refilter(NO_STAGE_FILTERS)}
               >
                 清除筛选
               </Button>
@@ -969,9 +1061,10 @@ export function StageSummaryView({
                 key={rootCauseRowKey(row)}
                 rowKey={rootCauseRowKey(row)}
                 finding={row.finding}
-                scope={scope}
+                stageId={stageId}
                 canDispose={canDispose}
                 {...(assign === undefined ? {} : { assign })}
+                onDisposed={onDisposed}
                 roundOf={roundOf}
                 headOf={headOf}
                 {...(onDrawerTrigger === undefined ? {} : { onDrawerTrigger })}
@@ -988,6 +1081,7 @@ export function StageSummaryView({
                 onScrolled={markScrolled}
                 canDispose={canDispose}
                 {...(assign === undefined ? {} : { assign })}
+                onDisposed={onDisposed}
                 canDisposeBatch={canDisposeBatch}
                 pending={pendingGroups.has(row.id)}
                 roundOf={roundOf}
