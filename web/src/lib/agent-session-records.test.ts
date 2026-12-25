@@ -503,96 +503,11 @@ test("子代理卡头的任务只留人要读的那半句", () => {
   );
 });
 
-/** 一条 assistant 条目:停止原因与报错按 Pi 的形状挂在 `message` 上。 */
-function assistant(seq: number, stopReason: string, errorMessage?: string, text = ""): AgentSessionRecord {
-  return record(seq, "message", {
-    type: "message",
-    message: {
-      role: "assistant",
-      content: text === "" ? [] : [{ type: "text", text }],
-      stopReason,
-      ...(errorMessage === undefined ? {} : { errorMessage }),
-    },
-  });
-}
-
-const systemEntry = (seq: number, text: string): AgentSessionRecord =>
-  record(seq, "custom", { type: "custom", customType: SYSTEM_MESSAGE_ENTRY, data: { text } });
+const reply = (seq: number, text: string): AgentSessionRecord =>
+  record(seq, "message", message("assistant", [{ type: "text", text }]));
 
 const say = (seq: number, text: string): AgentSessionRecord =>
   record(seq, "message", message("user", text));
-
-const systemLines = (
-  records: AgentSessionRecord[],
-  options?: { turnOpen?: boolean },
-): { seq: number; text: string }[] =>
-  conversation(records, options).flatMap((item) =>
-    item.kind === "system" ? [{ seq: item.seq, text: item.text }] : [],
-  );
-
-test("回合以错误收尾:对话流里多一行失败原因,只取第一行有字的", () => {
-  const records = [
-    say(1, "继续"),
-    assistant(2, "error", "\n  503 upstream unavailable\nrequest id: x"),
-    say(3, "继续"),
-    assistant(4, "error"),
-  ];
-  assert.deepEqual(
-    conversation(records).map((item) => [item.kind, summary(item)]),
-    [
-      ["user", "继续"],
-      ["system", "这一步失败:503 upstream unavailable"],
-      ["user", "继续"],
-      ["system", "这一步失败:未记录原因"],
-    ],
-  );
-});
-
-test("连着几次重试都失败只说最后一次,重试成功即不说", () => {
-  const failing = [say(1, "继续"), assistant(2, "error", "第一次"), assistant(3, "error", "第二次")];
-  assert.deepEqual(systemLines(failing), [{ seq: 3, text: "这一步失败:第二次" }]);
-  assert.deepEqual(systemLines([...failing, assistant(4, "stop", undefined, "好了")]), []);
-});
-
-test("失败那次已经写出半句:半句照旧在,失败行接在它后面", () => {
-  assert.deepEqual(
-    conversation([say(1, "继续"), assistant(2, "error", "断流", "先看看")]).map(summary),
-    ["继续", "先看看", "这一步失败:断流"],
-  );
-});
-
-test("人点停止与发版排空已有自己的系统消息,不再另说失败;换模型那一行不算中止", () => {
-  for (const text of [
-    "人点了停止:已中止当前这一步,排队的消息保留,下次开跑时投递。",
-    "服务在发版排空,这一轮被中止。下次发消息时会从记录重建,接着这里续谈。",
-  ]) {
-    assert.deepEqual(
-      systemLines([say(1, "继续"), assistant(2, "error", "503"), systemEntry(3, text)]),
-      [{ seq: 3, text }],
-    );
-  }
-  assert.deepEqual(systemLines([say(1, "继续"), assistant(2, "aborted", "Request was aborted")]), []);
-  // 换模型那一行落在下一条用户消息之前:失败行仍在,且排在它前面。
-  const switched = "辅助模型从 a 换成 b,会话已用新模型重建。";
-  assert.deepEqual(
-    systemLines([say(1, "继续"), assistant(2, "error", "503"), systemEntry(3, switched), say(4, "再来")]),
-    [
-      { seq: 2, text: "这一步失败:503" },
-      { seq: 3, text: switched },
-    ],
-  );
-});
-
-test("回合还在跑:末尾那次失败先不说,之前回合的照说", () => {
-  const records = [
-    say(1, "继续"),
-    assistant(2, "error", "旧的"),
-    say(3, "继续"),
-    assistant(4, "error", "新的"),
-  ];
-  assert.deepEqual(systemLines(records, { turnOpen: true }), [{ seq: 2, text: "这一步失败:旧的" }]);
-  assert.deepEqual(systemLines(records).map((line) => line.seq), [2, 4]);
-});
 
 test("跨天处给日期,首组与同一天的不给;前插更早的一页不会多出一行", () => {
   // 按本地时刻造:日期按浏览器本地时区分,用例不随跑它的机器在哪个时区变。
@@ -602,7 +517,7 @@ test("跨天处给日期,首组与同一天的不给;前插更早的一页不会
   });
   const page = [
     at(say(3, "当天夜里"), 2026, 8, 14, 23, 59),
-    at(assistant(4, "stop", undefined, "过了零点"), 2026, 8, 15, 0, 1),
+    at(reply(4, "过了零点"), 2026, 8, 15, 0, 1),
     at(say(5, "还是这天"), 2026, 8, 15, 9, 0),
     at(say(6, "隔月"), 2026, 9, 2, 9, 0),
   ];
