@@ -27,6 +27,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { findingBrief, type FindingBriefContext } from "@/lib/finding-brief";
 import { blockVisibility, diffBlocks, scrollShift } from "@/lib/diff-blocks";
+import { blockMark, blockText, fillMarks } from "@/lib/diff-copy";
 import { eagerHunks, hunkHeight } from "@/lib/eager-hunks";
 import { hasText, originalSaidCount } from "@/lib/finding-entry";
 import { isAnchorable } from "@/lib/finding-position";
@@ -893,6 +894,69 @@ function holdScroll(scroller: HTMLElement, elements: readonly Element[]) {
   };
 }
 
+/** 切出来的一块:属于哪个 hunk、从它的第几行起。 */
+type PatchBlock = {
+  hunk: DiffHunk;
+  start: number;
+  lines: readonly DiffLine[];
+  newLines: readonly (number | null)[];
+};
+
+/**
+ * 选区碰到没画的块时接管这一次复制,不接管的话中间那一截会静默丢掉。选区里的块全画着时不插手。
+ * 规则在 `lib/diff-copy.ts`。
+ *
+ * 听在 document 上:Ctrl+A 与从侧滑标题起选的,事件不经过 diff 这一层。只写 `text/plain`:带格式
+ * 的那一份得把没画的块真画出来,而粘代码的地方要的是纯文本。
+ */
+function copyWithPlaceholders(
+  event: ClipboardEvent,
+  elements: readonly HTMLElement[],
+  blocks: readonly PatchBlock[],
+): void {
+  const selection = window.getSelection();
+  if (event.defaultPrevented || event.clipboardData === null) return;
+  if (selection === null || selection.isCollapsed) return;
+  // 输入框里复制的是框里的字,与页面上的选区无关。
+  if (event.target instanceof Element && event.target.closest("input, textarea") !== null) return;
+  const missing = elements.flatMap((element, index) =>
+    element.childElementCount === 0 && selection.containsNode(element, true)
+      ? [
+          {
+            element,
+            index,
+            style: element.getAttribute("style") ?? "",
+            height: element.getBoundingClientRect().height,
+          },
+        ]
+      : [],
+  );
+  if (missing.length === 0) return;
+
+  // 放标记、取文本、撤标记在同一次回调里做完,画面上看不到。高度先钉住,滚动位置才不动。
+  for (const { element, index, height } of missing) {
+    element.style.height = `${height}px`;
+    element.style.contentVisibility = "visible";
+    const table = document.createElement("table");
+    table.insertRow().insertCell().textContent = blockMark(index);
+    element.append(table);
+  }
+  const text = selection.toString();
+  for (const { element, style } of missing) {
+    element.replaceChildren();
+    element.setAttribute("style", style);
+  }
+
+  event.clipboardData.setData(
+    "text/plain",
+    fillMarks(text, (index) => {
+      const { hunk, start, lines } = blocks[index]!;
+      return blockText(start === 0 ? hunk.header : null, lines);
+    }),
+  );
+  event.preventDefault();
+}
+
 const NO_BLOCKS: ReadonlySet<number> = new Set();
 
 /**
@@ -900,9 +964,11 @@ const NO_BLOCKS: ReadonlySet<number> = new Set();
  * 主动滚到某一行之后调一次 `settled`。
  *
  * 滚远的退出去:一路滚到底而全留着的话,四万行最后还是都在页面上,关侧滑又要等几秒。占位沿用
- * 浏览器记下的实测高度,收回不动版面。选中的文字还在里面的块先留着,收回会让选区跟着没掉。
+ * 浏览器记下的实测高度,收回不动版面。选区起点与终点所在的块留着(只点了一下、还没拖出选区的
+ * 也算:人可能滚远了再按住 Shift 点终点),收回会让那一端跳走;夹在中间的照收,复制时由
+ * `copyWithPlaceholders` 补上。
  */
-function useNearBlocks(enabled: boolean, blocks: readonly unknown[]) {
+function useNearBlocks(enabled: boolean, blocks: readonly PatchBlock[]) {
   // 连同它算自哪一份 `blocks` 一起记:换了文件,旧的序号就不作数。
   const [near, setNear] = useState({ blocks, indexes: NO_BLOCKS });
   const hold = useRef<ReturnType<typeof holdScroll> | null>(null);
@@ -911,8 +977,8 @@ function useNearBlocks(enabled: boolean, blocks: readonly unknown[]) {
     (node: HTMLDivElement | null) => {
       if (!enabled || node === null) return;
       const scroller = scrollerOf(node);
-      const elements = [...node.children];
-      const indexOf = new Map(elements.map((element, index) => [element, index]));
+      const elements = [...node.children] as HTMLElement[];
+      const indexOf = new Map<Element, number>(elements.map((element, index) => [element, index]));
       const inside = new Set<number>();
       if (scroller !== null && !CSS.supports("overflow-anchor", "auto")) {
         hold.current = holdScroll(scroller, elements);
@@ -926,11 +992,12 @@ function useNearBlocks(enabled: boolean, blocks: readonly unknown[]) {
             hold.current?.near(entry.target, entry.isIntersecting);
           }
           const selection = window.getSelection();
+          const ends = [selection?.anchorNode ?? null, selection?.focusNode ?? null];
           setNear((current) => {
             const indexes = new Set(inside);
-            if (current.blocks === blocks && selection !== null && !selection.isCollapsed) {
+            if (current.blocks === blocks) {
               for (const index of current.indexes) {
-                if (selection.containsNode(elements[index]!, true)) indexes.add(index);
+                if (ends.some((end) => elements[index]!.contains(end))) indexes.add(index);
               }
             }
             return { blocks, indexes };
@@ -939,8 +1006,11 @@ function useNearBlocks(enabled: boolean, blocks: readonly unknown[]) {
         { root: scroller, rootMargin: "150% 0px" },
       );
       for (const element of elements) observer.observe(element);
+      const onCopy = (event: ClipboardEvent): void => copyWithPlaceholders(event, elements, blocks);
+      document.addEventListener("copy", onCopy);
       return () => {
         observer.disconnect();
+        document.removeEventListener("copy", onCopy);
         hold.current?.disconnect();
         hold.current = null;
       };
