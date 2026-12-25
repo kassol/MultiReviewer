@@ -88,6 +88,11 @@ function toggleRepoId(repoIds: readonly number[], repoId: number): number[] {
     : [...repoIds, repoId];
 }
 
+/** 勾选里去掉刚从注册表移除的仓库:它在列表上已经没有那一行,人没法自己取消。 */
+function registeredRepoIds(repoIds: readonly number[], repos: readonly AssignableRepo[]): number[] {
+  return repoIds.filter((repoId) => repos.some((repo) => repo.repoId === repoId));
+}
+
 export function AccessControlPage() {
   const queryClient = useQueryClient();
   const [feedback, setFeedback] = useState<Feedback | null>(null);
@@ -146,8 +151,11 @@ export function AccessControlPage() {
     },
     // 弹窗开着时错误写在弹窗里(遮罩会挡住页顶);请求还没回来人就关了弹窗,才报到页顶。
     onError: (error: Error & { status?: number }) => {
-      // 404 即所选角色刚被别人删掉:重取角色列表,下拉随之回到「未分配角色」。
-      if (error.status === 404) void queryClient.invalidateQueries({ queryKey: ["roles"] });
+      // 404 即所选角色或仓库刚被别人删掉:两份列表都重取,已不在的那一项随之从选择里消失。
+      if (error.status === 404) {
+        void queryClient.invalidateQueries({ queryKey: ["roles"] });
+        void queryClient.invalidateQueries({ queryKey: ["repos"] });
+      }
       if (createKind !== "user") setFeedback({ text: error.message, error: true });
     },
   });
@@ -218,7 +226,11 @@ export function AccessControlPage() {
       setFeedback({ text: `已更新 ${user.username} 的仓库分配。`, error: false });
       refresh();
     },
-    onError: (error: Error) => {
+    onError: (error: Error & { status?: number }) => {
+      if (error.status === 404) {
+        void queryClient.invalidateQueries({ queryKey: ["repos"] });
+        refresh();
+      }
       if (assign === null) setFeedback({ text: error.message, error: true });
     },
   });
@@ -605,7 +617,13 @@ export function AccessControlPage() {
               variant="solid"
               size={{ initial: "4", sm: "2" }}
               disabled={assignRepos.isPending}
-              onClick={() => { if (assign !== null) assignRepos.mutate(assign); }}
+              onClick={() => {
+                if (assign === null) return;
+                // 仓库列表没读到时照原样提交,不能拿空列表把已有分配滤光。
+                assignRepos.mutate(reposQuery.data === undefined
+                  ? assign
+                  : { ...assign, repoIds: registeredRepoIds(assign.repoIds, reposQuery.data) });
+              }}
             >
               {assignRepos.isPending ? "保存中…" : "保存"}
             </Button>
@@ -700,7 +718,7 @@ function CreateDialog({ kind, open, busy, error, roles = [], repos, trigger, onO
   const [name, setName] = useState("");
   // 选中的角色可能刚被别人删掉:列表重取之后不在了,就当没选。
   const roleId = roles.some((role) => role.id === pickedRoleId) ? pickedRoleId : null;
-  const submit = (event: FormEvent): void => { event.preventDefault(); if (kind === "user") onUser({ username, displayName, password, roleId, repoIds }); else if (kind === "role") onRole(name); };
+  const submit = (event: FormEvent): void => { event.preventDefault(); if (kind === "user") onUser({ username, displayName, password, roleId, repoIds: registeredRepoIds(repoIds, repos ?? []) }); else if (kind === "role") onRole(name); };
   useEffect(() => {
     if (open) return;
     setUsername("");

@@ -1903,6 +1903,16 @@ async function panelRoleMissing(deps: WebhookServerDeps, roleId: number | null):
   return roleId !== null && !(await deps.store.listPanelRoles()).some((role) => role.id === roleId);
 }
 
+/** 同上,看的是仓库分配:里面有没有已经从注册表移除的仓库。 */
+async function assignedRepoMissing(
+  deps: WebhookServerDeps,
+  repoIds: readonly number[] | null,
+): Promise<boolean> {
+  if (repoIds === null || repoIds.length === 0) return false;
+  const registered = new Set((await deps.store.listRepos()).map((repo) => repo.repoId));
+  return repoIds.some((repoId) => !registered.has(repoId));
+}
+
 async function handlePanelUsers(req: IncomingMessage, res: ServerResponse, deps: WebhookServerDeps) {
   if (req.method === "GET") {
     return sendJson(res, 200, {
@@ -1946,15 +1956,20 @@ async function handlePanelUsers(req: IncomingMessage, res: ServerResponse, deps:
       createdAt: new Date((deps.now ?? Date.now)()).toISOString(),
       isSystemAdmin: false,
       roleId,
-    });
-    if (repoIds !== null) await deps.store.setPanelUserAssignment(username, repoIds);
-  } catch {
-    // 角色在不在由外键判,不先查再插:选好之后、提交之前角色可能刚被别人删掉。
-    // 插不进去才回头看是角色没了还是重名。
+    }, repoIds ?? undefined);
+  } catch (error) {
+    // 角色与仓库在不在由外键判,不先查再插:选好之后、提交之前可能刚被别人删掉。
+    // 写不进去才回头看是哪一样没了,还是重名;整笔已经回滚,查到这个用户就是重名。
     if (await panelRoleMissing(deps, roleId)) {
       return sendJson(res, 404, { error: "角色不存在" });
     }
-    return sendJson(res, 409, { error: "用户名已存在" });
+    if ((await deps.store.getPanelUser(username)) !== undefined) {
+      return sendJson(res, 409, { error: "用户名已存在" });
+    }
+    if (await assignedRepoMissing(deps, repoIds)) {
+      return sendJson(res, 404, { error: "仓库不存在" });
+    }
+    throw error;
   }
   return sendJson(res, 201, { username });
 }
@@ -1993,13 +2008,17 @@ async function handlePanelUser(
   const isSystemAdmin = value.isSystemAdmin;
   let result: Awaited<ReturnType<typeof deps.store.updatePanelUser>>;
   try {
-    result = await deps.store.updatePanelUser(username, { displayName, roleId, isSystemAdmin });
+    result = await deps.store.updatePanelUser(
+      username,
+      { displayName, roleId, isSystemAdmin },
+      repoIds ?? undefined,
+    );
   } catch (error) {
-    // 与建用户同一判法:外键拦下之后才看是不是角色没了,别的错照旧往外抛。
+    // 与建用户同一判法:外键拦下之后才看是角色还是仓库没了,别的错照旧往外抛。
     if (await panelRoleMissing(deps, roleId)) return sendJson(res, 404, { error: "角色不存在" });
+    if (await assignedRepoMissing(deps, repoIds)) return sendJson(res, 404, { error: "仓库不存在" });
     throw error;
   }
-  if (result === "updated" && repoIds !== null) await deps.store.setPanelUserAssignment(username, repoIds);
   if (result === "missing") return sendJson(res, 404, { error: "用户不存在" });
   if (result === "last-system-admin") return sendJson(res, 409, { error: "不能降级最后一个系统管理员" });
   return send(res, 204);
