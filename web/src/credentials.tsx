@@ -1931,7 +1931,7 @@ function CustomServiceControls({
               renameService.mutate();
             }}
           >
-            <div className="pr-9">
+            <div className="pr-9 pointer-coarse:pr-12">
               <Dialog.Title size="6" mb="2" className="break-words font-extrabold tracking-[-0.02em]">迁移 {service.provider} 到新名称</Dialog.Title>
               <Dialog.Description size="2" color="gray">
                 服务、全局模型组合与全部仓库覆盖会在一个事务中改名。model id 与历史 Review Run 保持不变。

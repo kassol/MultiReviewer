@@ -7,7 +7,7 @@ import {
   ZoomInIcon,
   ZoomOutIcon,
 } from "@radix-ui/react-icons";
-import { IconButton, Skeleton } from "@radix-ui/themes";
+import { IconButton } from "@radix-ui/themes";
 import { Collapsible, Dialog } from "radix-ui";
 import {
   useCallback,
@@ -225,10 +225,11 @@ export function MermaidDiagram({ code, source }: { code: string; source: ReactNo
 
   if (svg === null) {
     return (
-      <Skeleton
+      // 不用 `Skeleton`:它的脉动是背景色动画,一场长会话里十几张没画的图会一直占着主线程。
+      <div
         ref={hold}
         aria-hidden
-        className="my-2 w-full first:mt-0 last:mb-0"
+        className="my-2 w-full rounded-chip bg-fill first:mt-0 last:mb-0"
         style={{ height: `${placeholderHeight(code)}px` }}
       />
     );

@@ -482,7 +482,7 @@ function RuleSetDialogContent({
     >
       {/* 标题形态与发起范围审查、发起基点探索同一套(range-review-launch.tsx):
           主标题 + 灰色常规字重的仓库名,可访问名称因此仍含仓库名。 */}
-      <Dialog.Title size="4" mb="1" className="shrink-0 pr-9 break-all">
+      <Dialog.Title size="4" mb="1" className="shrink-0 pr-9 break-all pointer-coarse:mb-3">
         知识集
         <span className="ml-2 text-md font-normal text-text-secondary">
           {repo.owner}/{repo.repo}
@@ -778,6 +778,7 @@ function RuleSetDialogContent({
               variant="ghost"
               color="gray"
               size={{ initial: "3", sm: "1" }}
+              className="pointer-coarse:box-border"
               aria-label="关闭知识集"
             >
               <Cross2Icon aria-hidden />
@@ -1213,7 +1214,9 @@ function IntentSection({
               {/* 第一行:原文靠左(自己折行),动作靠右钉住;放不下时动作整体折到标题
                   下面一行(flex-wrap 的默认行为,不必另写 max-sm 覆盖)。 */}
               <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
-                <Text as="p" size="2" className="min-w-0 flex-1 wrap-anywhere">{intent.text}</Text>
+                <Text as="p" size="2" className="min-w-0 flex-1 wrap-anywhere">
+                  <Statement text={intent.text} />
+                </Text>
                 <div className="flex shrink-0 flex-wrap items-center gap-4">
                   {/* 反哺那一行的 Finding 引用(issue #296):走提案出处上那个既有的
                       `?finding=` 侧滑,人点进去就是那条 Finding 的 diff。 */}
@@ -1328,7 +1331,7 @@ function IntentSection({
               </div>
               {intent.state === "completed" && intent.summary !== null ? (
                 <Text as="p" size="1" color="gray" className="wrap-anywhere">
-                  {intent.summary}
+                  <Statement text={intent.summary} />
                 </Text>
               ) : null}
               {/* 产出逐条可点(issue #294、#298):数一句「产出 N 条」之后人还得自己去队列里
@@ -2061,6 +2064,7 @@ function ExplorationLaunchContent({
             variant="ghost"
             color="gray"
             size="3"
+            className="pointer-coarse:box-border"
             aria-label="关闭发起基点探索"
           >
             <Cross2Icon aria-hidden />
@@ -2226,6 +2230,7 @@ function ConsolidationLaunchContent({
             variant="ghost"
             color="gray"
             size="3"
+            className="pointer-coarse:box-border"
             aria-label="关闭发起知识整理"
           >
             <Cross2Icon aria-hidden />

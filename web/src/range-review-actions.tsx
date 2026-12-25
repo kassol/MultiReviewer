@@ -718,6 +718,7 @@ function AdvanceDialogContent({
             variant="ghost"
             color="gray"
             size="3"
+            className="pointer-coarse:box-border"
             aria-label="关闭增量评审"
           >
             <Cross2Icon aria-hidden />

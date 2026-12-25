@@ -1118,6 +1118,7 @@ export function RerunPullRequest({
   const [directive, setDirective] = useState("");
   const [fullReview, setFullReview] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const content = useRef<HTMLDivElement>(null);
   const rerun = useMutation({
     mutationFn: rerunRequest,
     onSuccess: (text) => {
@@ -1145,6 +1146,8 @@ export function RerunPullRequest({
       return;
     }
     const trimmed = directive.trim();
+    // 提交键随即禁用,焦点留在它身上会掉到 body:先交给浮层本身,成功关闭后由浮层还给触发键。
+    content.current?.focus();
     rerun.mutate({
       owner: repo.owner,
       repo: repo.repo,
@@ -1174,7 +1177,7 @@ export function RerunPullRequest({
       </Popover.Trigger>
       {/* 工具行里只留这颗按钮:三个控件平铺会把整行挤到换行,而自由文本框贴着
           筛选 chips 会被读成筛选器。表单收进 Popover,字段名义由可见 label 承担。 */}
-      <Popover.Content width="300px" align="end">
+      <Popover.Content ref={content} width="300px" align="end">
         <form onSubmit={submit} className="flex flex-col gap-3" aria-busy={rerun.isPending}>
           <label className="flex flex-col gap-1.5">
             <Text size="1" color="gray">
@@ -1417,6 +1420,7 @@ function RegisterDialogContent({
                 variant="ghost"
                 color="gray"
                 size={{ initial: "3", sm: "1" }}
+                className="pointer-coarse:box-border"
                 aria-label="关闭注册仓库"
               >
                 <Cross2Icon aria-hidden />

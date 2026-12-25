@@ -153,7 +153,7 @@ function BaselineRow({
             </div>
             <div className="absolute top-2.5 right-2.5 sm:top-3.5 sm:right-3.5">
               <Dialog.Close>
-                <IconButton variant="ghost" color="gray" size="2" aria-label="关闭">
+                <IconButton variant="ghost" color="gray" size="2" className="pointer-coarse:box-border" aria-label="关闭">
                   <Cross2Icon />
                 </IconButton>
               </Dialog.Close>
