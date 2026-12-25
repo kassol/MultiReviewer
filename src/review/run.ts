@@ -2411,7 +2411,15 @@ export async function runReview(
           perBatch[index] = deps.reviewers.map((reviewer) => byModel.get(reviewer.model)!);
         }
       }
-      let nextBatch = 0;
+      // 只复核那一轮按本批未处置历史条数从多到少取批:条数大致决定一批要跑多久,长批排在最后
+      // 会让别的取号线空等。只改谁先跑,序号仍是切批时的那个;条数相同按序号(排序是稳定的)。
+      const pickOrder = batches.map((_, index) => index);
+      if (verdictOnly) {
+        const open = openHistory(history);
+        const openCount = batches.map((files) => historyForBatch(open, files).length);
+        pickOrder.sort((a, b) => openCount[b]! - openCount[a]!);
+      }
+      let nextPick = 0;
       const parallel = Math.min(
         deps.maxParallelBatches ?? DEFAULT_MAX_PARALLEL_BATCHES,
         batches.length,
@@ -2420,8 +2428,8 @@ export async function runReview(
         Array.from({ length: parallel }, async () => {
           // 排空一开始就不再取新批(issue #249):正在跑的那批照常跑完并落库,这条
           // 取号线随后自然停下。批次是恢复粒度(ADR 0024),批内的会话续不了。
-          while (nextBatch < batches.length && deps.drain?.draining() !== true) {
-            const index = nextBatch++;
+          while (nextPick < pickOrder.length && deps.drain?.draining() !== true) {
+            const index = pickOrder[nextPick++]!;
             if (perBatch[index] === undefined) perBatch[index] = await runBatch(index);
           }
         }),
