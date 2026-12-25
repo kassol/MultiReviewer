@@ -45,7 +45,7 @@ function masterListItemClassName(
 ): string {
   return cn(
     "relative w-full text-left transition-colors focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--master-list-focus)]",
-    "text-text [--master-list-danger:var(--v8-danger)] [--master-list-muted:var(--v8-text-muted)]",
+    "text-text [--master-list-danger:var(--v8-danger-text)] [--master-list-muted:var(--v8-text-muted)]",
     selected
       ? "bg-accent-tint font-bold [--master-list-focus:var(--v8-accent)] before:absolute before:inset-y-0 before:left-0 before:w-[3px] before:bg-primary before:content-['']"
       : "[--master-list-focus:var(--v8-accent)] hover:bg-sunken",

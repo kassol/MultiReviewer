@@ -65,7 +65,7 @@
 
   /*
    * 语义色。绿与琥珀都是双色对:图标和实心底用设计稿的原色保持辨识度,文字另压深
-   * 一档。红色不用分——它本来就够深。
+   * 一档。红色的实心底用原色,文字与图标一起压深。
    *
    * 文字为什么比设计稿深:设计稿的 #9a6700 与 #1a7f37 是按纯白底算的,而徽章文字压在
    * 10% 的同色 tint 上,底比白低一档,对比度跟着掉到 4.40 与 4.47——都差在 AA 的
@@ -79,6 +79,8 @@
   --v8-warning: #8f6000;
   --v8-warning-tint: rgba(191, 135, 0, 0.1);
   --v8-danger: #cf222e;
+  /* 红色的字与图标,同 accent-text 的道理:原色压在 tint 叠灰底、选中底上不到 4.5:1。 */
+  --v8-danger-text: #b91d28;
   --v8-danger-tint: rgba(207, 34, 46, 0.09);
   --v8-neutral-dot: #d2d2d7;
   /* diff 语法高亮:GitHub 亮色主题(Primer)的七色,每一种在白底与增删行的半档 tint 上都过 4.5:1。 */
@@ -262,8 +264,8 @@
   --red-a3: var(--v8-danger-tint);
   --red-9: var(--v8-danger);
   --red-10: #b91d28;
-  --red-11: var(--v8-danger);
-  --red-a11: var(--v8-danger);
+  --red-11: var(--v8-danger-text);
+  --red-a11: var(--v8-danger-text);
 
   /* 焦点环跟 accent 走,不留系统蓝。 */
   --focus-8: var(--v8-accent);
@@ -350,6 +352,8 @@
   --color-primary: var(--primary);
   /* 只管 text-primary:文字色先查这一格,bg-primary 与 border-primary 仍是原色。 */
   --text-color-primary: var(--v8-accent-text);
+  /* 同上:只管 text-danger,bg-danger 与 border-danger 仍是原色。 */
+  --text-color-danger: var(--v8-danger-text);
   --color-ring: var(--ring);
   --color-success: var(--success);
   --color-warning: var(--warning);
