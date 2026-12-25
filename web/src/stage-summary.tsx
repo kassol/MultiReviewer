@@ -1010,26 +1010,28 @@ export function StageSummaryView({
   }, [focusIndex, findingIndex]);
 
   /*
-   * 滚到列表底部附近就追加一段。追加完 effect 重挂一次:哨兵还留在视口里时要接着补下一段,
-   * 而 IntersectionObserver 只在相交状态变化时回调,不重挂就停在这一段上不动了。`tab` 也在
-   * 依赖里——哨兵随 `Tabs.Content` 一起卸载,切回来要重新观察。
+   * 滚到列表底部附近就追加一段。追加完重挂一次:哨兵还留在视口里时要接着补下一段,而
+   * IntersectionObserver 只在相交状态变化时回调,不重挂就停在这一段上不动了。观察跟着哨兵这个
+   * 节点走(回调 ref),不放进 effect:`Tabs.Content` 切回来时晚一次渲染才挂内容,effect 跑的
+   * 那一刻哨兵还不在,之后依赖不再变,就再也没人观察它。
    */
-  const sentinel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const target = sentinel.current;
-    if (target === null) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setRendered((current) => current + FINDING_PAGE);
-        }
-      },
-      // 提前一张卡的高度开始补,人滚到底时下一段已经在那儿了。
-      { root: listScroller(), rootMargin: "0px 0px 320px 0px" },
-    );
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [rendered, rows.length, tab]);
+  const sentinel = useCallback(
+    (target: HTMLDivElement) => {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            setRendered((current) => current + FINDING_PAGE);
+          }
+        },
+        // 提前一张卡的高度开始补,人滚到底时下一段已经在那儿了。
+        { root: listScroller(), rootMargin: "0px 0px 320px 0px" },
+      );
+      observer.observe(target);
+      return () => observer.disconnect();
+    },
+    // 依赖不为取值,只为换一个 ref 让上面那一次重挂发生。
+    [rendered, rows.length],
+  );
 
   return (
     <div className="flex flex-col gap-3">
