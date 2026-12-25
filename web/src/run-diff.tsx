@@ -305,9 +305,10 @@ function CopyFindingBrief({
         {copied ? <CheckCircledIcon aria-hidden /> : <CopyIcon aria-hidden />}
         {copied ? "已复制" : failed ? "复制失败" : "复制给 AI"}
       </Button>
-      {/* 键上的字只有两个字,2 秒一闪容易看漏;旁边多一枚状态徽章,颜色与图标一起说结果。 */}
+      {/* 键上的字只有两个字,2 秒一闪容易看漏;旁边多一枚状态徽章,颜色与图标一起说结果。窄屏
+          放不下,成功那一枚不画:它会把「无需处理」挤到下一行再弹回来。 */}
       {copied || failed ? (
-        <span aria-hidden>
+        <span aria-hidden className={copied ? "max-sm:hidden" : undefined}>
           <StatusBadge tone={copied ? "success" : "error"}>
             {copied ? "已复制到剪贴板" : "复制失败，请手动选择文本"}
           </StatusBadge>
