@@ -271,6 +271,9 @@ function proposalFields(proposal: RuleProposal): RuleFilterFields {
 /**
  * 三个 tab 共用的筛选框。门槛与产品知识相同:五条以内扫一眼就完了。正在筛时不管剩几条
  * 都留着——裁决到五条以内时框要是消失,剩下的就被一个看不见的词挡着。
+ *
+ * 计数只数这一 tab 要人看的那些(待裁决、生效),与 tab 徽章同一口径;折起来的已裁决与已废止
+ * 由各自的折叠键带数。折叠段自己过了五条时框同样出现,不然那些只能一条条翻。
  */
 function RuleFilter({
   label,
@@ -278,22 +281,51 @@ function RuleFilter({
   onChange,
   matched,
   total,
+  folded = 0,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   matched: number;
   total: number;
+  /** 折叠段里一共几条(已裁决、已废止)。只管框出不出现,不进计数。 */
+  folded?: number;
 }) {
-  if (total <= 5 && value === "") return null;
+  if (total <= 5 && folded <= 5 && value === "") return null;
   return (
     <FilterField
       label={label}
       placeholder="筛选陈述、作用范围与出处"
       value={value}
       onChange={onChange}
-      matched={isFiltering(value) ? matched : null}
+      // 只有折叠段有东西时「0 / 0」什么都没说,不画。
+      matched={isFiltering(value) && total > 0 ? matched : null}
       total={total}
+    />
+  );
+}
+
+/**
+ * 筛选词在主列表里一条都没命中时的空态。命中的都在折叠段里就指过去:折叠键此刻正写着
+ * 「N 条」,只说没有匹配,两处读起来是矛盾的。
+ */
+function NoMatch({
+  what,
+  folded,
+  foldedCount,
+}: {
+  what: string;
+  folded: string;
+  foldedCount: number;
+}) {
+  return (
+    <EmptyState
+      title={`没有匹配的${what}。`}
+      description={
+        foldedCount === 0
+          ? "换个词，或清空筛选。"
+          : `${folded}里有 ${foldedCount} 条匹配，展开下面的「${folded} ${foldedCount} 条」查看。`
+      }
     />
   );
 }
@@ -570,11 +602,14 @@ function RuleSetDialogContent({
                   label="筛选知识条目"
                   value={filters.entries}
                   onChange={(value) => setFilter("entries", value)}
-                  matched={shownRules.length + shownRetired.length}
-                  total={data.rules.length + data.retired.length}
+                  matched={shownRules.length}
+                  total={data.rules.length}
+                  folded={data.retired.length}
                 />
                 {data.rules.length > 0 && shownRules.length === 0 ? (
-                  <EmptyState title="没有匹配的生效条目。" description="换个词，或清空筛选。" />
+                  <NoMatch what="生效条目" folded="已废止" foldedCount={shownRetired.length} />
+                ) : data.rules.length === 0 && data.retired.length > 0 && shownRetired.length === 0 ? (
+                  <NoMatch what="已废止条目" folded="已废止" foldedCount={0} />
                 ) : null}
                 {/* 生效条目只按两型分段(ADR 0020),与修订提案区同一套语法。 */}
                 {shownRules.some((entry) => entry.type === "rule") ? (
@@ -1445,8 +1480,9 @@ function ProposalSection({
         label="筛选修订提案"
         value={filter}
         onChange={onFilter}
-        matched={matched.length}
-        total={ruleSet.proposals.length}
+        matched={pending.length}
+        total={allPending.length}
+        folded={ruleSet.proposals.length - allPending.length}
       />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1">
@@ -1487,7 +1523,9 @@ function ProposalSection({
       </div>
 
       {allPending.length > 0 && pending.length === 0 ? (
-        <EmptyState title="没有匹配的待裁决提案。" description="换个词，或清空筛选。" />
+        <NoMatch what="待裁决提案" folded="已裁决" foldedCount={decided.length} />
+      ) : ruleSet.proposals.length > 0 && matched.length === 0 ? (
+        <NoMatch what="已裁决提案" folded="已裁决" foldedCount={0} />
       ) : pending.length === 0 ? (
         <Text as="p" size="2" color="gray">没有待裁决的提案。</Text>
       ) : (

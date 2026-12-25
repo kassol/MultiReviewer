@@ -399,7 +399,8 @@ function BatchFiles({ files }: { files: readonly string[] }) {
 /** 展开后的一批:序号、耗时、续跑与失败。续跑的第二次起止并在同一行。 */
 function BatchLine({ row, total, live }: { row: BatchRow; total: number; live: boolean }) {
   return (
-    <li className="flex items-start gap-2 border-t border-overlay-line py-2 pr-3 pl-9">
+    // 触屏上「N 个文件」把这一行撑到 44px,时刻按「第 N 批」的基线对齐,不然它贴在顶上、错开半行。
+    <li className="flex items-start gap-2 border-t border-overlay-line py-2 pr-3 pl-9 pointer-coarse:items-baseline">
       <EventTime at={row.at} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-base text-text">

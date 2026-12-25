@@ -811,8 +811,9 @@ export function CommitPicker({
         <span id={resultsLabelId} className="text-sm font-bold text-text-secondary">
           选择{singleLabel ?? (role === "base" ? "基准" : "比较项")}
         </span>
+        {/* 只剩当前那一条时这里留空:下面的空态已经说了没有新的。 */}
         <span className="text-sm text-text-muted tabular-nums">
-          {initialLoading ? "正在读取…" : onlyCurrent ? `没有新${rowLabel}` : `已加载 ${rowCount} 条`}
+          {initialLoading ? "正在读取…" : onlyCurrent ? null : `已加载 ${rowCount} 条`}
         </span>
       </div>
       <Text as="span" className="sr-only" aria-live="polite">

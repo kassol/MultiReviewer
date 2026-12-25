@@ -692,7 +692,8 @@ function RepoChecklist({ repos, selected, disabled, onToggle }: { repos: readonl
     return <Text as="p" size="2" color="gray">尚未注册仓库。注册后即可分配。</Text>;
   }
   return (
-    <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto overscroll-contain rounded-lg border border-line p-1.5">
+    // 宽度跟着弹窗走,长仓库名在行内截断。
+    <div className="flex max-h-56 w-0 min-w-full flex-col gap-0.5 overflow-y-auto overscroll-contain rounded-lg border border-line p-1.5">
       {repos.map((repo) => (
         <Text as="label" key={repo.repoId} size="2" className="flex min-h-9 cursor-pointer items-center gap-2 rounded-sm px-2 hover:bg-sunken has-disabled:cursor-not-allowed has-disabled:opacity-70">
           <Checkbox
@@ -760,7 +761,8 @@ function CreateDialog({ kind, open, busy, error, roles = [], repos, trigger, onO
                   disabled={busy}
                   onValueChange={(value) => setPickedRoleId(value === "unassigned" ? null : Number(value))}
                 >
-                  <Select.Trigger id="new-user-role" className="w-full min-w-0" />
+                  {/* `w-0 min-w-full`:宽度跟着弹窗走,长角色名在触发器里截断,不把窄屏的弹窗撑出视口。 */}
+                  <Select.Trigger id="new-user-role" className="w-0 min-w-full" />
                   <Select.Content position="popper">
                     <Select.Item value="unassigned">未分配角色</Select.Item>
                     {roles.map((role) => (
