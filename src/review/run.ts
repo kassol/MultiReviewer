@@ -2438,7 +2438,12 @@ export async function runReview(
       // 也不写结束时间,停在下一次启动续跑得回来的状态(issue #248)。
       const unrun = batches.findIndex((_, index) => perBatch[index] === undefined);
       if (unrun >= 0) {
-        trace.run("run_aborted", { batch: unrun + 1, total: batches.length });
+        trace.run("run_aborted", {
+          batch: unrun + 1,
+          total: batches.length,
+          // 只复核那一轮不按序号取批,「停在第几批」说不出还差多少:另给没跑的批数。
+          remaining: batches.filter((_, index) => perBatch[index] === undefined).length,
+        });
         console.log(
           `[drain] 第 ${runId} 轮停在第 ${unrun + 1} 批,共 ${batches.length} 批,等下一次启动续跑`,
         );

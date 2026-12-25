@@ -17,6 +17,7 @@ import { openStore } from "../src/review/store/index.ts";
 import { EVENT, FILES, batchReviewer, query, setup } from "./support/batch-run.ts";
 import { makeTestDatabase, testCleanups } from "./support/git-fixture.ts";
 import { LISTENING, spawnMain } from "./support/main-process.ts";
+import { scriptedReviewer } from "./support/memory-forge.ts";
 import { HARNESS_PR, startPanelHarness } from "./support/panel-harness.ts";
 
 const cleanups = testCleanups();
@@ -63,11 +64,66 @@ test("排空开始后不再取新批:当前批次落库,这一轮不收尾,轨�
     fixture.db.url,
     "SELECT payload FROM review_trace WHERE kind = 'run_aborted'",
   ));
-  assert.deepEqual(JSON.parse(String(aborted?.["payload"])), { batch: 2, total: 3 });
+  assert.deepEqual(JSON.parse(String(aborted?.["payload"])), {
+    batch: 2,
+    total: 3,
+    remaining: 2,
+  });
   assert.equal(
     (await query(fixture.db.url, "SELECT seq FROM review_trace WHERE kind = 'run_finished'")).length,
     0,
   );
+});
+
+test("只复核不按序号取批:先跑完的是第三批时,轨迹记的剩余批数仍是没跑的那几批", async () => {
+  const fixture = await setup(cleanups);
+  const deps = {
+    forge: fixture.forge.forge,
+    cacheDir: fixture.cache.dir,
+    store: openStore(fixture.db.url),
+    maxFilesPerBatch: 1,
+    maxParallelBatches: 1,
+  };
+  // 第三个文件上有两条未处置历史,别的各一条:只复核那一轮先取第三批。
+  await runReview(EVENT, {
+    ...deps,
+    reviewers: [
+      scriptedReviewer(
+        "model-a",
+        [...FILES.map((file) => ({ file, line: 4 })), { file: FILES[2]!, line: 5 }].map((at) => ({
+          ...at,
+          severity: "P1" as const,
+          category: "bug" as const,
+          title: `${at.file}:${at.line}`,
+          description: `${at.file}:${at.line} 有问题`,
+          impact: "",
+          suggestion: "",
+        })),
+      ),
+    ],
+  });
+
+  const drain = createDrain();
+  await runReview(EVENT, {
+    ...deps,
+    reviewers: [
+      batchReviewer("model-a", { onBatch: (call) => { if (call === 1) drain.begin(); } }),
+    ],
+    mode: "verdict-only",
+    drain,
+  });
+
+  assert.deepEqual(
+    (await query(fixture.db.url, "SELECT batch_index FROM review_run_batch_outcome")).map(
+      (row) => row["batch_index"],
+    ),
+    [2],
+  );
+  const [aborted] = await query(
+    fixture.db.url,
+    "SELECT payload FROM review_trace WHERE kind = 'run_aborted'",
+  );
+  assert.deepEqual(JSON.parse(String(aborted?.["payload"])), { batch: 1, total: 3, remaining: 2 });
 });
 
 test("排空中止的那一轮,下一次启动续跑得回来", async () => {
