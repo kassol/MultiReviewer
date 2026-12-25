@@ -48,6 +48,14 @@ type AssignableRepo = {
   repo: string;
 };
 
+type NewUser = {
+  username: string;
+  displayName: string;
+  password: string;
+  roleId: number | null;
+  repoIds: number[];
+};
+
 type PermissionInfo = {
   id: PanelPermission;
   resource: "仓库" | "评审" | "会话" | "模型" | "凭据";
@@ -105,6 +113,11 @@ export function AccessControlPage() {
       ?? document.getElementById("create-role-trigger"),
   );
 
+  const captureUserMenu = (event: { currentTarget: HTMLElement }): void => {
+    confirmFallbackId.current = "create-user-trigger";
+    confirmFocus.captureTrigger(event);
+  };
+
   const usersQuery = useQuery({
     queryKey: ["users"],
     queryFn: async () => (await fetchJson<{ users: User[] }>("/users")).users,
@@ -124,7 +137,7 @@ export function AccessControlPage() {
   };
 
   const createUser = useMutation({
-    mutationFn: async (input: { username: string; displayName: string; password: string; repoIds: number[] }) =>
+    mutationFn: async (input: NewUser) =>
       send<{ username: string }>("/users", "POST", input),
     onSuccess: ({ username }) => {
       setCreateKind(null);
@@ -132,7 +145,9 @@ export function AccessControlPage() {
       refresh();
     },
     // 弹窗开着时错误写在弹窗里(遮罩会挡住页顶);请求还没回来人就关了弹窗,才报到页顶。
-    onError: (error: Error) => {
+    onError: (error: Error & { status?: number }) => {
+      // 404 即所选角色刚被别人删掉:重取角色列表,下拉随之回到「未分配角色」。
+      if (error.status === 404) void queryClient.invalidateQueries({ queryKey: ["roles"] });
       if (createKind !== "user") setFeedback({ text: error.message, error: true });
     },
   });
@@ -301,6 +316,7 @@ export function AccessControlPage() {
                   open={createKind === "user"}
                   busy={createUser.isPending}
                   error={createUser.error}
+                  roles={roles}
                   repos={repos}
                   trigger={<Button id="create-user-trigger" variant="solid" size={{ initial: "4", sm: "2" }}><PlusIcon />新建用户</Button>}
                   onOpen={() => openCreateDialog("user")}
@@ -418,7 +434,8 @@ export function AccessControlPage() {
                       <Table.Cell>
                         {/* 行操作收进「…」菜单,与首页仓库行同一语法:两颗带字按钮逐行
                             重复只会把表格拖宽。菜单项一选中菜单就关,焦点来源因此记在
-                            这颗「…」上,确认弹窗关闭后还回来。 */}
+                            这颗「…」上,确认弹窗关闭后还回来。记在指针按下与按键上:
+                            菜单就是由它们打开的,键盘打开时不会有 click。 */}
                         <div className="flex justify-end">
                           <DropdownMenu.Root>
                             <DropdownMenu.Trigger>
@@ -427,7 +444,8 @@ export function AccessControlPage() {
                                 color="gray"
                                 size={{ initial: "3", sm: "1" }}
                                 aria-label={`${user.username} 的操作`}
-                                onClick={(event) => { confirmFallbackId.current = "create-user-trigger"; confirmFocus.captureTrigger(event); }}
+                                onPointerDown={captureUserMenu}
+                                onKeyDown={captureUserMenu}
                               >
                                 <DotsHorizontalIcon aria-hidden />
                               </IconButton>
@@ -672,19 +690,23 @@ function RepoChecklist({ repos, selected, disabled, onToggle }: { repos: readonl
   );
 }
 
-/** `repos` 只有 `kind="user"` 那一档要:新建角色不分配仓库。 */
-function CreateDialog({ kind, open, busy, error, repos, trigger, onOpen, onClose, onUser, onRole }: { kind: "user" | "role"; open: boolean; busy: boolean; error: Error | null; repos?: readonly AssignableRepo[]; trigger: ReactNode; onOpen: () => void; onClose: () => void; onUser: (input: { username: string; displayName: string; password: string; repoIds: number[] }) => void; onRole: (name: string) => void }) {
+/** `roles` 与 `repos` 只有 `kind="user"` 那一档要:新建角色时两样都用不上。 */
+function CreateDialog({ kind, open, busy, error, roles = [], repos, trigger, onOpen, onClose, onUser, onRole }: { kind: "user" | "role"; open: boolean; busy: boolean; error: Error | null; roles?: readonly Role[]; repos?: readonly AssignableRepo[]; trigger: ReactNode; onOpen: () => void; onClose: () => void; onUser: (input: NewUser) => void; onRole: (name: string) => void }) {
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [pickedRoleId, setPickedRoleId] = useState<number | null>(null);
   const [repoIds, setRepoIds] = useState<number[]>([]);
   const [name, setName] = useState("");
-  const submit = (event: FormEvent): void => { event.preventDefault(); if (kind === "user") onUser({ username, displayName, password, repoIds }); else if (kind === "role") onRole(name); };
+  // 选中的角色可能刚被别人删掉:列表重取之后不在了,就当没选。
+  const roleId = roles.some((role) => role.id === pickedRoleId) ? pickedRoleId : null;
+  const submit = (event: FormEvent): void => { event.preventDefault(); if (kind === "user") onUser({ username, displayName, password, roleId, repoIds }); else if (kind === "role") onRole(name); };
   useEffect(() => {
     if (open) return;
     setUsername("");
     setDisplayName("");
     setPassword("");
+    setPickedRoleId(null);
     setRepoIds([]);
     setName("");
   }, [open]);
@@ -696,7 +718,7 @@ function CreateDialog({ kind, open, busy, error, repos, trigger, onOpen, onClose
         <form onSubmit={submit} className="flex flex-col gap-4" aria-busy={busy}>
           <div className="pr-9">
             <Dialog.Title size="4" mb="2">{kind === "user" ? "新建用户" : "新建角色"}</Dialog.Title>
-            <Dialog.Description size="2" color="gray">{kind === "user" ? "新用户初始未分配角色，首次登录必须修改密码。" : "角色初始不包含任何权限，创建后在下方逐项开启。"}</Dialog.Description>
+            <Dialog.Description size="2" color="gray">{kind === "user" ? "首次登录必须修改密码。" : "角色初始不包含任何权限，创建后在下方逐项开启。"}</Dialog.Description>
           </div>
           {kind === "user" ? (
             <div className="flex flex-col gap-4">
@@ -711,6 +733,23 @@ function CreateDialog({ kind, open, busy, error, repos, trigger, onOpen, onClose
               <div className="flex flex-col gap-1.5">
                 <Text as="label" htmlFor="new-password" size="2" weight="medium">临时密码</Text>
                 <TextField.Root id="new-password" type="password" size={{ initial: "3", sm: "2" }} className="min-w-0 w-full" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Text as="label" htmlFor="new-user-role" size="2" weight="medium">角色</Text>
+                <Select.Root
+                  size={{ initial: "3", sm: "2" }}
+                  value={roleId === null ? "unassigned" : String(roleId)}
+                  disabled={busy}
+                  onValueChange={(value) => setPickedRoleId(value === "unassigned" ? null : Number(value))}
+                >
+                  <Select.Trigger id="new-user-role" className="w-full min-w-0" />
+                  <Select.Content position="popper">
+                    <Select.Item value="unassigned">未分配角色</Select.Item>
+                    {roles.map((role) => (
+                      <Select.Item key={role.id} value={String(role.id)}>{role.name}</Select.Item>
+                    ))}
+                  </Select.Content>
+                </Select.Root>
               </div>
               {/* 勾选组不是单个控件,标签靠 `aria-labelledby` 挂在整组上。 */}
               <div className="flex flex-col gap-1.5" role="group" aria-labelledby="new-user-repos-label">
