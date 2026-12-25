@@ -302,3 +302,42 @@ test("列表分组:按所选状态与筛选取票,空组只在不筛时为同状
   ]);
   assert.deepEqual(shape(trackerListGroups(specs, "open", { ...NO_TRACKER_FILTER, query: "没有" })), []);
 });
+
+test("列表分组的「可开工」一档:被阻塞、已认领与空 spec 都不出现,阻塞跨 spec 也认", () => {
+  const ticket = (id: number, over: Partial<TrackerTicket> = {}): TrackerTicket => ({
+    id,
+    title: `票 ${id}`,
+    label: "ready-for-agent",
+    state: "open",
+    claimedBy: null,
+    blockedBy: [],
+    ...over,
+  });
+  const specs: TrackerSpec[] = [
+    {
+      id: 1,
+      title: "a",
+      state: "open",
+      tickets: [
+        ticket(1),
+        ticket(2, { blockedBy: [1] }),
+        ticket(3, { claimedBy: "wang" }),
+        ticket(4, { state: "closed" }),
+        // 挡着它的票已关,放开了。
+        ticket(5, { blockedBy: [4] }),
+      ],
+    },
+    // 只有一张票,被另一条 spec 上的票挡着。
+    { id: 2, title: "b", state: "open", tickets: [ticket(6, { blockedBy: [1] })] },
+    { id: 3, title: "c", state: "open", tickets: [] },
+  ];
+  const shape = (filter = NO_TRACKER_FILTER) =>
+    trackerListGroups(specs, "ready", filter).map((group) => [
+      group.spec.id,
+      group.tickets.map((one) => one.id),
+    ]);
+
+  assert.deepEqual(shape(), [[1, [1, 5]]]);
+  assert.deepEqual(shape({ ...NO_TRACKER_FILTER, query: "票 5" }), [[1, [5]]]);
+  assert.deepEqual(shape({ ...NO_TRACKER_FILTER, claimer: "wang" }), []);
+});

@@ -175,24 +175,31 @@ export function matchesTrackerFilter(
   );
 }
 
+/** 列表视图三选一的状态。「可开工」是「开着」的子集,判据就是 `ticketStatuses` 那一份。 */
+export type TrackerListState = TrackerState | "ready";
+
 /**
- * 列表视图的分组:一条 spec 一组,组里是它那几张落在所选状态(开着 / 已关)且过了筛选的票。
+ * 列表视图的分组:一条 spec 一组,组里是它那几张落在所选状态(开着 / 可开工 / 已关)且过了
+ * 筛选的票。
  *
  * 哪些组出现:有票入选的组一律出现;一张票都没入选的组,只有在没设任何筛选、且
  * spec 自己的状态就是所选状态时才出现——一条刚写下还没拆票的 spec 仍要看得见,而人筛着
- * 某个标签时,一个空组只是噪音。
+ * 某个标签时,一个空组只是噪音。「可开工」不是 spec 的状态,那一档因此没有空组。
  */
 export function trackerListGroups(
   specs: readonly TrackerSpec[],
-  state: TrackerState,
+  state: TrackerListState,
   filter: TrackerFilter,
 ): { spec: TrackerSpec; tickets: TrackerTicket[] }[] {
   const filtering = isTrackerFiltering(filter);
+  const statuses = ticketStatuses(specs);
   return specs
     .map((spec) => ({
       spec,
       tickets: spec.tickets.filter(
-        (ticket) => ticket.state === state && matchesTrackerFilter(ticket, spec.title, filter),
+        (ticket) =>
+          (state === "ready" ? statuses.get(ticket.id) === "ready" : ticket.state === state) &&
+          matchesTrackerFilter(ticket, spec.title, filter),
       ),
     }))
     .filter(({ spec, tickets }) => tickets.length > 0 || (!filtering && spec.state === state));

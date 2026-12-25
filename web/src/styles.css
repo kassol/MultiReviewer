@@ -25,10 +25,13 @@
   /* 次级面:表头、合计行、分区底。设计稿有 0.03/0.04/0.05 三档,语义完全重叠,收敛成一档。 */
   --v8-surface-sunken: rgba(118, 118, 128, 0.05);
 
-  /* 文字四档。次文字与弱文字的分工:次文字是"读得到的说明",弱文字是"扫得到的元信息"。 */
+  /*
+   * 文字四档。次文字是"读得到的说明",弱文字是"扫得到的元信息",两档同值:弱文字在灰底、
+   * 选中底与灰徽章上都要过 4.5:1,压到那一档就与次文字分不出深浅了。名字留着,说的是用处。
+   */
   --v8-text: #1d1d1f;
-  --v8-text-secondary: #6e6e73;
-  --v8-text-muted: #86868b;
+  --v8-text-secondary: #66666b;
+  --v8-text-muted: var(--v8-text-secondary);
   --v8-text-disabled: #a1a1a6;
   /* 极弱:chevron、未选控件描边、表格空值「—」。设计稿混用 #c7c7cc/#d2d2d7,收敛成前者。 */
   --v8-text-faint: #c7c7cc;
@@ -44,6 +47,8 @@
   /* Accent。主操作是 Apple 蓝,不是上一版的近黑。 */
   --v8-accent: #0071e3;
   --v8-accent-hover: #0077ed;
+  /* 蓝色的字与图标。比实底深一档:原色压在 tint 与灰底上不到 4.5:1。 */
+  --v8-accent-text: #0062c4;
   --v8-accent-gradient-from: #6e9bf0;
   /* 两档 tint:选中面 0.07,chip/徽章面 0.09。设计稿的 0.05/0.10 收敛进这两档。 */
   --v8-accent-tint: rgba(0, 113, 227, 0.07);
@@ -225,13 +230,16 @@
   --accent-8: rgba(0, 113, 227, 0.45);
   --accent-9: var(--v8-accent);
   --accent-10: var(--v8-accent-hover);
-  --accent-11: var(--v8-accent);
+  --accent-11: var(--v8-accent-text);
   --accent-12: #0a2540;
   --accent-a3: var(--v8-accent-tint);
   --accent-a4: var(--v8-accent-tint-strong);
   --accent-a5: var(--v8-accent-track);
-  --accent-a11: var(--v8-accent);
+  --accent-a11: var(--v8-accent-text);
   --accent-a12: #0a2540;
+  /* 显式写 color="blue" 的组件改读 --blue-*,上面那组管不到;只接文字这一档。 */
+  --blue-11: var(--v8-accent-text);
+  --blue-a11: var(--v8-accent-text);
 
   /*
    * 语义色三族。Radix 自带的绿/琥珀/红比这套设计艳一档,直接覆写组件真正读的几档,
@@ -340,6 +348,8 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-input: var(--input);
   --color-primary: var(--primary);
+  /* 只管 text-primary:文字色先查这一格,bg-primary 与 border-primary 仍是原色。 */
+  --text-color-primary: var(--v8-accent-text);
   --color-ring: var(--ring);
   --color-success: var(--success);
   --color-warning: var(--warning);

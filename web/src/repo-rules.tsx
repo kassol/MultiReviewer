@@ -341,8 +341,8 @@ function RuleSetDialogContent({
     void queryClient.invalidateQueries({ queryKey: ["repo-rules", repo.repoId] });
   };
   // 从意图行点过来时滚到那张卡片,三档同一段。切 tab 与记下目标虽在同一次渲染里,Radix 的
-  // tab 内容却要再过一次渲染才挂上,副作用跑到时卡片还不在,因此等到下一帧再找。按 `shown` 变化滚而不按渲染滚——有意图在跑时这个弹窗每五秒重读
-  // 一次,每次都滚会把人拽走。
+  // tab 内容却要再过一次渲染才挂上,副作用跑到时卡片还不在,因此等到下一帧再找。按 `shown`
+  // 变化滚而不按渲染滚——有意图在跑时这个弹窗每五秒重读一次,每次都滚会把人拽走。
   useEffect(() => {
     if (shown === null) return;
     const frame = requestAnimationFrame(() => {
@@ -659,7 +659,7 @@ function RuleSetDialogContent({
                     <Collapsible.Trigger asChild>
                       <button
                         type="button"
-                        className="flex items-center gap-1 text-sm text-text-muted pointer-coarse:min-h-11 hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                        className="flex items-center gap-1 text-sm text-text-muted pointer-coarse:min-h-11 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
                       >
                         <ChevronRightIcon
                           aria-hidden
@@ -835,7 +835,7 @@ function ProposalSources({ repoId, proposal }: { repoId: number; proposal: RuleP
       <Collapsible.Trigger asChild>
         <button
           type="button"
-          className="flex items-center gap-1 text-xs text-text-muted hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+          className="flex items-center gap-1 text-xs text-text-muted hover:text-text focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
         >
           <ChevronRightIcon
             aria-hidden
@@ -1610,7 +1610,7 @@ function ProposalSection({
           <Collapsible.Trigger asChild>
             <button
               type="button"
-              className="flex items-center gap-1 text-sm text-text-muted pointer-coarse:min-h-11 hover:text-text-secondary focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+              className="flex items-center gap-1 text-sm text-text-muted pointer-coarse:min-h-11 hover:text-text focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
             >
               <ChevronRightIcon
                 aria-hidden

@@ -387,7 +387,18 @@ function ProviderPane({
         )}
         <ProviderAvailabilityStatus group={group} />
         <Button asChild variant="ghost" color="gray" size={{ initial: "3", sm: "1" }} className="ml-auto shrink-0">
-          <Link to="/credentials">管理服务</Link>
+          {/* 服务已移除时没有维护页可去,落回列表。 */}
+          {group.service === undefined ? (
+            <Link to="/credentials" aria-label={`管理 ${group.provider} 服务`}>管理服务</Link>
+          ) : (
+            <Link
+              to="/credentials/$provider/maintenance"
+              params={{ provider: group.provider }}
+              aria-label={`管理 ${group.provider} 服务`}
+            >
+              管理服务
+            </Link>
+          )}
         </Button>
       </div>
 
