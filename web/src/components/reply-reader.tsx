@@ -89,14 +89,15 @@ export function ReplyReader({
         {...(onCloseAutoFocus === undefined ? {} : { onCloseAutoFocus })}
       >
         {/* 收起时整行对「标题 + 时刻」这一块垂直居中;问题摊开后那一块变高,动作键留在顶上。
-            「展开问题全文」放进动作组:放在标题旁它只对得上标题那一行,与右侧三颗差半行。 */}
+            「展开问题全文」放进动作组:放在标题旁它只对得上标题那一行,与右侧三颗差半行。
+            窄屏摊开时问题换到动作键下面、占满整行:并排只剩一百来像素宽。 */}
         <div
           className={cn(
             "flex shrink-0 justify-between gap-3 border-b border-overlay-line px-4 py-3 sm:px-8",
-            titleOpen ? "items-start" : "items-center",
+            titleOpen ? "items-start max-sm:flex-col-reverse" : "items-center",
           )}
         >
-          <div className="min-w-0 flex-1">
+          <div className={cn("min-w-0 flex-1", titleOpen && "max-sm:w-full max-sm:flex-none")}>
             {/* 摊开的长问题限高自己滚,不把正文挤出视口。 */}
             <Dialog.Title
               size="4"
@@ -117,7 +118,12 @@ export function ReplyReader({
           </div>
           {/* ghost 键的 hover 底向四周撑出 8px,相邻两颗留 gap-5 才不叠;触屏上每颗收到 44px、
               隔 16px,点击区正好相接。 */}
-          <div className="flex shrink-0 items-center gap-5 max-sm:gap-3 pointer-coarse:gap-4 pointer-coarse:[&>button]:box-border">
+          <div
+            className={cn(
+              "flex shrink-0 items-center gap-5 max-sm:gap-3 pointer-coarse:gap-4 pointer-coarse:[&>button]:box-border",
+              titleOpen && "max-sm:self-end",
+            )}
+          >
             {clipped || titleOpen ? (
               <IconButton
                 type="button"
