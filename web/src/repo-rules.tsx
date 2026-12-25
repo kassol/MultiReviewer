@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { ChevronRightIcon, Cross2Icon, CrossCircledIcon } from "@radix-ui/react-icons";
 import { Badge, Callout, Checkbox, Dialog, IconButton, Skeleton, Tabs, Text, TextArea, Tooltip } from "@radix-ui/themes";
@@ -16,6 +16,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { TAB_TRIGGER } from "@/components/tab-trigger";
 import { AuxiliaryModelLine } from "@/components/auxiliary-model-line";
+import { revealScrollLeft } from "@/lib/reveal-scroll";
 import { filterRules, isFiltering, toggleVisible, type RuleFilterFields } from "@/lib/rule-filter";
 
 import { fetchJson, send } from "./api.ts";
@@ -463,6 +464,16 @@ function RuleSetDialogContent({
   const tab = (wanted === "proposals" && !showProposals) || (wanted === "exploration" && !canWrite)
     ? "entries"
     : wanted;
+  // 窄屏四颗页签放不下,当前那颗(连它的徽章)要滚进来。只动页签栏自己:`scrollIntoView` 会把
+  // 外层也带着滚。
+  const tabList = useRef<HTMLDivElement>(null);
+  const loaded = data !== undefined;
+  useEffect(() => {
+    const list = tabList.current;
+    const active = list?.querySelector<HTMLElement>("[data-state=active]");
+    if (!list || !active) return;
+    list.scrollLeft = revealScrollLeft(list, active);
+  }, [tab, loaded]);
 
   return (
     // 标题与 tab 栏钉住,正文自己滚:提案与规则多起来(AI-API 一轮 29 条)会把弹窗撑出
@@ -530,7 +541,7 @@ function RuleSetDialogContent({
         >
           {/* 与模型服务详情同一套 tab 语法:3px 圆头指示条,底线通栏。`w-0 min-w-full` 让四颗
               tab 的固有宽度不再把弹窗撑出窄屏(issue #317):放不下时 tab 列自己横向滚。 */}
-          <Tabs.List size="2" className="w-0 min-w-full shrink-0 shadow-[inset_0_-1px_0_0_var(--v8-border-chrome)]">
+          <Tabs.List ref={tabList} size="2" className="relative w-0 min-w-full shrink-0 shadow-[inset_0_-1px_0_0_var(--v8-border-chrome)]">
             <Tabs.Trigger value="entries" className={TAB_TRIGGER}>
               知识条目
               {data.rules.length > 0 ? (
