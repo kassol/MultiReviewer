@@ -8,9 +8,6 @@ import type { ReactNode } from "react";
  * `visibleTitle` 只给标题本身是内容的页面用——阶段详情的阶段名不在面包屑里。那时
  * 标题走 Display 字体栈:25px 往上 SF Pro Display 的字腔比 Text 舒展。
  *
- * 有可见标题时,`lg` 以下动作独占一行、靠右:与标题抢一行的话,晚到的那颗键(阶段页的
- * 「无需处理 N 条低等级项」)一出现就把标题挤成两行、整页下移;靠右排,新键加在左端,别的不动。
- *
  * 它随内容一起滚,不粘顶。
  */
 export function PageHeader({
@@ -48,11 +45,7 @@ export function PageHeader({
         )}
       </div>
       {actions === undefined ? null : (
-        <div
-          className={`flex min-w-0 shrink-0 flex-wrap items-center gap-2.5 ${
-            visibleTitle ? "max-lg:w-full max-lg:justify-end" : "max-sm:w-full"
-          }`}
-        >
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2.5 max-sm:w-full">
           {actions}
         </div>
       )}
