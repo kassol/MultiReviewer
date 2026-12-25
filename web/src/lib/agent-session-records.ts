@@ -33,8 +33,8 @@ export type AgentSessionRecord = {
 };
 
 /**
- * 系统消息的 custom 条目类型(ADR 0031,issue #334):人点停止、被排空中止、静默判死与模型
- * 切换都落这一种,不进模型上下文。字面量与 `src/reviewer/session-worker.ts` 那一份相同。
+ * 系统消息的 custom 条目类型(ADR 0031,issue #334):人点停止、一步以错误收尾、被排空中止、
+ * 静默判死与模型切换都落这一种,不进模型上下文。字面量与 `src/reviewer/session-worker.ts` 那一份相同。
  */
 export const SYSTEM_MESSAGE_ENTRY = "multireviewer_system_message";
 
@@ -380,41 +380,8 @@ export function dayBreaks(groups: readonly ConversationGroup[]): (string | undef
   });
 }
 
-/** 一次失败的模型请求要给人看的那句:取原因里第一行有字的。 */
-function failureText(errorMessage: unknown): string {
-  const reason = str(errorMessage)
-    .split("\n")
-    .map((line) => line.trim())
-    .find((line) => line !== "");
-  return `这一步失败:${reason ?? "未记录原因"}`;
-}
-
-/**
- * 中止类系统消息(人点停止、发版排空、静默判死)的共同字样,文案在服务端 `agent-session.ts` 与
- * `session-worker.ts`。它们已经说清这一轮为什么停,停下之前那次失败不再另说一句。
- */
-const ABORTED_MARK = "中止";
-
-/**
- * 把记录投影成对话。`turnOpen` 为真即最后一个回合还没跑完:末尾那次失败可能正排着自动重试,
- * 等回合结束才说。
- */
-export function conversation(
-  records: readonly AgentSessionRecord[],
-  { turnOpen = false }: { turnOpen?: boolean } = {},
-): ConversationItem[] {
+export function conversation(records: readonly AgentSessionRecord[]): ConversationItem[] {
   const items: ConversationItem[] = [];
-  /**
-   * 这一回合里还没有下文的那次失败,`index` 是它该插在对话流的哪一格。后面又有 assistant 条目
-   * (重试成功、或被人中止)即作废;等到下一条用户消息或记录末尾还在,这一回合就是以它收尾的。
-   */
-  let failure: { index: number; seq: number; at: string; text: string } | undefined;
-  const settleFailure = (): void => {
-    if (failure === undefined) return;
-    const { index, seq, at, text } = failure;
-    items.splice(index, 0, { kind: "system", seq, at, text });
-    failure = undefined;
-  };
   for (const record of records) {
     if (record.type === "custom") {
       // 子代理卡片、提问卡片与系统消息灰底一行(spec #329)共用 custom 这一档,按 customType
@@ -443,7 +410,6 @@ export function conversation(
         continue;
       }
       const text = systemText(record.entry);
-      if (text.includes(ABORTED_MARK)) failure = undefined;
       if (text !== "") items.push({ kind: "system", seq: record.seq, at: record.at, text });
       continue;
     }
@@ -491,7 +457,6 @@ export function conversation(
       continue;
     }
     if (message.role === "user") {
-      settleFailure();
       // 附件那一段是服务端拼在正文后面的,这里按标记切走:气泡里只画文件卡。
       const { text, files } = splitAttachments(textOf(message.content));
       const images = imageIdsOf(message.content);
@@ -517,14 +482,7 @@ export function conversation(
         step: describeTool(name, call.arguments),
       });
     }
-    // 失败的那次请求正文多半是空的,不投这一句,人分不清 agent 是失败了还是做完了。
-    const { stopReason, errorMessage } = message as { stopReason?: unknown; errorMessage?: unknown };
-    failure =
-      stopReason === "error"
-        ? { index: items.length, seq: record.seq, at, text: failureText(errorMessage) }
-        : undefined;
   }
-  if (!turnOpen) settleFailure();
   settleRounds(items);
   return items;
 }

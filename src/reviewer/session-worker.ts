@@ -238,6 +238,11 @@ let stopped = false;
  * `queue_update`,那一份因此带得上它。
  */
 let lastPromptSeq = 0;
+/**
+ * 刚以错误收尾、Pi 又不会再重试的那次模型请求的原因(可以是空串),还没写进会话记录。面板
+ * 单看记录分不出「真失败后人又发一条」与「等重试时插话」,只有这一侧知道重试还排不排得上。
+ */
+let failedStep: string | undefined;
 /** 正在处理停止:这期间 Pi 的队列被清空,那一次 `queue_update` 不回传(队列由主进程留存)。 */
 let stopping = false;
 /**
@@ -287,6 +292,15 @@ function recordSubagentRuns(toolCallId: string, result: unknown): void {
     session?.sessionManager.appendCustomEntry(AGENT_SESSION_SUBAGENT_ENTRY, { runs });
     mirrorEntries();
   });
+}
+
+/** 以错误收尾的那一步留在会话记录里的那一句:只取原因第一行有字的。 */
+export function stepFailureText(reason: string): string {
+  const line = reason
+    .split("\n")
+    .map((one) => one.trim())
+    .find((one) => one !== "");
+  return `这一步失败:${line ?? "未记录原因"}`;
 }
 
 async function open(request: OpenSessionRequest): Promise<void> {
@@ -367,6 +381,24 @@ async function open(request: OpenSessionRequest): Promise<void> {
       // 流式帧:正在生成的文字与正在跑的工具各一档,合并与广播都在主进程(issue #334)。
       if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
         send({ kind: "delta", text: event.assistantMessageEvent.delta });
+      }
+      // 重试用尽或不可重试的失败先记着(`failedStep`)。上下文溢出不算可重试,却会先压缩再
+      // 接着跑:`compaction_end` 说还会接着跑,那一次就不算失败。
+      if (event.type === "agent_end") {
+        const last = event.messages.at(-1);
+        failedStep =
+          last?.role === "assistant" && last.stopReason === "error" && !event.willRetry
+            ? last.errorMessage ?? ""
+            : undefined;
+      }
+      if (event.type === "compaction_end" && event.willRetry) failedStep = undefined;
+      // 失败之后又开跑:队列里还有消息,Pi 在同一次 `prompt()` 里接着投。那一句要抢在它们
+      // 进会话记录之前写,等到回合末尾就排到后面几轮的下面去了。
+      if (event.type === "agent_start" && failedStep !== undefined && session !== undefined) {
+        session.sessionManager.appendCustomEntry(SYSTEM_MESSAGE_ENTRY, {
+          text: stepFailureText(redactModelCredential(failedStep, apiKey)),
+        });
+        failedStep = undefined;
       }
       // 模型服务出错时 Pi 的自动重试:没有它面板只看得到「在跑」,说不出在等什么。
       if (event.type === "auto_retry_start") {
@@ -469,9 +501,17 @@ async function prompt(
   // 紧跟着置回:`prompt()` 兑现与这一行之间没有宏任务,晚到的插话因此不会落进一条没人
   // 消费的队列——Pi 只在一次运行里排空队列。
   running = false;
-  // `prompt()` 在模型调用失败时也正常返回,失败只在会话状态里可见。人点停止那一次不算失败。
-  const failure = stopped ? undefined : thrown ?? session.agent.state.errorMessage;
+  // `prompt()` 在模型调用失败时也正常返回,失败由 `failedStep` 记着。人点停止与排空那两次不算
+  // 失败,它们各有自己的系统消息。
+  const failure = stopped ? undefined : thrown ?? failedStep;
   stopped = false;
+  failedStep = undefined;
+  // 与人点停止同一种系统消息:给人看,不进模型上下文(ADR 0031)。
+  if (failure !== undefined) {
+    session.sessionManager.appendCustomEntry(SYSTEM_MESSAGE_ENTRY, {
+      text: stepFailureText(redactModelCredential(failure, apiKey)),
+    });
+  }
   // 回合的最后一条条目可能还没镜像出去:收尾前补一次,再报回合结束。
   mirrorEntries();
   send({

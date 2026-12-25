@@ -488,16 +488,8 @@ const Conversation = memo(function Conversation({
       });
     },
   });
-  /**
-   * 最后一个回合还没跑完。刚发出去的那一条还没落库时不算:此刻末尾那次失败属于上一个回合,
-   * 已经说出来的那一行不该因为人又发了一条就消失、等记录到了再冒出来。
-   */
-  const turnOpen = running && !(pending !== null && pending.afterSeq >= lastSeq(events));
   // 投影按记录记住:流式文字一帧一帧来时记录没变,各行拿到的还是同一份 `item`,不重渲染。
-  const groups = useMemo(
-    () => groupConversation(conversation(events, { turnOpen })),
-    [events, turnOpen],
-  );
+  const groups = useMemo(() => groupConversation(conversation(events)), [events]);
   const days = useMemo(() => dayBreaks(groups), [groups]);
   const pendingState = pendingView(pending, events, running);
   // 落库条目到了就把临时块清掉:它说的那段话已经在对话流里。
