@@ -10,6 +10,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import type { AgentSessionWrote } from "../src/contracts/agent-sessions.ts";
 import { openStore } from "../src/review/store/index.ts";
 import {
   GITEA_REPO,
@@ -21,12 +22,6 @@ import {
 const PASSWORD = "agent-session-tracker-password";
 const AT = "2026-09-12T00:00:00.000Z";
 const PURPOSE = "requirement-breakdown";
-
-/** 会话页右栏读到的那一份。 */
-type Wrote = {
-  specs: { id: number; title: string }[];
-  tickets: { id: number; title: string; specId: number }[];
-};
 
 function as(h: PanelHarness, cookie: string, method: string, path: string): Promise<Response> {
   return fetch(`${h.serverUrl}/api${path}`, { method, headers: { cookie } });
@@ -51,11 +46,12 @@ async function createSession(h: PanelHarness, cookie: string, productId: number)
   return (JSON.parse(text) as { session: { id: number } }).session.id;
 }
 
-async function wrote(h: PanelHarness, cookie: string, sessionId: number): Promise<Wrote> {
+/** 会话页右栏读到的那一份。 */
+async function wrote(h: PanelHarness, cookie: string, sessionId: number): Promise<AgentSessionWrote> {
   const response = await as(h, cookie, "GET", `/agent-sessions/${sessionId}`);
   const text = await response.text();
   assert.equal(response.status, 200, text);
-  return (JSON.parse(text) as { wrote: Wrote }).wrote;
+  return (JSON.parse(text) as { wrote: AgentSessionWrote }).wrote;
 }
 
 /** 往 tracker 里落一条 spec 与一张票,记在这一场会话名下。写入那一侧由子进程用例把关。 */
