@@ -191,6 +191,8 @@ export function runStatus(run: RunItem): { tone: StatusTone; label: string } {
   // Reviewer 都跑通了、收尾没成(issue #256):Finding 是真的,但没有正常发出去或收场。
   if (run.failure !== null) return { tone: "error", label: "收尾失败" };
   if (run.models.some((entry) => entry.failure !== null)) return { tone: "warning", label: "部分失败" };
+  // 只复核那一轮本来就不新报,「无可处置项」会读成它没做事;它复核出的结果由那几个数说。
+  if (run.mode === "verdict-only") return { tone: "success", label: "已完成" };
   if (run.total === 0) return { tone: "neutral", label: "无可处置项" };
   return disposedCount(run) === run.total
     ? { tone: "success", label: "已完成" }
