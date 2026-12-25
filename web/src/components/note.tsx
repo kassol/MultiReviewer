@@ -2,7 +2,10 @@ import { Fragment } from "react";
 
 import { noteBlocks, noteParts } from "@/lib/note-blocks";
 
-function NoteLine({ text }: { text: string }) {
+/**
+ * 只认粗体与行内代码,产出全是行内元素:Finding 正文按行数截断,放不得块级。
+ */
+export function NoteLine({ text }: { text: string }) {
   return noteParts(text).map((part, index) => {
     const body = part.code ? (
       // 与 `Statement`、`Markdown` 的行内 code 同值。

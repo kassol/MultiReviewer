@@ -1,8 +1,10 @@
 /**
- * agent 写的短说明(修订意图的收尾)里那一小撮 Markdown:粗体、行内代码与列表。
+ * agent 写的短说明里那一小撮 Markdown。修订意图的收尾认粗体、行内代码与列表(`noteBlocks`);
+ * Finding 正文只认前两样(`noteParts`):它在卡片上按行数截断,拆成块级就截不住了。
  *
  * 不用 `Markdown` 组件:一个仓库有四百多条意图,页签一打开就要全部画出来,整套 GFM 解析
- * 光这一步就多占一百多毫秒主线程。认不出的写法(标题、引用、表格)照原样当文字显示。
+ * 光这一步就多占一百多毫秒主线程。引用按普通段落显示,认不出的写法(标题、表格)照原样
+ * 当文字显示。
  */
 import { statementParts } from "./products.ts";
 
@@ -20,7 +22,8 @@ export function noteBlocks(text: string): NoteBlock[] {
   const blocks: NoteBlock[] = [];
   // 上一行还没断开:空行之后的普通文字另起一段。
   let open = false;
-  for (const line of text.split(/\r?\n/)) {
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/^(\s*)>(?:\s|$)/, "$1");
     if (line.trim() === "") {
       open = false;
       continue;
@@ -48,25 +51,63 @@ export function noteBlocks(text: string): NoteBlock[] {
   return blocks;
 }
 
-/** 按反引号与 `**` 拆段。`**` 没配对时多出来的那一个原样留着。 */
+/**
+ * 这一处 `**` 能不能起头、能不能收尾。`before` / `after` 是它两边的字符,到头是空串。
+ *
+ * 贴着 `/` 的是路径通配(`src/**`、`**` 后跟 `/`),夹在两个字母数字之间的是乘方,都不是粗体。
+ * 起头的后面、收尾的前面不能是空白,与 Markdown 同一条规矩。
+ */
+function boldMark(before: string, after: string): { opens: boolean; closes: boolean } {
+  const literal =
+    before === "/" || after === "/" || (/[A-Za-z0-9_]/.test(before) && /[A-Za-z0-9_]/.test(after));
+  return {
+    opens: !literal && /\S/.test(after),
+    closes: !literal && /\S/.test(before),
+  };
+}
+
+/** 按反引号与 `**` 拆段。没配对的 `**` 原样留着。 */
 export function noteParts(text: string): NotePart[] {
-  const pieces = statementParts(text).map((part) => ({
-    ...part,
-    split: part.code ? [part.text] : part.text.split("**"),
-  }));
-  let left = pieces.reduce((sum, piece) => sum + piece.split.length - 1, 0);
-  let bold = false;
-  const parts: NotePart[] = [];
-  for (const piece of pieces) {
-    piece.split.forEach((chunk, index) => {
-      let prefix = "";
-      if (index > 0) {
-        if (!bold && left === 1) prefix = "**";
-        else bold = !bold;
-        left -= 1;
+  const pieces = statementParts(text).filter((part) => part.text !== "");
+  if (!text.includes("**")) return pieces.map((part) => ({ ...part, bold: false }));
+
+  // 先配对:记下哪几处 `**` 是真的粗体边界。
+  const marks = new Set<string>();
+  let opened: string | null = null;
+  pieces.forEach((piece, at) => {
+    if (piece.code) return;
+    for (const match of piece.text.matchAll(/\*\*/g)) {
+      const end = match.index + 2;
+      // 紧挨着行内代码的那一侧按有字算。
+      const before = piece.text[match.index - 1] ?? (at > 0 ? "`" : "");
+      const after = piece.text[end] ?? (at < pieces.length - 1 ? "`" : "");
+      const { opens, closes } = boldMark(before, after);
+      const key = `${at}:${match.index}`;
+      if (opened !== null && closes) {
+        marks.add(opened).add(key);
+        opened = null;
+      } else if (opened === null && opens) {
+        opened = key;
       }
-      if (prefix + chunk !== "") parts.push({ code: piece.code, bold, text: prefix + chunk });
-    });
-  }
+    }
+  });
+
+  const parts: NotePart[] = [];
+  let bold = false;
+  pieces.forEach((piece, at) => {
+    const push = (chunk: string): void => {
+      if (chunk !== "") parts.push({ code: piece.code, bold, text: chunk });
+    };
+    let from = 0;
+    if (!piece.code) {
+      for (const match of piece.text.matchAll(/\*\*/g)) {
+        if (!marks.has(`${at}:${match.index}`)) continue;
+        push(piece.text.slice(from, match.index));
+        bold = !bold;
+        from = match.index + 2;
+      }
+    }
+    push(piece.text.slice(from));
+  });
   return parts;
 }

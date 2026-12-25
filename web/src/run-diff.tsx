@@ -13,7 +13,7 @@ import { Collapsible } from "radix-ui";
 
 import { CommitChip } from "@/components/commit-chip";
 import { MetaRow } from "@/components/meta-row";
-import { Statement } from "@/components/statement";
+import { NoteLine } from "@/components/note";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { findingBrief, type FindingBriefContext } from "@/lib/finding-brief";
@@ -133,9 +133,9 @@ function AttributionSaid({ said }: { said: StageFinding["attributions"][number] 
   return (
     <div className="flex flex-col gap-0.5 text-sm text-text-secondary">
       <span className="min-w-0 break-all font-mono">{said.model}</span>
-      <p className="text-base leading-relaxed break-words">问题：<Statement text={said.description} /></p>
-      {hasText(said.impact) ? <p className="text-base leading-relaxed break-words">影响：<Statement text={said.impact ?? ""} /></p> : null}
-      {hasText(said.suggestion) ? <p className="text-base leading-relaxed break-words">建议：<Statement text={said.suggestion ?? ""} /></p> : null}
+      <p className="text-base leading-relaxed break-words">问题：<NoteLine text={said.description} /></p>
+      {hasText(said.impact) ? <p className="text-base leading-relaxed break-words">影响：<NoteLine text={said.impact ?? ""} /></p> : null}
+      {hasText(said.suggestion) ? <p className="text-base leading-relaxed break-words">建议：<NoteLine text={said.suggestion ?? ""} /></p> : null}
     </div>
   );
 }
@@ -157,9 +157,9 @@ function CarriedSaid({ said }: { said: StageFinding["carried"][number] }) {
         <CommitChip sha={said.headSha} />
         <span>上的说法 · 尚未针对新代码重新验证</span>
       </p>
-      <p className="text-base leading-relaxed break-words">问题：<Statement text={said.description} /></p>
-      {hasText(said.impact) ? <p className="text-base leading-relaxed break-words">影响：<Statement text={said.impact ?? ""} /></p> : null}
-      {hasText(said.suggestion) ? <p className="text-base leading-relaxed break-words">建议：<Statement text={said.suggestion ?? ""} /></p> : null}
+      <p className="text-base leading-relaxed break-words">问题：<NoteLine text={said.description} /></p>
+      {hasText(said.impact) ? <p className="text-base leading-relaxed break-words">影响：<NoteLine text={said.impact ?? ""} /></p> : null}
+      {hasText(said.suggestion) ? <p className="text-base leading-relaxed break-words">建议：<NoteLine text={said.suggestion ?? ""} /></p> : null}
     </div>
   );
 }
@@ -272,7 +272,7 @@ function BodyPart({
       {label === undefined ? null : (
         <span className="font-medium text-text-secondary">{label}：</span>
       )}
-      <Statement text={text} />
+      <NoteLine text={text} />
     </p>
   );
 }
@@ -692,7 +692,7 @@ function FindingCells({
                       findingDisposed(finding) ? "text-text-secondary line-through" : ""
                     }`}
                   >
-                    {hasText(finding.title) ? finding.title : finding.description}
+                    {hasText(finding.title) ? finding.title : <NoteLine text={finding.description} />}
                   </span>
                   <ChevronDownIcon
                     aria-hidden

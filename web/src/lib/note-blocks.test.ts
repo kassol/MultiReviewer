@@ -40,7 +40,26 @@ test("行内代码里的星号与没配对的星号原样留着", () => {
     { code: true, bold: false, text: "src/**" },
     { code: false, bold: false, text: " 下 " },
     { code: false, bold: true, text: "全部" },
-    { code: false, bold: false, text: " 与 " },
-    { code: false, bold: false, text: "**" },
+    { code: false, bold: false, text: " 与 **" },
+  ]);
+});
+
+test("没包反引号的路径与乘方不当成粗体", () => {
+  for (const text of ["改了 src/**、db/** 两处", "src/** 与 **/api 都算", "2**3 与 4**5", "a ** b ** c"]) {
+    assert.deepEqual(noteParts(text), [{ code: false, bold: false, text }]);
+  }
+  assert.deepEqual(noteParts("src/** 下因**瞬时**原因失败"), [
+    { code: false, bold: false, text: "src/** 下因" },
+    { code: false, bold: true, text: "瞬时" },
+    { code: false, bold: false, text: "原因失败" },
+  ]);
+});
+
+test("行首的引用符号去掉,按段落显示", () => {
+  assert.deepEqual(noteBlocks("新增一条:\n\n> 切换时丢弃\n>\n> 切回重填\n\n>5 条不算引用"), [
+    { kind: "paragraph", text: "新增一条:" },
+    { kind: "paragraph", text: "切换时丢弃" },
+    { kind: "paragraph", text: "切回重填" },
+    { kind: "paragraph", text: ">5 条不算引用" },
   ]);
 });

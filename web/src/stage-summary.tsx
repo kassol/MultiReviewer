@@ -20,7 +20,7 @@ import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
 import { FeedbackCallout } from "@/components/feedback-callout";
 import { FilePath } from "@/components/file-path";
-import { Statement } from "@/components/statement";
+import { NoteLine } from "@/components/note";
 import { Button } from "@/components/theme-button";
 import { TAB_TRIGGER } from "@/components/tab-trigger";
 import { authorFilterKey, authorFilterOptions, lineAuthorNames } from "@/lib/finding-assignee";
@@ -151,7 +151,7 @@ function CompactFindingHead({
       onClick={onDrawerTrigger}
       className="outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring/40 focus-visible:after:ring-inset"
     >
-      {titled ? finding.title : <Statement text={finding.description} />}
+      {titled ? finding.title : <NoteLine text={finding.description} />}
     </Link>
   );
   return (
@@ -182,7 +182,7 @@ function CompactFindingHead({
           disposed ? "text-text-secondary" : "text-text"
         } ${disposed && !titled ? "line-through" : ""}`}
       >
-        {titled ? <Statement text={finding.description} /> : link}
+        {titled ? <NoteLine text={finding.description} /> : link}
       </p>
       <p className="flex items-center gap-1 pt-1.5 text-base font-medium text-primary">
         {findingEntryLabel(finding)}
