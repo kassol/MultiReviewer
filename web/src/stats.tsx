@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { ChevronDownIcon, ExclamationTriangleIcon } from "@radix-ui/react-icons";
 import { Callout, Card, Progress, Skeleton, Table } from "@radix-ui/themes";
 import { Collapsible } from "radix-ui";
@@ -15,20 +14,7 @@ import { cn } from "@/lib/utils";
 
 import { fetchJson } from "./api.ts";
 import type { UsageSummary } from "./runs.tsx";
-
-/** 处置率矩阵的一格:仓库 × category(ADR 0015)。 */
-export type Cell = {
-  owner: string;
-  repo: string;
-  category: string;
-  /** 分子的人工那一列:人在面板或 Gitea 上 resolve 的。 */
-  resolved: number;
-  /** 分子的自动那一列:「已修复」自动处置。 */
-  fixed: number;
-  unresolved: number;
-  unknownClosed: number;
-  unknownOpen: number;
-};
+import { denominator, disposed, percent, sum, type Cell } from "./summary-rate.tsx";
 
 /**
  * 一个模型报出过的 Finding 条数。模型这一维只剩这一个数:一条 Finding 由几个模型合报
@@ -61,16 +47,6 @@ type StatsResponse = {
 /** 矩阵那一维的显示名,也是行键。 */
 function repoName(cell: Cell): string {
   return `${cell.owner}/${cell.repo}`;
-}
-
-/** 分母 = 已处置(人工 + 自动)+ 看过未 resolve + 已关闭 PR 上无人处置(ADR 0006)。 */
-function denominator(cell: Cell): number {
-  return cell.resolved + cell.fixed + cell.unresolved + cell.unknownClosed;
-}
-
-/** 分子:人工与自动都算。两者的拆分在「按仓库统计」那一段单列。 */
-function disposed(cell: Cell): number {
-  return cell.resolved + cell.fixed;
 }
 
 function Bar({ pct }: { pct: number }) {
@@ -120,73 +96,6 @@ function RateText({
       {resolved}/{total}{" "}
       <span className={emphasis ? undefined : "text-text-muted"}>({pct}%)</span>
     </span>
-  );
-}
-
-/**
- * 一组 cell 求和。总处置率与逐仓库处置率是同一个口径,只差过滤条件。
- *
- * `resolved` 是分子合计(人工 + 自动),`manual` 与 `auto` 是它的两列拆分。
- */
-function sum(cells: Cell[]): {
-  resolved: number;
-  manual: number;
-  auto: number;
-  total: number;
-} {
-  return cells.reduce(
-    (acc, cell) => ({
-      resolved: acc.resolved + disposed(cell),
-      manual: acc.manual + cell.resolved,
-      auto: acc.auto + cell.fixed,
-      total: acc.total + denominator(cell),
-    }),
-    { resolved: 0, manual: 0, auto: 0, total: 0 },
-  );
-}
-
-function percent(part: { resolved: number; total: number }): number {
-  return part.total === 0 ? 0 : Math.round((part.resolved / part.total) * 100);
-}
-
-/**
- * 总处置率一枚,给评审记录页的页头用。点进去就是本页的完整拆解——数字自己带路,
- * 不用人先记住它在哪一页。
- *
- * 窗口是服务端的默认窗口(近 30 天),与本页可调的时间窗互不影响,所以查询键分开。
- */
-export function SummaryRate() {
-  const stats = useQuery({
-    queryKey: ["stats", "band"],
-    queryFn: () => fetchJson<{ cells: Cell[] }>("/stats"),
-  });
-  if (stats.isError) {
-    return (
-      <Link
-        to="/stats"
-        className="flex items-center gap-1.5 rounded-sm border border-danger/30 bg-danger-tint px-2.5 py-1.5 text-danger outline-none transition-colors pointer-coarse:min-h-11 hover:border-danger/50 focus-visible:ring-3 focus-visible:ring-ring/50"
-      >
-        <ExclamationTriangleIcon className="size-4" aria-hidden />
-        <span className="text-xs font-medium">处置率读取失败</span>
-      </Link>
-    );
-  }
-  if (stats.data === undefined) return (
-    <span role="status" aria-label="正在读取处置率摘要" aria-busy="true">
-      <Skeleton aria-hidden className="h-8 w-44" />
-    </span>
-  );
-  const all = sum(stats.data.cells);
-  return (
-    <Link
-      to="/stats"
-      className="flex items-baseline gap-1.5 rounded-sm border border-card-line bg-surface px-2.5 py-1.5 outline-none transition-colors pointer-coarse:min-h-11 hover:border-primary/50 hover:text-primary focus-visible:ring-3 focus-visible:ring-ring/50"
-    >
-      <b className="font-mono text-base font-semibold tabular-nums">{percent(all)}%</b>
-      <span className="text-xs text-text-muted">
-        近 30 天处置率 {all.resolved}/{all.total}
-      </span>
-    </Link>
   );
 }
 
