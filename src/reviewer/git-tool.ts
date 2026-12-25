@@ -117,7 +117,7 @@ const OUTPUT_CHAR_LIMIT = 100_000;
 
 export function truncateOutput(text: string): string {
   if (text.length <= OUTPUT_CHAR_LIMIT) return text;
-  return `${text.slice(0, OUTPUT_CHAR_LIMIT)}\n[output truncated at ${OUTPUT_CHAR_LIMIT} characters — narrow the query with paths, -U0 or --stat]`;
+  return `${text.slice(0, OUTPUT_CHAR_LIMIT)}\n[output truncated at ${OUTPUT_CHAR_LIMIT} characters — narrow the query to fewer paths (after --), or use -U0]`;
 }
 
 /** 单次调用的墙上时限。共享 object store 上的只读命令超过它就是查询本身写错了。 */
@@ -157,7 +157,7 @@ async function runGitTool(cwd: string, args: readonly string[]): Promise<string>
     // 能行动的一句话,与截断提示同一口径。
     if ((error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDOUT_MAXBUFFER") {
       throw new Error(
-        "output exceeded the hard limit — narrow the query with paths, -U0 or --stat",
+        "output exceeded the hard limit — narrow the query to fewer paths (after --), or use -U0",
       );
     }
     const stderr = (error as { stderr?: unknown }).stderr;

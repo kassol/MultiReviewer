@@ -19,7 +19,7 @@ import { runReview } from "../src/review/run.ts";
 import { openStore } from "../src/review/store/index.ts";
 import type { FileTree } from "./support/git-fixture.ts";
 import { makeCacheDir, makeTestDatabase, makeRepo, testCleanups } from "./support/git-fixture.ts";
-import { query, setup as setupRepo } from "./support/batch-run.ts";
+import { batchReviewer, query, setup as setupRepo } from "./support/batch-run.ts";
 import {
   memoryForge,
   readingReviewer,
@@ -844,6 +844,93 @@ test("只复核时批次只含有未处置历史的文件,每批的 Reviewer 都
     { changed_files: 3, changed_lines: 15 },
     { changed_files: 2, changed_lines: 10 },
   ]);
+});
+
+/** 四个文件一批一个,未处置历史依次 1、3、2、2 条:按条数取批与按序号取批给出不同次序。 */
+async function unevenHistory() {
+  const fixture = await setup({ "src/a.ts": 9, "src/b.ts": 9, "src/c.ts": 9, "src/d.ts": 9 });
+  const deps = { ...routingDeps(fixture), maxParallelBatches: 1 };
+  const counts = { "src/a.ts": 1, "src/b.ts": 3, "src/c.ts": 2, "src/d.ts": 2 };
+  await runReview(EVENT, {
+    ...deps,
+    reviewers: [
+      scriptedReviewer(
+        "model-a",
+        Object.entries(counts).flatMap(([file, count]) =>
+          Array.from({ length: count }, (_, i) => ({
+            ...findingAt(file, `${file} 的问题 ${i}`),
+            line: 4 + i * 4,
+          })),
+        ),
+      ),
+    ],
+  });
+  return { fixture, deps };
+}
+
+test("只复核按本批未处置历史条数从多到少取批,条数相同按序号;批次序号不变", async () => {
+  const { fixture, deps } = await unevenHistory();
+  const reviewer = verdictReviewer("model-b", "present");
+  await runReview(EVENT, { ...deps, reviewers: [reviewer], mode: "verdict-only" });
+
+  assert.deepEqual(
+    reviewer.calls.map((call) => [call.range.files[0], call.history.length]),
+    [["src/b.ts", 3], ["src/c.ts", 2], ["src/d.ts", 2], ["src/a.ts", 1]],
+  );
+  const started = await query(
+    fixture.db.url,
+    `SELECT payload FROM review_trace WHERE kind = 'batch_started'
+      AND run_id = (SELECT MAX(id) FROM review_run) ORDER BY seq`,
+  );
+  assert.deepEqual(
+    started
+      .map((row) => JSON.parse(String(row["payload"])) as { index: number; files: string[] })
+      .map(({ index, files }) => [index, files]),
+    [[2, ["src/b.ts"]], [3, ["src/c.ts"]], [4, ["src/d.ts"]], [1, ["src/a.ts"]]],
+  );
+});
+
+test("只复核的轮次续跑时,剩余批次同样按条数取,已完成的不重跑", async () => {
+  const { fixture, deps } = await unevenHistory();
+  const crashed = batchReviewer("model-b", { throwOnCall: 2 });
+  await assert.rejects(
+    () => runReview(EVENT, { ...deps, reviewers: [crashed], mode: "verdict-only" }),
+    /进程被重启了/,
+  );
+  const [run] = await query(fixture.db.url, "SELECT id FROM review_run WHERE finished_at IS NULL");
+  // 先跑完的是条数最多的那一批,落库的仍是它切批时的序号。
+  assert.deepEqual(
+    (await query(fixture.db.url, "SELECT batch_index FROM review_run_batch_outcome")).map(
+      (row) => row["batch_index"],
+    ),
+    [1],
+  );
+
+  const resumed = batchReviewer("model-b");
+  await runReview(EVENT, {
+    ...deps,
+    reviewers: [resumed],
+    mode: "verdict-only",
+    resumeRunId: Number(run!["id"]),
+  });
+  assert.deepEqual(
+    resumed.calls.map((call) => call.range.files),
+    [["src/c.ts"], ["src/d.ts"], ["src/a.ts"]],
+  );
+  assert.deepEqual(
+    (await verdictRows(fixture.db.url)).map((row) => row["missing"]),
+    Array.from({ length: 8 }, () => 0),
+  );
+});
+
+test("完整审查仍按批次序号取批,不看历史条数", async () => {
+  const { deps } = await unevenHistory();
+  const reviewer = scriptedReviewer("model-b", []);
+  await runReview(EVENT, { ...deps, reviewers: [reviewer] });
+  assert.deepEqual(
+    reviewer.calls.map((call) => call.range.files[0]),
+    ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"],
+  );
 });
 
 test("不给模式即完整审查:全部变更文件照旧分批,Reviewer 收到的输入不带模式项", async () => {

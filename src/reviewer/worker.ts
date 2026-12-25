@@ -34,6 +34,7 @@ import {
   vendoredSubagentsPath,
 } from "./evidence.ts";
 import { GIT_TOOL, gitTool } from "./git-tool.ts";
+import { normalizeVerdict } from "./normalize.ts";
 import type { ReviewerCommand, ReviewerRequest, WorkerMessage } from "./protocol.ts";
 import {
   QUERY_KNOWLEDGE_TOOL,
@@ -490,13 +491,19 @@ export function reviewPrompt(
     request.batched === true && !verdictOnly
       ? "Report findings only on the files listed above. Read anything else in the repository as context, but a finding on a file outside this list is discarded — another batch reviews that file with its own diff.\n\n"
       : "";
+  // 分批那一轮不要求先跑全范围的 `--stat`:它列的是整个 Review Range 的文件,线上大范围里每批
+  // 都顶到 10 万字符上限,此后每个回合都带着,占去约三成 token;本批的文件清单已经在上面了。
+  const start =
+    request.batched === true
+      ? `Start with the git tool: the per-file diff of each file listed above (\`diff ${request.range.baseSha}..${request.range.headSha} -- <file>\`) — that is the only way to see removed lines. Always pass paths to diff: without them it covers every file in the range, and other batches review those.`
+      : `Start with the git tool: \`diff ${request.range.baseSha}..${request.range.headSha} --stat\` for the shape of the change, then per-file diffs — that is the only way to see removed lines and deleted files.`;
   return `Review the changes between commit ${request.range.baseSha} and commit ${request.range.headSha}.
 ${intent}${product}${rules}${facts}${minReportSeverity}${directive}
 The following files changed. Review the changes in them, using the rest of the repository as context:
 
 ${files}
 
-${onlyTheseFiles}Start with the git tool: \`diff ${request.range.baseSha}..${request.range.headSha} --stat\` for the shape of the change, then per-file diffs — that is the only way to see removed lines and deleted files. Then read the changed files and judge the current state of the code.
+${onlyTheseFiles}${start} Then read the changed files and judge the current state of the code.
 ${history}`;
 }
 
@@ -537,7 +544,12 @@ export function reviewPriorFindingTool(options: {
         return { content: [{ type: "text", text: rejection }], details: {} };
       }
       const entry = historyById.get(raw.id)!;
-      if (raw.position === undefined) {
+      // 只有「仍在」带一个像样的行号才算给了位置,判据就是主进程归一化那一份。有的型号每次都填
+      // position,判「已修」时编 `line: 0`:那是没有位置可给,不是抄错了行,打回只会白报一次错。
+      if (
+        raw.position === undefined ||
+        normalizeVerdict({ ...raw, line: raw.position.line })?.line === undefined
+      ) {
         send({ kind: "verdict", raw: { id: raw.id, verdict: raw.verdict } });
         return { content: [{ type: "text", text: "recorded" }], details: {} };
       }
