@@ -33,6 +33,7 @@ import { Button } from "@/components/theme-button";
 import { DropdownMenu, Skeleton } from "@radix-ui/themes";
 
 import { PURPOSE_LABEL } from "@/lib/agent-sessions";
+import { findingDrafts } from "@/lib/finding-drafts";
 import { agentSessionQuery, productDetailQuery } from "@/lib/product-queries";
 import { shouldRetryQuery } from "@/lib/query-retry";
 import { sessionDrafts } from "@/lib/session-drafts";
@@ -228,6 +229,7 @@ function Shell() {
     await api("/session", { method: "DELETE" }).catch(() => undefined);
     clearPanelSession();
     sessionDrafts.clear();
+    findingDrafts.clear();
     await router.navigate({ to: "/login" });
   }
 

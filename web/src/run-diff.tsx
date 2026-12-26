@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import {
@@ -29,6 +30,7 @@ import { findingBrief, type FindingBriefContext } from "@/lib/finding-brief";
 import { blockVisibility, diffBlocks, scrollShift } from "@/lib/diff-blocks";
 import { blockMark, blockText, fillMarks } from "@/lib/diff-copy";
 import { eagerHunks, hunkHeight } from "@/lib/eager-hunks";
+import { findingDrafts } from "@/lib/finding-drafts";
 import { hasText, originalSaidCount } from "@/lib/finding-entry";
 import { isAnchorable } from "@/lib/finding-position";
 import { languageOf, splitHighlightedLines, splitIndent } from "@/lib/highlight-lines";
@@ -374,8 +376,11 @@ export function FindingRow({
   brief?: FindingBriefContext;
 }) {
   const queryClient = useQueryClient();
-  const [note, setNote] = useState("");
-  const [composing, setComposing] = useState(false);
+  // 填到一半的原因不放在这张卡自己的状态里:侧滑里换条会把它卸载(`lib/finding-drafts.ts`)。
+  const draft = useSyncExternalStore(findingDrafts.subscribe, () => findingDrafts.read(finding.id));
+  const composing = draft !== undefined;
+  const note = draft?.text ?? "";
+  useEffect(() => () => findingDrafts.leave(finding.id), [finding.id]);
   // 人工与自动两档都是已处置:划掉正文、给撤回动作。区别只在下面那行署名上。
   const autoDisposed = finding.disposition === "fixed";
   const resolved = findingDisposed(finding);
@@ -394,11 +399,12 @@ export function FindingRow({
   }, [collapsed]);
   const dispose = useMutation({
     mutationFn: disposeRequest,
+    onMutate: ({ id }) => findingDrafts.sending(id),
+    onError: (error, { id }) => findingDrafts.failed(id, error.message),
     onSuccess: (_result, { id, disposition }) => {
       onDisposed?.(id, disposition);
       setCollapsed((count) => count + 1);
-      setComposing(false);
-      setNote("");
+      findingDrafts.drop(id);
       // 评审记录列表的行上带阶段汇总三个数,阶段页另读阶段汇总与打开的那一轮,处置改
       // 的是同一批行。
       for (const key of [
@@ -411,6 +417,11 @@ export function FindingRow({
       }
     },
   });
+
+  // 确认那一步的失败跟着草稿走;撤回没有草稿,看这一次请求自己。
+  const failure =
+    draft?.error ??
+    (dispose.isError && dispose.variables.disposition === "unresolved" ? dispose.error.message : null);
 
   return (
     // 宽卡(阶段列表)正文与元信息左右分栏:正文行宽封在 56rem,右边那半张卡原来是空的,
@@ -542,7 +553,7 @@ export function FindingRow({
                   size="1"
                   rows={2}
                   value={note}
-                  onChange={(event) => setNote(event.target.value)}
+                  onChange={(event) => findingDrafts.write(finding.id, event.target.value)}
                   maxLength={500}
                   placeholder="只写为什么不用改（可选，只存面板）；代码已改的留给下一轮评审自动处置"
                   aria-label="无需处理的原因"
@@ -554,18 +565,18 @@ export function FindingRow({
                     <Button
                       variant="solid"
                       size={{ initial: "3", sm: "1" }}
-                      disabled={dispose.isPending}
+                      disabled={draft.sending}
                       onClick={() => dispose.mutate({ id: finding.id, disposition: "resolved", note })}
                       aria-label={`确认将 ${finding.file}:${finding.line} 的 Finding 标记为无需处理`}
                     >
-                      {dispose.isPending ? "确认中…" : "确认无需处理"}
+                      {draft.sending ? "确认中…" : "确认无需处理"}
                     </Button>
                     <Button
                       variant="ghost"
                       color="gray"
                       size={{ initial: "3", sm: "1" }}
                       highContrast
-                      onClick={() => { setComposing(false); setNote(""); setCollapsed((count) => count + 1); }}
+                      onClick={() => { findingDrafts.drop(finding.id); setCollapsed((count) => count + 1); }}
                       aria-label={`取消标记 ${finding.file}:${finding.line} 的 Finding 为无需处理`}
                     >
                       取消
@@ -595,7 +606,7 @@ export function FindingRow({
                           color="gray"
                           size={{ initial: "3", sm: "1" }}
                           highContrast
-                          onClick={() => setComposing(true)}
+                          onClick={() => findingDrafts.open(finding.id)}
                           aria-label={`将 ${finding.file}:${finding.line} 的 Finding 标记为无需处理`}
                         >
                           无需处理
@@ -620,11 +631,11 @@ export function FindingRow({
             </div>
           )}
 
-          {dispose.isError ? (
+          {failure === null ? null : (
             <p role="alert" className="text-sm break-words text-danger">
-              {(dispose.error as Error).message}
+              {failure}
             </p>
-          ) : null}
+          )}
         </div>
       </div>
     </div>
