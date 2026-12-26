@@ -1147,6 +1147,27 @@ function RoundIcon({ entry }: { entry: StageTimelineEntry }) {
   );
 }
 
+const TABBABLE =
+  "a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])";
+
+/**
+ * 焦点在正文区本身时按 Tab 去哪:从眼前往下的第一个控件,下面没有了回到头部。浏览器自己会去
+ * 正文区里的第一个,同文件有好几条 Finding 时它可能在几万行之上,一按就从当前这条跳走。
+ */
+function tabFromBody(event: React.KeyboardEvent<HTMLDivElement>): void {
+  const body = event.currentTarget;
+  if (event.key !== "Tab" || event.shiftKey || event.target !== body) return;
+  const visibleTop = body.getBoundingClientRect().top;
+  const next =
+    [...body.querySelectorAll<HTMLElement>(TABBABLE)].find(
+      (element) =>
+        element.getClientRects().length > 0 && element.getBoundingClientRect().top >= visibleTop,
+    ) ?? body.closest("[role=dialog]")?.querySelector<HTMLElement>(TABBABLE);
+  if (next == null) return;
+  event.preventDefault();
+  next.focus();
+}
+
 /**
  * 阶段页唯一的下钻表面(issue #189):桌面从右侧滑入、固定宽度、内部独立滚动,窄视口
  * 从底部升起并保留阶段上下文。Esc、遮罩与关闭按钮三种关法都由 Radix 的对话框原语给,焦点回到触发它的
@@ -1160,6 +1181,7 @@ function StageDrawer({
   pending = false,
   onClose,
   onCloseAutoFocus,
+  bodyRef,
   children,
 }: {
   title: string;
@@ -1171,6 +1193,8 @@ function StageDrawer({
   pending?: boolean;
   onClose: () => void;
   onCloseAutoFocus: (event: { preventDefault: () => void }) => void;
+  /** 正文滚动区:焦点平时停在它上面,翻页键才滚得动。 */
+  bodyRef: React.RefObject<HTMLDivElement | null>;
   children: React.ReactNode;
 }) {
   const [portalHost, setPortalHost] = useState<HTMLElement | null>(null);
@@ -1190,11 +1214,24 @@ function StageDrawer({
         <Dialog.Overlay className="fixed inset-0 z-40 bg-scrim" />
         <Dialog.Content
           aria-describedby={undefined}
-          // 打开时焦点落在浮层本身:默认落到第一个可聚焦元素(「下一条 Finding」),每次开
-          // 侧滑都会把它的 Tooltip 顶出来、键上挂一圈焦点环。
+          // 打开时焦点落在正文滚动区:默认落到第一个可聚焦元素(「下一条 Finding」),每次开
+          // 侧滑都会把它的 Tooltip 顶出来、键上挂一圈焦点环;停在浮层本身则翻页键滚不动。
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            (event.currentTarget as HTMLElement).focus();
+            bodyRef.current?.focus({ preventScroll: true });
+          }}
+          // 之后落到浮层本身的(持有焦点的控件被卸载、占位换成内容)同样转过去。点头部的字时等
+          // 松手再转:按下那一刻就转走,拖选标题与路径的选区会被清掉。
+          onFocus={(event) => {
+            const drawer = event.currentTarget;
+            if (event.target === drawer && !drawer.matches(":active")) {
+              bodyRef.current?.focus({ preventScroll: true });
+            }
+          }}
+          onClick={(event) => {
+            if (document.activeElement === event.currentTarget) {
+              bodyRef.current?.focus({ preventScroll: true });
+            }
           }}
           onCloseAutoFocus={onCloseAutoFocus}
           style={{ backdropFilter: "var(--v8-drawer-blur)" }}
@@ -1225,11 +1262,23 @@ function StageDrawer({
             </div>
             {headline}
           </div>
-          <div
-            key={pending ? "pending" : "ready"}
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-5 sm:py-4 md:pb-4"
-          >
-            {children}
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              key={pending ? "pending" : "ready"}
+              ref={bodyRef}
+              tabIndex={-1}
+              role="group"
+              aria-label="正文"
+              onKeyDown={tabFromBody}
+              className="peer min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] outline-none sm:px-5 sm:py-4 md:pb-4"
+            >
+              {children}
+            </div>
+            {/* 正文区有键盘焦点时的记号:只亮头部下沿这一道,整圈焦点环会把一整屏代码框起来。 */}
+            <span
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 top-0 h-0.5 bg-ring opacity-0 peer-focus-visible:opacity-100"
+            />
           </div>
         </Dialog.Content>
       </Dialog.Portal>
@@ -1293,6 +1342,7 @@ function FindingDrawer({
     return (entry: StageFinding) => briefContextOf(entry, headOf);
   }, [timeline]);
 
+  const bodyRef = useRef<HTMLDivElement>(null);
   const found = order.indexOf(findingId);
   if (found !== -1) lastIndex.current = found;
   const prevId = order[(found === -1 ? lastIndex.current : found) - 1];
@@ -1306,15 +1356,25 @@ function FindingDrawer({
       const id = event.key === "j" ? nextId : event.key === "k" ? prevId : undefined;
       if (id === undefined) return;
       event.preventDefault();
+      // 焦点可能还在「下一条」那颗键上:换条之后接着按翻页键要滚得动。
+      bodyRef.current?.focus({ preventScroll: true });
       onNavigate(id);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [prevId, nextId, onNavigate]);
 
+  // 鼠标点的把焦点还给正文区,接着按翻页键才滚得动;键盘按的留在键上,好连着按(`detail` 为 0)。
+  const step = (event: React.MouseEvent, id: number | undefined): void => {
+    if (id === undefined) return;
+    if (event.detail > 0) bodyRef.current?.focus({ preventScroll: true });
+    onNavigate(id);
+  };
+
   return (
     <StageDrawer
       title="代码差异"
+      bodyRef={bodyRef}
       pending={summary.isPending}
       actions={
         // 读取中也摆着(两颗都禁用):读到才出现的话,标题行会跟着长高变宽。
@@ -1330,7 +1390,7 @@ function FindingDrawer({
                 color="gray"
                 size="2"
                 disabled={prevId === undefined}
-                onClick={() => prevId !== undefined && onNavigate(prevId)}
+                onClick={(event) => step(event, prevId)}
                 aria-label="上一条 Finding"
                 aria-keyshortcuts="K"
               >
@@ -1343,7 +1403,7 @@ function FindingDrawer({
                 color="gray"
                 size="2"
                 disabled={nextId === undefined}
-                onClick={() => nextId !== undefined && onNavigate(nextId)}
+                onClick={(event) => step(event, nextId)}
                 aria-label="下一条 Finding"
                 aria-keyshortcuts="J"
               >
@@ -1427,6 +1487,7 @@ function RoundDrawer({
   onClose: () => void;
   onCloseAutoFocus: (event: { preventDefault: () => void }) => void;
 }) {
+  const bodyRef = useRef<HTMLDivElement>(null);
   // 只为拿 Forge 基址,好把这一轮指回它的 pull request。与壳共用同一份会话缓存。
   const session = useQuery({ queryKey: ["session"], queryFn: loadPanelSession });
   const run = useQuery({
@@ -1443,6 +1504,7 @@ function RoundDrawer({
   return (
     <StageDrawer
       title="审查轨迹"
+      bodyRef={bodyRef}
       {...(run.isError ? {} : { headline: <RunHeadline run={run.data?.run} entry={entry} /> })}
       onClose={onClose}
       onCloseAutoFocus={onCloseAutoFocus}
