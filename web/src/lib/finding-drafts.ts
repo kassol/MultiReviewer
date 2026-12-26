@@ -42,9 +42,21 @@ export function createFindingDrafts() {
       notify();
     },
     write: (id: number, text: string): void => change(id, { text }),
-    sending: (id: number): void => change(id, { sending: true, error: null }),
-    failed: (id: number, error: string): void => change(id, { sending: false, error }),
-    /** 取消,或提交成功。 */
+    /**
+     * 一次处置请求走到了哪一步。只有「确认无需处理」动草稿:撤回时可能还留着一份(这期间被别人
+     * 处置了),撤回之后它要照原样展开着。
+     */
+    request: (
+      id: number,
+      disposition: "resolved" | "unresolved",
+      step: "sending" | "succeeded" | Error,
+    ): void => {
+      if (disposition !== "resolved") return;
+      if (step === "sending") change(id, { sending: true, error: null });
+      else if (step === "succeeded") drop(id);
+      else change(id, { sending: false, error: step.message });
+    },
+    /** 取消。 */
     drop,
     /** 卡片离开页面:一个字没写的收起来,回来时不用再点一次取消。 */
     leave: (id: number): void => {

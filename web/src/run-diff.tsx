@@ -343,6 +343,12 @@ function CopyFindingBrief({
   );
 }
 
+/** 焦点不在任何控件上:掉到了 body,或停在浮层容器本身。 */
+function focusLost(): boolean {
+  const active = document.activeElement;
+  return active === null || active === document.body || active.matches("[role=dialog]");
+}
+
 /**
  * 一条 Finding 的卡片:正文、严重度、类别、文件与行、跳到 Forge 看原版的链接,加上
  * 行内处置。它挂在 diff 的对应行下面,fallback 那一批则单独成段;阶段汇总把同一张
@@ -397,14 +403,42 @@ export function FindingRow({
       button.focus({ preventScroll: true });
     }
   }, [collapsed]);
+  /*
+   * 填原因那一段是这张卡上的动作展开的才聚焦输入框;因草稿还在而重新挂载的不抢焦点。触屏不聚焦:
+   * 软键盘会盖住内容。撤回之后展开的(留着一份草稿),焦点还在原来那颗键上才接过来——那颗键此刻
+   * 变成了「取消」,再按一次回车草稿就没了。
+   */
+  const noteInput = useRef<HTMLTextAreaElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const expandedBy = useRef<"open" | "undo" | null>(null);
+  useLayoutEffect(() => {
+    if (!composing) return;
+    const by = expandedBy.current;
+    expandedBy.current = null;
+    if (by === null || window.matchMedia("(pointer: coarse)").matches) return;
+    if (by === "open" || focusLost() || document.activeElement === cancelButton.current) {
+      noteInput.current?.focus({ preventScroll: true });
+    }
+  }, [composing]);
+  // 等结果时按过的那颗键是禁用的,焦点掉到 body:失败之后还给它,人已经放到别处的不抢。
+  const confirmButton = useRef<HTMLButtonElement>(null);
+  const [failures, setFailures] = useState(0);
+  useEffect(() => {
+    if (failures === 0 || !focusLost()) return;
+    (confirmButton.current ?? disposeButton.current)?.focus({ preventScroll: true });
+  }, [failures]);
   const dispose = useMutation({
     mutationFn: disposeRequest,
-    onMutate: ({ id }) => findingDrafts.sending(id),
-    onError: (error, { id }) => findingDrafts.failed(id, error.message),
+    onMutate: ({ id, disposition }) => findingDrafts.request(id, disposition, "sending"),
+    onError: (error, { id, disposition }) => {
+      findingDrafts.request(id, disposition, error);
+      setFailures((count) => count + 1);
+    },
     onSuccess: (_result, { id, disposition }) => {
       onDisposed?.(id, disposition);
       setCollapsed((count) => count + 1);
-      findingDrafts.drop(id);
+      if (disposition === "unresolved") expandedBy.current = "undo";
+      findingDrafts.request(id, disposition, "succeeded");
       // 评审记录列表的行上带阶段汇总三个数,阶段页另读阶段汇总与打开的那一轮,处置改
       // 的是同一批行。
       for (const key of [
@@ -550,6 +584,7 @@ export function FindingRow({
               {canDispose && composing ? (
                 // 多行框:右栏只有三分之一张卡宽,单行框里这句提示读到一半就被截掉。
                 <TextArea
+                  ref={noteInput}
                   size="1"
                   rows={2}
                   value={draft.text}
@@ -563,6 +598,7 @@ export function FindingRow({
                 {canDispose && composing ? (
                   <>
                     <Button
+                      ref={confirmButton}
                       variant="solid"
                       size={{ initial: "3", sm: "1" }}
                       disabled={draft.sending}
@@ -572,6 +608,7 @@ export function FindingRow({
                       {draft.sending ? "确认中…" : "确认无需处理"}
                     </Button>
                     <Button
+                      ref={cancelButton}
                       variant="ghost"
                       color="gray"
                       size={{ initial: "3", sm: "1" }}
@@ -606,7 +643,7 @@ export function FindingRow({
                           color="gray"
                           size={{ initial: "3", sm: "1" }}
                           highContrast
-                          onClick={() => findingDrafts.open(finding.id)}
+                          onClick={() => { expandedBy.current = "open"; findingDrafts.open(finding.id); }}
                           aria-label={`将 ${finding.file}:${finding.line} 的 Finding 标记为无需处理`}
                         >
                           无需处理

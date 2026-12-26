@@ -32,18 +32,18 @@ test("提交途中换条:失败时文字与原因都在,重新提交先清掉原
   const drafts = createFindingDrafts();
   drafts.open(1);
   drafts.write(1, "字");
-  drafts.sending(1);
+  drafts.request(1, "resolved", "sending");
   drafts.leave(1);
-  drafts.failed(1, "网关超时");
+  drafts.request(1, "resolved", new Error("网关超时"));
   assert.deepEqual(drafts.read(1), { text: "字", sending: false, error: "网关超时" });
-  drafts.sending(1);
+  drafts.request(1, "resolved", "sending");
   assert.deepEqual(drafts.read(1), { text: "字", sending: true, error: null });
 });
 
 test("没写原因就提交,途中换条也留着等结果", () => {
   const drafts = createFindingDrafts();
   drafts.open(1);
-  drafts.sending(1);
+  drafts.request(1, "resolved", "sending");
   drafts.leave(1);
   assert.equal(drafts.read(1)?.sending, true);
 });
@@ -53,12 +53,12 @@ test("取消或登出之后才到的失败不让草稿再冒出来", () => {
   for (const id of [1, 2]) {
     drafts.open(id);
     drafts.write(id, "字");
-    drafts.sending(id);
+    drafts.request(id, "resolved", "sending");
   }
   drafts.drop(1);
   drafts.clear();
-  drafts.failed(1, "网关超时");
-  drafts.failed(2, "网关超时");
+  drafts.request(1, "resolved", new Error("网关超时"));
+  drafts.request(2, "resolved", new Error("网关超时"));
   assert.equal(drafts.read(1), undefined);
   assert.equal(drafts.read(2), undefined);
 });
@@ -79,4 +79,24 @@ test("改一条时别的那些引用不变,没有变化不通知", () => {
   unsubscribe();
   drafts.write(1, "字字");
   assert.equal(notified, 1);
+});
+
+test("确认成功即清掉", () => {
+  const drafts = createFindingDrafts();
+  drafts.open(1);
+  drafts.write(1, "字");
+  drafts.request(1, "resolved", "sending");
+  drafts.request(1, "resolved", "succeeded");
+  assert.equal(drafts.read(1), undefined);
+});
+
+test("撤回的进行中、失败与成功都不动草稿", () => {
+  const drafts = createFindingDrafts();
+  drafts.open(1);
+  drafts.write(1, "字");
+  const before = drafts.read(1);
+  for (const step of ["sending", new Error("网关超时"), "succeeded"] as const) {
+    drafts.request(1, "unresolved", step);
+    assert.equal(drafts.read(1), before);
+  }
 });
