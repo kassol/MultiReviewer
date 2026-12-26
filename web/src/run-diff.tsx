@@ -378,12 +378,12 @@ export function FindingRow({
   const queryClient = useQueryClient();
   // 填到一半的原因不放在这张卡自己的状态里:侧滑里换条会把它卸载(`lib/finding-drafts.ts`)。
   const draft = useSyncExternalStore(findingDrafts.subscribe, () => findingDrafts.read(finding.id));
-  const composing = draft !== undefined;
-  const note = draft?.text ?? "";
   useEffect(() => () => findingDrafts.leave(finding.id), [finding.id]);
   // 人工与自动两档都是已处置:划掉正文、给撤回动作。区别只在下面那行署名上。
   const autoDisposed = finding.disposition === "fixed";
   const resolved = findingDisposed(finding);
+  // 草稿留着的这段时间里别人可能已经处置了它:那时只给撤回,再确认一次会盖掉人家的处置。
+  const composing = draft !== undefined && !resolved;
   /*
    * 确认与取消那两颗键随填原因那一段一起消失,焦点会掉到 body(侧滑里是掉到浮层容器):收起
    * 之后还给「无需处理 / 撤回」那一颗。焦点此刻已经在别处的不抢。
@@ -420,7 +420,7 @@ export function FindingRow({
 
   // 确认那一步的失败跟着草稿走;撤回没有草稿,看这一次请求自己。
   const failure =
-    draft?.error ??
+    (composing ? draft.error : null) ??
     (dispose.isError && dispose.variables.disposition === "unresolved" ? dispose.error.message : null);
 
   return (
@@ -552,7 +552,7 @@ export function FindingRow({
                 <TextArea
                   size="1"
                   rows={2}
-                  value={note}
+                  value={draft.text}
                   onChange={(event) => findingDrafts.write(finding.id, event.target.value)}
                   maxLength={500}
                   placeholder="只写为什么不用改（可选，只存面板）；代码已改的留给下一轮评审自动处置"
@@ -566,7 +566,7 @@ export function FindingRow({
                       variant="solid"
                       size={{ initial: "3", sm: "1" }}
                       disabled={draft.sending}
-                      onClick={() => dispose.mutate({ id: finding.id, disposition: "resolved", note })}
+                      onClick={() => dispose.mutate({ id: finding.id, disposition: "resolved", note: draft.text })}
                       aria-label={`确认将 ${finding.file}:${finding.line} 的 Finding 标记为无需处理`}
                     >
                       {draft.sending ? "确认中…" : "确认无需处理"}
@@ -594,7 +594,7 @@ export function FindingRow({
                           size={{ initial: "3", sm: "1" }}
                           highContrast
                           disabled={dispose.isPending}
-                          onClick={() => dispose.mutate({ id: finding.id, disposition: "unresolved", note })}
+                          onClick={() => dispose.mutate({ id: finding.id, disposition: "unresolved", note: "" })}
                           aria-label={`撤回 ${finding.file}:${finding.line} 的 Finding 的无需处理标记`}
                         >
                           撤回「无需处理」
