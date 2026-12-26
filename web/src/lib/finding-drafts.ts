@@ -44,14 +44,17 @@ export function createFindingDrafts() {
     write: (id: number, text: string): void => change(id, { text }),
     /**
      * 一次处置请求走到了哪一步。只有「确认无需处理」动草稿:撤回时可能还留着一份(这期间被别人
-     * 处置了),撤回之后它要照原样展开着。
+     * 处置了),撤回之后它要照原样展开着,只是上一次确认失败的原因已经过时,不再显示。
      */
     request: (
       id: number,
       disposition: "resolved" | "unresolved",
       step: "sending" | "succeeded" | Error,
     ): void => {
-      if (disposition !== "resolved") return;
+      if (disposition !== "resolved") {
+        if (step === "succeeded" && drafts.get(id)?.error != null) change(id, { error: null });
+        return;
+      }
       if (step === "sending") change(id, { sending: true, error: null });
       else if (step === "succeeded") drop(id);
       else change(id, { sending: false, error: step.message });

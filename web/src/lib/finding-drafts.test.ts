@@ -90,6 +90,17 @@ test("确认成功即清掉", () => {
   assert.equal(drafts.read(1), undefined);
 });
 
+test("撤回成功后不再显示上一次确认失败的原因,文字留着", () => {
+  const drafts = createFindingDrafts();
+  drafts.open(1);
+  drafts.write(1, "字");
+  drafts.request(1, "resolved", new Error("网关超时"));
+  drafts.request(1, "unresolved", "sending");
+  assert.equal(drafts.read(1)?.error, "网关超时");
+  drafts.request(1, "unresolved", "succeeded");
+  assert.deepEqual(drafts.read(1), { text: "字", sending: false, error: null });
+});
+
 test("撤回的进行中、失败与成功都不动草稿", () => {
   const drafts = createFindingDrafts();
   drafts.open(1);
