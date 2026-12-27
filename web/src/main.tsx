@@ -204,9 +204,10 @@ function Shell() {
   // 剩余空间里(min-h-0),它的 h-full 才有定值可撑。别的页面照旧由 main 随内容长高、
   // 整体在 #panel-main-scroll 里滚——对它们加 min-h-0 会让 sticky 的 Tab 栏跟着滚走。
   const fillsViewport = /^\/products\/\d+\/sessions\/\d+$/.test(pathname);
-  // 模型服务的模型 tab 只在 lg 起占满视口:清单在卡内滚。窄屏它上面的东西太多,仍随整页滚。
+  // 评审记录(首页)与模型服务的模型 tab 只在 lg 起占满视口:列表在自己那一格里滚,筛选一直
+  // 看得见。窄屏它们上面的东西太多,仍随整页滚。
   // 槽位照留:同一个服务的另外两个 tab 是整页滚的,切 tab 时内容不该横跳一个槽宽。
-  const fillsViewportLg = /^\/credentials\/[^/]+\/models$/.test(pathname);
+  const fillsViewportLg = pathname === "/" || /^\/credentials\/[^/]+\/models$/.test(pathname);
 
   useEffect(() => {
     const page = pathname.startsWith("/stages")
@@ -217,8 +218,7 @@ function Shell() {
 
   /*
    * 换一级页面时外壳滚回顶部。滚动容器是常驻的,不重置的话上一页滚到哪、下一页就从哪
-   * 开始;评审记录页的列表自己滚且不把滚轮让给外层(overscroll-contain),从滚过的阶段
-   * 页点回来,被顶出视口的那一截就再也够不着。同一级之内(详情 Tab、会话)不动。
+   * 开始。同一级之内(详情 Tab、会话)不动。
    */
   const section = pathname.split("/")[1] ?? "";
   useEffect(() => {

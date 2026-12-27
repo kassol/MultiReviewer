@@ -475,7 +475,7 @@ export function ProductsPage({
           busy={busy}
           onFeedback={setFeedback}
           onPending={setRailBusy}
-          className="lg:sticky lg:top-[var(--v8-top-chrome)] lg:max-h-[calc(100vh_-_var(--v8-top-chrome)_-_40px)] lg:self-start lg:overflow-y-auto lg:overscroll-y-contain"
+          className="lg:sticky lg:top-[var(--v8-top-chrome)] lg:max-h-[calc(100vh_-_var(--v8-top-chrome)_-_40px)] lg:self-start lg:overflow-y-auto"
         />
         <div
           className={cn(

@@ -13,6 +13,7 @@ import { StatusBadge, type StatusTone } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { stageAlertDetail, stageAlertText } from "@/lib/stage-alert";
 import { localClock, localDay } from "@/lib/time";
+import { useMediaQuery } from "@/lib/use-media-query";
 
 /*
  * 评审记录那一行的契约与服务端投影是同一个符号(issue #426),沿用 `StageItem` 这个
@@ -321,7 +322,7 @@ function RepoSidebar({
     <aside
       aria-label="仓库"
       aria-busy={isPending}
-      className="flex w-[264px] shrink-0 flex-col gap-2.5 overflow-y-auto overscroll-y-contain max-lg:hidden"
+      className="flex w-[264px] shrink-0 flex-col gap-2.5 overflow-y-auto max-lg:hidden"
     >
       <div className="flex min-h-8 items-center justify-between gap-2 pl-1">
         <h2 className="text-md font-semibold text-text-secondary">
@@ -562,7 +563,8 @@ export function RunsPage({
   // 发起、重跑与行操作的结果都落在页头下面这一条提示里(issue #177、#195)。
   const [feedback, setFeedback] = useState<{ text: string; isError: boolean } | null>(null);
 
-  // 滚到底部附近自动加载下一页。
+  // 滚到底部附近自动加载下一页。lg 起列表自己滚,窄屏随外壳整页滚,观察的根跟着换。
+  const listScrolls = useMediaQuery("(width >= 64rem)");
   const sentinel = useRef<HTMLDivElement>(null);
   const listViewport = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -576,10 +578,13 @@ export function RunsPage({
       ) {
         void stages.fetchNextPage();
       }
-    }, { root: listViewport.current, rootMargin: "0px 0px 160px 0px" });
+    }, {
+      root: listScrolls ? listViewport.current : document.getElementById("panel-main-scroll"),
+      rootMargin: "0px 0px 160px 0px",
+    });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [stages.fetchNextPage, stages.hasNextPage, stages.isFetchingNextPage]);
+  }, [listScrolls, stages.fetchNextPage, stages.hasNextPage, stages.isFetchingNextPage]);
 
   const flat = stages.data?.pages.flatMap((page) => page.stages) ?? [];
   const unfiltered = filter.status === "all" && filter.source === "all";
@@ -738,7 +743,7 @@ export function RunsPage({
 
               <div
                 ref={listViewport}
-                className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain"
+                className="flex-1 lg:min-h-0 lg:overflow-y-auto"
                 aria-busy={stages.isPending || stages.isFetchingNextPage}
                 aria-label="评审记录列表"
               >
