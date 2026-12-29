@@ -156,6 +156,12 @@ test("统计 API:折叠后的矩阵、默认窗口与库体量", async () => {
     findings: [],
   });
 
+  // 请求前后各问一次:autovacuum 随时会给库添几页,单问一次与接口那一次未必相等。
+  const databaseBytes = (): Promise<number> =>
+    withTestDb(h.db.url, async (sql) =>
+      Number((await sql("SELECT pg_database_size(current_database()) AS bytes"))[0]!["bytes"]),
+    );
+  const bytesBefore = await databaseBytes();
   const response = await h.api(
     "GET",
     "/stats?from=2000-01-01T00:00:00.000Z&to=2999-01-01T00:00:00.000Z",
@@ -195,10 +201,12 @@ test("统计 API:折叠后的矩阵、默认窗口与库体量", async () => {
   });
 
   // 库体量与 PostgreSQL 自己报的一致;行数与刚种进去的数据对得上。
-  const dbBytes = await withTestDb(h.db.url, async (sql) =>
-    Number((await sql("SELECT pg_database_size(current_database()) AS bytes"))[0]!["bytes"]),
+  const { fileBytes } = body.database;
+  const bytesAfter = await databaseBytes();
+  assert.ok(
+    fileBytes >= bytesBefore && fileBytes <= bytesAfter,
+    `接口给的是 ${fileBytes},库自己前后报的是 ${bytesBefore} 与 ${bytesAfter}`,
   );
-  assert.equal(body.database.fileBytes, dbBytes);
   const rows = new Map(body.database.tables.map((table) => [table.name, table.rows]));
   assert.equal(rows.get("finding"), 2);
   assert.equal(rows.get("review_run"), 2);
