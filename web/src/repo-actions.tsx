@@ -1102,8 +1102,16 @@ function ConfigureDialogContent({
                     <p className="mt-1.5 text-danger">至少填一条分支，或改回“所有分支”。</p>
                   ) : null}
                   {unknownAutoBranches.length === 0 ? null : (
-                    <p className="mt-1.5 wrap-anywhere text-warning">
-                      仓库里目前没有这些分支：{unknownAutoBranches.join("、")}。请核对拼写，每行只写一条；分支建好后生效。
+                    <p className="mt-1.5 text-warning">
+                      仓库里目前没有这些分支：
+                      {/* 一条一块:浏览器会在「-」后面折行,名字断成两截就不好核对拼写。标点跟着
+                          名字走,不会掉到行首。 */}
+                      {unknownAutoBranches.map((branch, index) => (
+                        <span key={branch} className="inline-block max-w-full wrap-anywhere">
+                          {branch}{index === unknownAutoBranches.length - 1 ? "。" : "、"}
+                        </span>
+                      ))}
+                      请核对拼写，每行只写一条；分支建好后生效。
                     </p>
                   )}
                   {branches.isError ? (

@@ -139,7 +139,7 @@ function StageCounts({ stage }: { stage: StageItem }) {
           </span>
         );
       })}
-      <span className="col-span-full flex items-center gap-2 text-base tabular-nums text-text-muted sm:hidden">
+      <span className="order-2 col-span-full flex items-center gap-2 text-base tabular-nums text-text-muted sm:hidden">
         {COUNT_COLUMNS.map(([key, label], index) => (
           <span key={key} className="contents">
             {index === 0 ? null : <span aria-hidden>·</span>}
@@ -784,12 +784,14 @@ export function RunsPage({
                             search={carried}
                             className={`group grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 px-4 py-3 ${index === 0 ? "" : "border-t border-line"} ${ROW_GRID}`}
                           >
-                            <span className="flex min-w-0 flex-col gap-0.5">
-                              <span className="break-words text-lg font-semibold">
+                            {/* 手机上这一层化掉:标题与状态徽章同一行,小字在它们下面独占整行——挤在徽章
+                                左边那一格里,带上创建人就折成两行。 */}
+                            <span className="flex min-w-0 flex-col gap-0.5 max-sm:contents">
+                              <span className="min-w-0 break-words text-lg font-semibold">
                                 {stageLabel(stage)}
                               </span>
                               {/* 警示徽章跟着这行小字一起折行,gap-y 因此不能省:窄屏上它必折。 */}
-                              <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-base font-normal text-text-muted">
+                              <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-base font-normal text-text-muted max-sm:order-1 max-sm:col-span-full">
                                 <span className="tabular-nums">{stageRef(stage)}</span>
                                 <span aria-hidden>·</span>
                                 {stage.creator === null ? null : (
