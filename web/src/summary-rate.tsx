@@ -94,7 +94,7 @@ export function SummaryRate() {
     >
       <b className="font-mono text-base font-semibold tabular-nums">{percent(all)}%</b>
       <span className="text-xs text-text-muted">
-        近 30 天处置率 {all.resolved}/{all.total}
+        全部仓库近 30 天处置率 {all.resolved}/{all.total}
       </span>
     </Link>
   );

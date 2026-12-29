@@ -54,6 +54,7 @@ import {
 import { RepoRules } from "./repo-rules.tsx";
 import { clearPanelSession } from "./session.ts";
 import { StageFilterBar } from "./stage-filter-bar.tsx";
+import { SummaryRate } from "./summary-rate.tsx";
 
 export type { RunItem, UsageSummary };
 
@@ -513,6 +514,8 @@ export function RunsPage({
 
   // 滚到底部附近自动加载下一页。lg 起列表自己滚,窄屏随外壳整页滚,观察的根跟着换。
   const listScrolls = useMediaQuery("(width >= 64rem)");
+  // 总处置率不在手机上显示。
+  const showRate = useMediaQuery("(width >= 40rem)");
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const target = sentinel.current;
@@ -649,13 +652,15 @@ export function RunsPage({
                     </>
                   )}
                 </h2>
+                {/* 左栏那一行也写着最近活动,`xl` 以下让位给总处置率。 */}
                 {selectedRow === undefined ? null : (
-                  <span className="text-base text-text-muted max-lg:hidden">
+                  <span className="text-base text-text-muted max-xl:hidden">
                     {repoActivityLabel(selectedRow)}
                   </span>
                 )}
+                {showRate ? <div className="shrink-0 lg:ml-auto"><SummaryRate /></div> : null}
                 {selected !== null && (selectedRow !== undefined || canCreate || canRerun) ? (
-                  <div className="flex flex-wrap items-center gap-2 lg:ml-auto">
+                  <div className="flex flex-wrap items-center gap-2 sm:max-lg:ml-auto">
                     {/* 知识集登录加仓库分配即可看(ADR 0019),按钮不跟着写权限出现;
                         弹窗里的写动作按 `knowledge:write` 出现(issue #203)。 */}
                     {selectedRow === undefined ? null : (

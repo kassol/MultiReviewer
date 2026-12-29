@@ -24,8 +24,6 @@ import {
 } from "@/lib/stage-list-filters";
 import { useMediaQuery } from "@/lib/use-media-query";
 
-import { SummaryRate } from "./summary-rate.tsx";
-
 const CONTROL_SIZE = { initial: "3", sm: "1" } as const;
 
 const STATUS_OPTIONS = [
@@ -267,7 +265,6 @@ export function StageFilterBar({
         >
           恢复默认
         </Button>
-        <div className="ml-auto shrink-0"><SummaryRate /></div>
       </div>
     );
   }
