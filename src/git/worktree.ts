@@ -44,6 +44,10 @@ function gitFailure(error: unknown, args: readonly string[]): Error {
     const limit = `git 输出超过 ${MAX_BUFFER / 1024 / 1024} MB 上限`;
     return new Error(args.includes("diff") ? `差异过大,${limit}` : limit);
   }
+  // merge-base 找不到共同祖先时退出码是 1,一个字都不输出。
+  if (args[0] === "merge-base" && (error as { code?: unknown }).code === 1) {
+    return new Error("目标分支与源分支没有共同祖先,算不出差异");
+  }
   const message = error instanceof Error ? error.message : String(error);
   return new Error(message.replace(/(Authorization: Basic )\S+/gi, "$1***"));
 }

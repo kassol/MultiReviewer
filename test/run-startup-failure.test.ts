@@ -4,6 +4,7 @@
  * 日志,面板上看着像没有触发。
  */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -133,6 +134,29 @@ test("只复核而没有可复核的历史:不算失败,不留记录,眼睛照�
 
   assert.deepEqual(await store.listRuns({ limit: 1 }), []);
   assert.deepEqual([...h.forge.reactions], []);
+});
+
+test("两端没有共同祖先:失败原因说人话,不露 git 命令", async () => {
+  const h = await setup(cleanups);
+  const store = openStore(h.db.url);
+  const git = (...args: string[]): string =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+      cwd: h.repo.dir,
+      encoding: "utf8",
+    }).trim();
+  const orphan = git("commit-tree", `${h.repo.headSha}^{tree}`, "-m", "orphan");
+  git("branch", "orphan", orphan);
+  h.forge.pullRequest.headSha = orphan;
+
+  await assert.rejects(
+    runReview(EVENT, {
+      forge: h.forge.forge,
+      store,
+      cacheDir: h.cache.dir,
+      reviewers: [scriptedReviewer("model-a", [])],
+    }),
+    /^Error: 目标分支与源分支没有共同祖先,算不出差异$/,
+  );
 });
 
 test("差异超过读取上限:失败原因写明差异过大,变更文件数照记", async () => {
