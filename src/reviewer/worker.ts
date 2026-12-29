@@ -114,7 +114,7 @@ Write the title, description, impact and suggestion fields in Chinese. The revie
 
 ${NARRATION_PARAGRAPH}
 
-When the prompt lists findings reported earlier in this review stage, call review_prior_finding exactly once for every one of them that is still open, and never report one of them again through report_finding. A verdict exists only when it is given through review_prior_finding: a verdict written in prose does not exist. When one of them is still there but its code was rewritten or moved, give the verdict present together with position: the line it sits on now and the snippet of that line, copied verbatim from the read output. Give position only in that case, and when you give it, give both line and snippet — a position with either one missing or an empty snippet is an invalid call.`;
+When the prompt lists findings reported earlier in this review stage, call review_prior_finding exactly once for every one of them that is still open, and never report one of them again through report_finding. A verdict exists only when it is given through review_prior_finding: a verdict written in prose does not exist. When a verdict you already gave turns out to be wrong, call review_prior_finding again with the same id and the right verdict: the last call replaces the earlier one, and a correction written in prose changes nothing. When one of them is still there but its code was rewritten or moved, give the verdict present together with position: the line it sits on now and the snippet of that line, copied verbatim from the read output. Give position only in that case, and when you give it, give both line and snippet — a position with either one missing or an empty snippet is an invalid call.`;
 
 /**
  * 只复核那一轮的系统提示(issue #270)。与完整审查那份的差别只有一处语义:这一轮没有
@@ -137,7 +137,7 @@ ${EVIDENCE_PARAGRAPH}
 
 ${NARRATION_PARAGRAPH}
 
-Call review_prior_finding exactly once for every finding the prompt lists as still open — those verdicts are the whole output of this round. A verdict exists only when it is given through review_prior_finding: a verdict written in prose does not exist. Judge each one from the code you have read: present when the problem is still there, fixed when the change removed it, unclear when you cannot tell. When one of them is still there but its code was rewritten or moved, give the verdict present together with position: the line it sits on now and the snippet of that line, copied verbatim from the read output. Give position only in that case, and when you give it, give both line and snippet — a position with either one missing or an empty snippet is an invalid call. A position on a line this change does not touch is dropped and the finding stays on the line it has now; the verdict itself is kept.`;
+Call review_prior_finding exactly once for every finding the prompt lists as still open — those verdicts are the whole output of this round. A verdict exists only when it is given through review_prior_finding: a verdict written in prose does not exist. When a verdict you already gave turns out to be wrong, call review_prior_finding again with the same id and the right verdict: the last call replaces the earlier one, and a correction written in prose changes nothing. Judge each one from the code you have read: present when the problem is still there, fixed when the change removed it, unclear when you cannot tell. When one of them is still there but its code was rewritten or moved, give the verdict present together with position: the line it sits on now and the snippet of that line, copied verbatim from the read output. Give position only in that case, and when you give it, give both line and snippet — a position with either one missing or an empty snippet is an invalid call. A position on a line this change does not touch is dropped and the finding stays on the line it has now; the verdict itself is kept.`;
 
 /**
  * 枚举字段必须在自身的 `description` 里写明允许值。prototype 实测:仅用字面量联合
@@ -279,7 +279,7 @@ function historySection(history: readonly HistoryFinding[], verdictOnly: boolean
   if (open.length > 0) {
     sections.push(
       "",
-      `Still open — call ${REVIEW_PRIOR_FINDING_TOOL} exactly once for each of these ${open.length}, with its id and your verdict:`,
+      `Still open — call ${REVIEW_PRIOR_FINDING_TOOL} exactly once for each of these ${open.length}, with its id and your verdict. To correct one, call it again with the same id; the last call counts:`,
       "",
       ...open.map(openBlock),
     );
@@ -574,7 +574,7 @@ export function reviewPriorFindingTool(options: {
     name: REVIEW_PRIOR_FINDING_TOOL,
     label: "Review Prior Finding",
     description:
-      "Give your verdict on one finding reported earlier in this review stage: is it still present, fixed, or can you not tell? Give position only when the finding is still present and its code was rewritten or moved: the line it sits on now and the snippet of that line, copied verbatim from the read output. When you give position, give both line and snippet — a position with either one missing or an empty snippet is an invalid call. Leave position out otherwise; never report the finding again instead.",
+      "Give your verdict on one finding reported earlier in this review stage: is it still present, fixed, or can you not tell? Give position only when the finding is still present and its code was rewritten or moved: the line it sits on now and the snippet of that line, copied verbatim from the read output. When you give position, give both line and snippet — a position with either one missing or an empty snippet is an invalid call. Leave position out otherwise; never report the finding again instead. To correct a verdict you already gave, call this tool again with the same id: the last call replaces the earlier one.",
     parameters: verdictSchema,
     execute: async (id, params) => {
       const raw = params as {

@@ -702,6 +702,17 @@ test("只复核那一轮的系统提示只讲复核,不要求报出新 Finding",
   assert.match(SYSTEM_PROMPT, /Report each problem by calling the report_finding tool/);
 });
 
+test("两种模式都写明复核结论可以改口:同一条再调一次,以最后一次为准", () => {
+  // 线上 gpt-6.2-sol 误交「仍在」之后只在正文里更正(Run 229、293),以为每条只能提交一次。
+  for (const prompt of [SYSTEM_PROMPT, VERDICT_ONLY_SYSTEM_PROMPT]) {
+    assert.match(prompt, /call review_prior_finding again with the same id/);
+    assert.match(prompt, /the last call replaces the earlier one/);
+  }
+  for (const mode of ["full", "verdict-only"] as const) {
+    assert.match(reviewPrompt({ ...PROMPT_CONTEXT, mode }), /the last call counts/);
+  }
+});
+
 test("完整审查的 prompt 不受只复核措辞影响:不给 mode 与 mode: full 逐字一致", () => {
   const full = reviewPrompt(PROMPT_CONTEXT);
 

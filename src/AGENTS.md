@@ -362,6 +362,8 @@ store 没有 `close`,池由 `closeStorePools()` 关(服务退出一次、测试�
 
 ## 变更日志
 
+- 2026-12-29: **复核结论写明可以改口**。两份系统提示、历史段与 `review_prior_finding` 的工具说明各补一句:交错了就对同一条再调一次,以最后一次为准。服务端本来就按后一次算(`pi-reviewer.ts`),提示里只写了「exactly once」;线上 gpt-6.2-sol 误交「仍在」后只在正文里更正(Run 229 三条、Run 293 一条),已修好的问题因此被记成「已延续」。多个模型结论冲突时仍在优先,这条不变。
+
 - 2026-12-25: **阶段汇总少取行**(backlog #470)。复核结论不再逐行取回,改在 SQL 里按「轮次 × Finding」归并;合成数据(1,100 条 Finding、2.7 万行结论)上服务进程 CPU 省约 24%,响应逐字段不变。轮次轨迹试过直接拼接库里的 JSON 原文:带 gzip 时 CPU 只省 8%–10%,时间主要在 gzip 与 SQL 取回,不值得多一条读法,没有留。
 
 - 2026-12-25: **慢查询**。`stages.ts` 的列表计数由 `stageCountsById` 一条查询算完整页(原先每行跑一次 `stageSummary`),归格与阶段汇总共用 `stageCounts`;`dispositionStats` 的首报分类与 `runs.ts` 的 `latestPerIdentity` 去掉相关子查询。本机 5,200 条 Finding:列表 175→11 毫秒,处置率 401→26 毫秒,全仓库历史 Finding 1342→42 毫秒。新增 `test/stage-counts.test.ts` 逐阶段对账,并按执行计划断言不逐条回扫。

@@ -202,6 +202,37 @@ test("本来就给全的批次不续:请求数与没有这一票时相同,不带
   );
 });
 
+test("同一条复核两次以后一次为准:先判仍在带位置,改判已修后位置一并作废", async () => {
+  const { outcome, requests } = await reviewWithStub([
+    {
+      toolCalls: [
+        {
+          name: "review_prior_finding",
+          args: {
+            id: 11,
+            verdict: "present",
+            position: { line: 1, snippet: "export const a = 1;" },
+          },
+        },
+        verdict(12),
+      ],
+      usage: USAGE,
+    },
+    {
+      toolCall: { name: "review_prior_finding", args: { id: 11, verdict: "fixed" } },
+      usage: USAGE,
+    },
+    { text: "11 已更正为已修。", usage: USAGE },
+  ]);
+
+  assert.equal(outcome.failure, undefined, `Reviewer 失败: ${outcome.failure}`);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(outcome.verdicts, [
+    { findingId: 11, verdict: "fixed" },
+    { findingId: 12, verdict: "present" },
+  ]);
+});
+
 test("只有已处置历史(应给为 0)的批次不续", async () => {
   const { outcome, requests } = await reviewWithStub(
     [{ text: "没有要复核的。", usage: USAGE }],
