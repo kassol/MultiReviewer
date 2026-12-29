@@ -14,6 +14,7 @@ export type { StageRunAlert };
  * 另一档不能只写在 title 上(issue #374)。
  */
 export function stageAlertText(alert: StageRunAlert): string {
+  if (alert.notStarted) return "上一轮审查没有开始";
   const notRun = [alert.modelFailed ? "模型" : null, alert.batchFailed ? "批次" : null].filter(
     (part) => part !== null,
   );
@@ -26,6 +27,8 @@ export function stageAlertText(alert: StageRunAlert): string {
 
 /** 悬停看得到的整句:每一档各自说清后果,收尾失败那一档带上原因第一行。 */
 export function stageAlertDetail(alert: StageRunAlert): string {
+  // 原因自己就以「审查没有开始」开头,再套一句「没有正常收尾」反而说错了事。
+  if (alert.notStarted && alert.closingFailure !== null) return alert.closingFailure;
   return [
     alert.modelFailed ? "有模型整轮没跑成，这一轮少了它的结论。" : null,
     alert.batchFailed ? "有模型的部分批次没跑成，那几批文件上的历史这一轮少了它的复核。" : null,

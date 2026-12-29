@@ -541,6 +541,7 @@ test("阶段列表:最新一轮有批次没跑成,行上挂警示且说的是批
     modelFailed: false,
     batchFailed: true,
     closingFailure: null,
+    notStarted: false,
   });
 });
 
@@ -565,6 +566,7 @@ test("阶段列表:失败的那一批上没有历史时,批次没跑成由审查
     modelFailed: false,
     batchFailed: true,
     closingFailure: null,
+    notStarted: false,
   });
 });
 
@@ -583,6 +585,7 @@ test("阶段列表:最新一轮有模型整轮没跑成,行上挂警示且说的
     modelFailed: true,
     batchFailed: false,
     closingFailure: null,
+    notStarted: false,
   });
 });
 
@@ -606,6 +609,7 @@ test("阶段列表:最新一轮收尾失败,行上挂警示并带原因第一行
     modelFailed: false,
     batchFailed: false,
     closingFailure: "发布 review 失败:Gitea 回了 500",
+    notStarted: false,
   });
 });
 
@@ -632,6 +636,7 @@ test("阶段列表:三档同时出现时各自说得出,阶段详情那一行同
     modelFailed: true,
     batchFailed: true,
     closingFailure: "resolve 旧评论失败",
+    notStarted: false,
   };
 
   const body = await stages(h);

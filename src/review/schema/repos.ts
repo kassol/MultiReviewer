@@ -38,6 +38,8 @@ export const repo = pgTable("repo", {
   minReportSeverity: text("min_report_severity"),
   /** 默认分支(ADR 0033,issue #350),NULL 即跟随 Gitea 的默认分支。 */
   defaultBranch: text("default_branch"),
+  /** 自动评审分支(ADR 0038):目标分支的 glob 清单,NULL 即每条分支都自动评审。 */
+  autoReviewBranches: text("auto_review_branches").array(),
   /** 仓库配置的整块版本号(issue #302),从 0 起。 */
   settingsVersion: integer("settings_version").notNull().default(0),
 });
@@ -58,6 +60,10 @@ export const repoKey = pgTable(
   (t) => [primaryKey({ columns: [t.repoId, t.generation] })],
 );
 
+/**
+ * 不再读写(ADR 0038):自动评审不按 commit 判重。表先留着——上一版镜像还要写它,删掉就
+ * 回滚不了;下一次改 schema 时一并删除。
+ */
 export const webhookDelivery = pgTable(
   "webhook_delivery",
   {

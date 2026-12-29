@@ -7,7 +7,7 @@
  */
 import { matchesGlob } from "node:path";
 
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, isNotNull, isNull, lt, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { ReviewRunReviewerPin, ThinkingLevel } from "../../config.ts";
@@ -200,6 +200,7 @@ function failureExcerpt(raw: string | null): string | null {
 type RunsMethods = Pick<
   Store,
   | "startRun"
+  | "recordUnstartedRun"
   | "failInterruptedRuns"
   | "recordRunFailure"
   | "recordPendingPublish"
@@ -404,6 +405,34 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
       });
     },
 
+    async recordUnstartedRun(run, failure, finishedAt) {
+      return await transaction(async () => {
+        let title = run.title ?? null;
+        if (title === null && run.rangeReviewId == null) {
+          const { owner, repo, pullNumber } = run;
+          const [named] = await orm
+            .select({ title: reviewRun.title })
+            .from(reviewRun)
+            .where(and(stageScopeFilter({ owner, repo, pullNumber }), isNotNull(reviewRun.title)))
+            .orderBy(desc(reviewRun.id))
+            .limit(1);
+          title = named?.title ?? null;
+        }
+        const runId = await store().startRun({
+          ...run,
+          title,
+          changedLines: 0,
+          batchCount: 0,
+          reviewerPins: [],
+        });
+        await orm
+          .update(reviewRun)
+          .set({ finishedAt, failed: true, failure: runFailureText(failure) })
+          .where(eq(reviewRun.id, runId));
+        return runId;
+      });
+    },
+
     async failInterruptedRuns(failure, at, runIds) {
       // `runIds` 缺省即全部停在运行中的轮次;给了就只认这几个 id,其余照旧不动
       // (issue #248:续跑不成立的那些逐轮改判,正在续跑的那些不能被一并扫掉)。
@@ -513,8 +542,12 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
         .select({ id: reviewRun.id })
         .from(reviewRun)
         .where(
-          stageScopeFilter(
-            rangeReviewId === null ? { owner, repo, pullNumber } : { rangeReviewId },
+          and(
+            stageScopeFilter(
+              rangeReviewId === null ? { owner, repo, pullNumber } : { rangeReviewId },
+            ),
+            // 没开起来的一轮(ADR 0038)什么都没报,挤不掉更早那一轮的补发。
+            gt(reviewRun.batchCount, 0),
           ),
         )
         .orderBy(desc(reviewRun.id))
@@ -541,7 +574,7 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
                                    AND ${reviewRun.failure} IS NULL`,
         })
         .from(reviewRun)
-        .where(stageScopeFilter(scope))
+        .where(and(stageScopeFilter(scope), gt(reviewRun.batchCount, 0)))
         .orderBy(desc(reviewRun.id))
         .limit(1);
       return latest?.publishing === true;

@@ -155,6 +155,29 @@ test("只有最新一轮能补发;没存草稿的失败轮次没有补发状态"
   await refused(await h.api("POST", `/runs/${second}/republish`), 409, /没有没发完/);
 });
 
+test("没开起来的一轮挤不掉上一轮的补发", async () => {
+  const { h, publishing } = await harness();
+  const runId = await brokenRun(h);
+  await openStore(h.db.url).recordUnstartedRun(
+    {
+      owner: TARGET.owner,
+      repo: TARGET.repo,
+      pullNumber: TARGET.pullNumber,
+      headSha: h.repo.headSha,
+      startedAt: "2026-12-29T00:00:00.000Z",
+      changedFiles: 0,
+    },
+    "审查没有开始:Gitea 502",
+    "2026-12-29T00:00:01.000Z",
+  );
+
+  assert.deepEqual((await timeline(h)).map((entry) => entry.republish), ["available", null]);
+  publishing.mode = "ok";
+  assert.equal((await h.api("POST", `/runs/${runId}/republish`)).status, 202);
+  await waitFor(async () => (await timeline(h))[0]!.republish === null, "补发结束");
+  assert.equal((await timeline(h))[0]!.failure, null);
+});
+
 test("阶段有轮次在跑时不能补发", async () => {
   const { h } = await harness();
   const runId = await brokenRun(h);

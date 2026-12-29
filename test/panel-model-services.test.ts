@@ -36,6 +36,7 @@ async function putRepoReviewers(store: Store, repoId: number, reviewersJson: str
     auxiliaryModelJson: repo.auxiliaryModelJson,
     minReportSeverity: repo.minReportSeverity,
     defaultBranch: repo.defaultBranch,
+    autoReviewBranches: repo.autoReviewBranches,
   })).ok;
 }
 

@@ -643,6 +643,7 @@ test("分配外的处置、重跑、发起、推进、完成、配置与移除�
         auxiliaryModel: null,
         minReportSeverity: null,
         defaultBranch: null,
+        autoReviewBranches: null,
         expectedVersion: 0,
       },
     ],
@@ -664,6 +665,7 @@ test("分配外的处置、重跑、发起、推进、完成、配置与移除�
         auxiliaryModel: null,
         minReportSeverity: null,
         defaultBranch: null,
+        autoReviewBranches: null,
         expectedVersion: 0,
       })
     ).status,

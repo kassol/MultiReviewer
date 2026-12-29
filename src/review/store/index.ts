@@ -101,6 +101,9 @@ export { DEFAULT_MIN_REPORT_SEVERITY };
 
 
 
+/** 没开起来的一轮已知的那几样:没有批次,也没有哪个模型跑过。 */
+export type UnstartedRun = Omit<RunMeta, "changedLines" | "batchCount" | "reviewerPins">;
+
 /** Review Run 开始时即已知的元数据。 */
 export type RunMeta = {
   owner: string;
@@ -742,7 +745,7 @@ export type GlobalSettings = GlobalSettingsValues & {
  * 注册表里的一个仓库。`reviewersJson` 是模型覆盖的 JSON,`auxiliaryModelJson` 是辅助模型
  * 覆盖的 JSON(issue #303),`minReportSeverity` 是最低报告等级的覆盖(issue #273),三者
  * 都是 null 即跟随全局;`defaultBranch` 是这个仓库的默认分支(issue #350),null 即跟随
- * Gitea 的默认分支。`settingsVersion` 是这四项的整块版本号(issue #302),每经
+ * Gitea 的默认分支。`settingsVersion` 是这几项连同自动评审分支的整块版本号(issue #302),每经
  * `putRepoSettings` 写一次加一。
  */
 export type RepoRecord = {
@@ -753,6 +756,8 @@ export type RepoRecord = {
   auxiliaryModelJson: string | null;
   minReportSeverity: Severity | null;
   defaultBranch: string | null;
+  /** 自动评审分支(ADR 0038):目标分支的 glob 清单,null 即每条分支都自动评审。 */
+  autoReviewBranches: string[] | null;
   settingsVersion: number;
 };
 
@@ -799,7 +804,9 @@ export type RepoSummary = {
   minReportSeverity: Severity | null;
   /** 这个仓库的默认分支(CONTEXT.md 默认分支,issue #350),null 即跟随 Gitea 的默认分支。 */
   defaultBranch: string | null;
-  /** 这四项配置的整块版本号(issue #302、#303、#350)。面板保存时原样回传作期望版本。 */
+  /** 自动评审分支(ADR 0038),null 即每条分支都自动评审。 */
+  autoReviewBranches: string[] | null;
+  /** 这五项配置的整块版本号(issue #302、#303、#350)。面板保存时原样回传作期望版本。 */
   settingsVersion: number;
   /** 累计 Review Run 数。按注册时的 owner/repo 匹配评审记录。 */
   runCount: number;
@@ -1565,9 +1572,9 @@ type SyncStore = {
   listRepoKeys(repoId: number): RepoKey[];
   getRepo(repoId: number): RepoRecord | undefined;
   /**
-   * 整块改写这个仓库的配置(issue #302、#303、#350):模型覆盖、辅助模型覆盖、最低报告等级
-   * 与默认分支在一笔事务里全量替换,期望版本对得上才写,写成即版本加一。前三项是 null 即
-   * 跟随全局,默认分支是 null 即跟随 Gitea 的默认分支。
+   * 整块改写这个仓库的配置(issue #302、#303、#350):模型覆盖、辅助模型覆盖、最低报告等级、
+   * 默认分支与自动评审分支在一笔事务里全量替换,期望版本对得上才写,写成即版本加一。前三项
+   * 是 null 即跟随全局,默认分支是 null 即跟随 Gitea 的默认分支,自动评审分支是 null 即全部。
    */
   putRepoSettings(
     repoId: number,
@@ -1577,6 +1584,7 @@ type SyncStore = {
       auxiliaryModelJson: string | null;
       minReportSeverity: Severity | null;
       defaultBranch: string | null;
+      autoReviewBranches: string[] | null;
     },
   ): RepoSettingsWrite;
   /**
@@ -2100,6 +2108,12 @@ type SyncStore = {
   listModelSupplements(provider?: string): ModelSupplementRecord[];
   startRun(meta: RunMeta): number;
   /**
+   * 落一轮没开起来的 Review Run(ADR 0038):一次写成已结束的失败,批数为 0——那就是「没开起
+   * 来」的判据,正常开跑的至少一批。不写 Reviewer 指定与结果行:没有哪个模型跑过。标题没读到
+   * 时沿用这个 pull request 上一轮的。返回轮次 id。
+   */
+  recordUnstartedRun(run: UnstartedRun, failure: string, finishedAt: string): number;
+  /**
    * 收尾一轮。返回本轮同根因组的落库 id,与 `result.rootCauses` 同序(issue #308):
    * Forge 评论正文里那一行要链到组,而组的 id 要等这一笔事务插完才有。没有组即空数组。
    */
@@ -2462,14 +2476,6 @@ type SyncStore = {
   tableCounts(): { name: string; rows: number }[];
   /** 这个库此刻占多少字节(`pg_database_size`)。库不再是文件,体量只有它说得出来。 */
   databaseSize(): number;
-  /**
-   * 领走一次 webhook 投递。同一个「仓库 + head commit」只有第一次返回 true。
-   *
-   * 判重靠 UNIQUE 约束上的插入冲突,不先查后插:并发投递时先查后插会两个请求都查不到、
-   * 都开跑。幂等键只挡自动触发的重复投递,`review_run` 上不加同样的约束——人手动
-   * 重审同一个 head commit 是合法的。
-   */
-  claimDelivery(owner: string, repo: string, headSha: string): boolean;
   /**
    * 这些历史 Finding 里还能自动处置的那些(ADR 0016):当前处置是 unknown 或未处置、
    * 从来没有被显式处置过、且有一条行级评论承载。只活在 review 正文里的没有 resolve

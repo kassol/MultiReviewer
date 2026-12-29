@@ -115,7 +115,7 @@ export type RunProjection = {
   failed: boolean;
   /**
    * 轮次级的失败原因(ADR 0026):这一轮为什么没有正常收尾。null 即收尾正常;与 `failed`
-   * 分开读——`failed` 说的是全部 Reviewer 失败,这一格说的是收尾。
+   * 分开读——`failed` 说的是全部 Reviewer 失败或这一轮没开起来,这一格说的是为什么没收好场。
    */
   failure: string | null;
   /**

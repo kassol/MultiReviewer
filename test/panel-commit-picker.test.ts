@@ -102,6 +102,7 @@ test("列分支:仓库设了默认分支就标它,选择器因此开在这一条
     auxiliaryModel: null,
     minReportSeverity: null,
     defaultBranch: "feature",
+    autoReviewBranches: null,
     expectedVersion: 0,
   });
   assert.equal(saved.status, 200, await saved.text());

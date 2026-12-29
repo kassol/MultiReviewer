@@ -194,8 +194,8 @@ test("别的阶段不受影响:PR 阶段那一轮在跑不挡范围审查", asyn
 });
 
 test("前一轮抛错结束后登记摘掉了,同一个阶段还能再重跑", async () => {
-  // 让后台那一轮在落库之前失败(读 PR 那一步):没有轮次行,挡与不挡全看进程内的登记有没有
-  // 摘干净。不摘的话这条用例的第二次重跑会是 409。
+  // 让后台那一轮在开跑之前失败(读 PR 那一步):留下的失败记录已经结束,挡与不挡全看进程内的
+  // 登记有没有摘干净。不摘的话这条用例的第二次重跑会是 409。
   let prReads = 0;
   const h = await harness({
     wrapForge: (forge) => ({
@@ -211,11 +211,42 @@ test("前一轮抛错结束后登记摘掉了,同一个阶段还能再重跑", a
   assert.equal((await h.api("POST", "/rerun", { ...TARGET, mode: "full" })).status, 202);
   await h.settledAtLeast(1);
   assert.notEqual(h.settled[0]!.error, undefined);
-  // 那一轮没有落库:阶段此刻在库里是空的,只有登记挡得住下一次重跑。
-  assert.equal((await openStore(h.db.url).listRuns({ limit: 30 })).length, 0);
+  const [failed, ...rest] = await openStore(h.db.url).listRuns({ limit: 30 });
+  assert.equal(rest.length, 0);
+  assert.equal(failed!.failed, true);
+  assert.notEqual(failed!.finishedAt, null);
 
   assert.equal((await h.api("POST", "/rerun", { ...TARGET, mode: "full" })).status, 202);
   await h.settledAtLeast(2);
   assert.equal(h.settled[1]!.error, undefined);
-  assert.equal((await openStore(h.db.url).listRuns({ limit: 30 })).length, 1);
+  assert.equal((await openStore(h.db.url).listRuns({ limit: 30 })).length, 2);
+});
+
+test("重跑还没落库时,同一 head commit 的投递不再并排开一轮;换了 commit 的照审", async () => {
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  let prReads = 0;
+  const h = await harness({
+    wrapForge: (forge) => ({
+      ...forge,
+      getPullRequest: async (ref) => {
+        prReads += 1;
+        // 第一次是端点自己读,第二次才是后台那一轮:卡住它,停在「202 已回、行还没落库」。
+        if (prReads === 2) await gate;
+        return await forge.getPullRequest(ref);
+      },
+    }),
+  });
+
+  assert.equal((await h.api("POST", "/rerun", { ...TARGET, mode: "full" })).status, 202);
+  await waitFor(() => prReads === 2, "后台那一轮停在读 PR 上");
+  assert.equal((await h.deliverViaHook(h.repo.headSha)).status, 200);
+  assert.equal(prReads, 2);
+  assert.equal((await h.deliverViaHook("sha-next")).status, 200);
+  assert.equal(prReads, 3);
+
+  open();
+  await h.settledAtLeast(2);
 });

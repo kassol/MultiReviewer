@@ -192,6 +192,7 @@ test("会话记下每个仓库开在哪条分支的哪个 commit,读端点回这
     auxiliaryModel: null,
     minReportSeverity: null,
     defaultBranch: "feature",
+    autoReviewBranches: null,
     expectedVersion: 0,
   });
   assert.equal(saved.status, 200, await saved.text());

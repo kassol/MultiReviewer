@@ -18,6 +18,7 @@ import {
   Select,
   Skeleton,
   Text,
+  TextArea,
   TextField,
   Tooltip,
 } from "@radix-ui/themes";
@@ -43,6 +44,11 @@ import {
   ModelComposer,
   type ModelComposerValidity,
 } from "@/components/model-composer";
+import {
+  parseAutoReviewBranches,
+  sameAutoReviewBranches,
+  unknownBranches,
+} from "@/lib/auto-review-branches";
 import { localMinute } from "@/lib/time";
 import { sameModelRef, sameModelRefs } from "@/lib/model-ref";
 
@@ -102,6 +108,8 @@ export type RepoRow = {
   globalMinReportSeverity: MinReportSeverity;
   /** 这个仓库的默认分支(issue #350),null 即跟随 Gitea 的默认分支。 */
   defaultBranch: string | null;
+  /** 自动评审分支(ADR 0038),null 即所有分支。 */
+  autoReviewBranches: string[] | null;
   /** 仓库配置的整块版本号(issue #302、#350)。保存时原样回传作期望版本。 */
   settingsVersion: number;
   runCount: number;
@@ -429,21 +437,24 @@ export function RepoRowMenu({
   );
 }
 
-/** 弹窗里四项配置的草稿(issue #302、#303、#350)。前三项 null 即跟随全局。 */
+/** 弹窗里五项配置的草稿(issue #302、#303、#350)。前三项 null 即跟随全局。 */
 type RepoSettingsDraft = {
   models: ModelRef[] | null;
   auxiliary: ModelRef | null;
   minReportSeverity: MinReportSeverity | null;
   /** 默认分支(issue #350),null 即跟随 Gitea 的默认分支。 */
   defaultBranch: string | null;
+  /** 自动评审分支的文本,一行一条;null 即所有分支。 */
+  autoReviewBranches: string | null;
 };
 
-/** 服务端此刻的这四项与它们的整块版本号:载入与 409 换基线都读它。 */
+/** 服务端此刻的这五项与它们的整块版本号:载入与 409 换基线都读它。 */
 type RepoSettingsSnapshot = {
   reviewers: ReviewerSpec[] | null;
   auxiliaryModel: ReviewerSpec | null;
   minReportSeverity: MinReportSeverity | null;
   defaultBranch: string | null;
+  autoReviewBranches: string[] | null;
   settingsVersion: number;
 };
 
@@ -452,19 +463,22 @@ const draftOf = (snapshot: {
   auxiliaryModel: ReviewerSpec | null;
   minReportSeverity: MinReportSeverity | null;
   defaultBranch: string | null;
+  autoReviewBranches: string[] | null;
 }): RepoSettingsDraft => ({
   models: snapshot.reviewers === null ? null : snapshot.reviewers.map(toModelRef),
   auxiliary: snapshot.auxiliaryModel === null ? null : toModelRef(snapshot.auxiliaryModel),
   minReportSeverity: snapshot.minReportSeverity,
   defaultBranch: snapshot.defaultBranch,
+  autoReviewBranches: snapshot.autoReviewBranches?.join("\n") ?? null,
 });
 
-/** 四项各按各的比:模型组合与辅助模型走与审查策略页同一份规则(`lib/model-ref.ts`)。 */
+/** 五项各按各的比:模型组合与辅助模型走与审查策略页同一份规则(`lib/model-ref.ts`)。 */
 const sameDraft = (a: RepoSettingsDraft, b: RepoSettingsDraft): boolean =>
   sameModelRefs(a.models, b.models) &&
   sameModelRef(a.auxiliary, b.auxiliary) &&
   a.minReportSeverity === b.minReportSeverity &&
-  a.defaultBranch === b.defaultBranch;
+  a.defaultBranch === b.defaultBranch &&
+  sameAutoReviewBranches(a.autoReviewBranches, b.autoReviewBranches);
 
 /**
  * 默认分支下拉里「跟随 Gitea 默认」那一项的值(issue #350)。
@@ -540,6 +554,9 @@ function ConfigureDialogContent({
   });
 
   const dirty = !sameDraft(draft, baseline);
+  const autoBranches = draft.autoReviewBranches === null
+    ? null
+    : parseAutoReviewBranches(draft.autoReviewBranches);
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
 
   const refresh = (): void => {
@@ -579,6 +596,7 @@ function ConfigureDialogContent({
           auxiliaryModel: draft.auxiliary === null ? null : fromModelRef(draft.auxiliary),
           minReportSeverity: draft.minReportSeverity,
           defaultBranch: draft.defaultBranch,
+          autoReviewBranches: autoBranches,
           expectedVersion: version,
         }),
       });
@@ -636,6 +654,10 @@ function ConfigureDialogContent({
   const branchOptions = draft.defaultBranch !== null && !branchNames.includes(draft.defaultBranch)
     ? [draft.defaultBranch, ...branchNames]
     : branchNames;
+  // 分支列表取回来之前不提示,免得每条都被说成没有。
+  const unknownAutoBranches = autoBranches === null || branches.data === undefined
+    ? []
+    : unknownBranches(autoBranches, branchNames);
   // 自定义态选空、或选中的组合含不可用模型时保存不了;跟随态与这两条无关。
   const modelsBlocked =
     draft.models !== null &&
@@ -994,6 +1016,86 @@ function ConfigureDialogContent({
           )}
         </Section>
 
+        {/* 自动评审分支(CONTEXT.md,ADR 0038):与上面几块同形的两态,同一张表单一起保存。 */}
+        <Section
+          title={
+            <>
+              自动评审分支
+              <HelpTooltip
+                label="自动评审分支说明"
+                content="新开的 PR 或新提交要合入这些分支时自动审查，按目标分支判断。其他 PR 不自动审查，仍可手动重跑。"
+              />
+            </>
+          }
+          action={
+            <div
+              className="flex shrink-0 rounded-sm bg-fill p-0.5 text-base"
+              role="group"
+              aria-label="自动评审分支范围"
+            >
+              <SegmentButton
+                active={draft.autoReviewBranches === null}
+                disabled={save.isPending}
+                onClick={() => setDraft((current) => ({ ...current, autoReviewBranches: null }))}
+              >
+                所有分支
+              </SegmentButton>
+              <SegmentButton
+                active={draft.autoReviewBranches !== null}
+                disabled={save.isPending}
+                onClick={() =>
+                  setDraft((current) => ({
+                    ...current,
+                    autoReviewBranches:
+                      current.autoReviewBranches ??
+                      baseline.autoReviewBranches ??
+                      // 生效的默认分支由服务端排在最前。
+                      branchNames[0] ??
+                      "",
+                  }))
+                }
+              >
+                指定分支
+              </SegmentButton>
+            </div>
+          }
+        >
+          {draft.autoReviewBranches === null ? (
+            <p className="text-base text-text-muted">合入任何分支的 PR 都会自动审查。</p>
+          ) : (
+            <>
+              <TextArea
+                size="2"
+                rows={3}
+                aria-label="自动评审的目标分支，一行一条"
+                aria-invalid={autoBranches?.length === 0}
+                aria-describedby="auto-review-branches-hint auto-review-branches-error"
+                className="font-mono"
+                placeholder={"dev\nrelease/*"}
+                spellCheck={false}
+                autoCapitalize="none"
+                disabled={save.isPending}
+                value={draft.autoReviewBranches}
+                onChange={(event) => {
+                  const text = event.target.value;
+                  setDraft((current) => ({ ...current, autoReviewBranches: text }));
+                }}
+              />
+              <p id="auto-review-branches-hint" className="text-base text-text-muted">
+                一行一条。* 匹配除 / 以外的任意字符，如 release/*；** 可以跨 /。
+              </p>
+              {autoBranches?.length === 0 ? (
+                <p id="auto-review-branches-error" className="text-base text-danger">至少填一条分支，或改回“所有分支”。</p>
+              ) : null}
+              {unknownAutoBranches.length === 0 ? null : (
+                <p className="text-base break-all text-warning">
+                  仓库里目前没有这些分支：{unknownAutoBranches.join("、")}。仍可保存，分支建好后生效。
+                </p>
+              )}
+            </>
+          )}
+        </Section>
+
         <Section
           title={
             <>
@@ -1091,7 +1193,7 @@ function ConfigureDialogContent({
             variant="solid"
             size={{ initial: "4", sm: "2" }}
             className="shadow-accent"
-            disabled={!dirty || save.isPending || modelsBlocked}
+            disabled={!dirty || save.isPending || modelsBlocked || autoBranches?.length === 0}
             onClick={() => save.mutate()}
           >
             {save.isPending ? "保存中…" : "保存"}

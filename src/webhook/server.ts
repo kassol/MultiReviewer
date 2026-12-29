@@ -120,9 +120,11 @@ import {
   findingLineAuthors,
   meetsMinReportSeverity,
   openHistory,
+  recordUnstartedRun,
   RESUME_NOT_VIABLE,
   reviewableFiles,
   runReview,
+  scopePattern,
   type ReviewRunPlan,
 } from "../review/run.ts";
 import { republishRun, type PendingPublish } from "../review/publish.ts";
@@ -282,6 +284,8 @@ export type NormalizedEvent = {
   repo: string;
   number: number;
   headSha: string;
+  /** pull request 要合入的分支。只有投递带它,自动评审分支(ADR 0038)按它判。 */
+  baseRef?: string;
   draft: boolean;
   /**
    * 前两个动作触发 Review Run;`closed` 触发对该 PR 的 disposition 全量回填
@@ -557,6 +561,7 @@ export function normalizeEvent(
   const owner = raw.repository?.owner?.login;
   const repo = raw.repository?.name;
   const headSha = raw.pull_request?.head?.sha;
+  const baseRef = raw.pull_request?.base?.ref;
   const draft = raw.pull_request?.draft;
   if (
     typeof owner !== "string" ||
@@ -568,7 +573,16 @@ export function normalizeEvent(
     return "malformed";
   }
 
-  return { platform, owner, repo, number: raw.number, headSha, draft, action };
+  return {
+    platform,
+    owner,
+    repo,
+    number: raw.number,
+    headSha,
+    ...(typeof baseRef === "string" ? { baseRef } : {}),
+    draft,
+    action,
+  };
 }
 
 /**
@@ -651,9 +665,53 @@ function logFailure(event: NormalizedEvent, error?: unknown): void {
   );
 }
 
-/** 幂等:同一个「仓库 + head commit」只有第一次领得走。 */
-async function claim(store: Store, event: NormalizedEvent): Promise<boolean> {
-  return await store.claimDelivery(event.owner, event.repo, event.headSha);
+/** 投递与面板重跑此刻正在审的那些「pull request + head commit」。键的写法只有 `claimHead` 认。 */
+const headsInFlight = new WeakMap<WebhookServerDeps, Set<string>>();
+
+/**
+ * 占住这一轮要审的「pull request + head commit」,返回放手的句柄;它正在审时返回 undefined。
+ *
+ * 只挡正在跑的(ADR 0038):轮转 Key 时新旧两条 hook 并存,同一件事会投两次。审完之后再来
+ * 的投递照常再审一轮,哪些分支自动评审由仓库配置决定。面板重跑同样在这里登记:一轮要先取
+ * 代码、算差异才落库,那段时间只有登记认得出它。先登记再查库,并发的两次因此只有一次过得
+ * 去;查库是为了认出重启后正在续跑的那一轮。
+ */
+async function claimHead(
+  deps: WebhookServerDeps,
+  event: Pick<NormalizedEvent, "owner" | "repo" | "number" | "headSha">,
+): Promise<(() => void) | undefined> {
+  const { owner, repo, number, headSha } = event;
+  let inFlight = headsInFlight.get(deps);
+  if (inFlight === undefined) {
+    inFlight = new Set();
+    headsInFlight.set(deps, inFlight);
+  }
+  const claims = inFlight;
+  const key = JSON.stringify([owner, repo, number, headSha]);
+  if (claims.has(key)) return undefined;
+  claims.add(key);
+  const release = (): void => void claims.delete(key);
+  try {
+    const running = (await deps.store.interruptedRuns()).some(
+      (run) =>
+        run.owner === owner &&
+        run.repo === repo &&
+        run.pullNumber === number &&
+        run.headSha === headSha,
+    );
+    if (!running) return release;
+  } catch (error) {
+    release();
+    throw error;
+  }
+  release();
+  return undefined;
+}
+
+/** 这条目标分支在不在仓库配的自动评审分支里(ADR 0038)。没配即每条分支都算。 */
+function autoReviewed(branches: readonly string[] | null, baseRef: string | undefined): boolean {
+  if (branches === null) return true;
+  return baseRef !== undefined && branches.some((branch) => scopePattern(branch).test(baseRef));
 }
 
 /** payload 里的数值 repo id,准入查 key 的键。取不到即无从验签。 */
@@ -1145,7 +1203,7 @@ async function startRun(
    */
   triggerSource: ReviewTriggerSource = "delivery",
   /**
-   * 这一轮收尾时放掉的那件事(重跑的阶段登记,见 `claimRerunStage`)。跑成、跑败、抛错三种
+   * 这一轮收尾时放掉的那件事(重跑的阶段登记见 `claimRerunStage`,投递的见 `claimHead`)。跑成、跑败、抛错三种
    * 收场都要放,而且**必须在 `settled` 之前**:人和测试都按那一刻回调判断「这一轮结束了」,
    * 晚一步摘的话紧接着的一次重跑会被判成「还有一轮没跑完」。
    */
@@ -1165,6 +1223,7 @@ async function startRun(
         ...plan,
         cacheDir: deps.cacheDir,
         store: deps.store,
+        headSha: event.headSha,
         // 同根因组那一行链到面板(issue #308),地址与容器 PR 正文里那一句同源。
         panelBaseUrl: deps.baseUrl,
         ...(triggeredBy === undefined ? {} : { triggeredBy }),
@@ -1230,8 +1289,7 @@ async function handle(
 
   const log = deliveryLog(deps);
 
-  // 正在排空(issue #249):这次投递不受理,也不占幂等键——占了的话这个 head commit
-  // 之后再也不会自动审。503 让平台把它记成一次失败投递,人重投或下一次 push 即可。
+  // 正在排空(issue #249):这次投递不受理。503 让平台把它记成一次失败投递,人重投或下一次 push 即可。
   if (deps.drain?.draining() === true) {
     log("服务正在排空,这次投递没有受理");
     return send(res, 503);
@@ -1297,8 +1355,7 @@ async function handle(
   }
 
   // 容器 PR 是本服务自己开的,它的事件一律丢弃(ADR 0012):增量评审要推 head 分支,
-  // 那一推会投一次 synchronized,受理它就是同一次推进跑两轮。也不走幂等 claim——
-  // 幂等键留给真正由人发起的那一轮,让它仍然能重试。
+  // 那一推会投一次 synchronized,受理它就是同一次推进跑两轮。
   const containerBranch = containerBranchOf(payload);
   if (containerBranch !== undefined) {
     log(`${describeRepo(payload, repoId)} 的容器 PR 分支 ${containerBranch} — 不触发审查`);
@@ -1328,8 +1385,7 @@ async function handle(
   }
 
   // PR 关闭:不跑审查,对它做一次 disposition 全量回填并落 PR 状态(ADR 0006)。
-  // 放在草稿拦截之前——评审记录可能来自 PR 转草稿之前。也不走幂等 claim:closed 与
-  // 最后一次 push 的 head commit 相同,那个键早被审查占走,走 claim 会把回填整个跳掉。
+  // 放在草稿拦截之前——评审记录可能来自 PR 转草稿之前。
   if (event.action === "closed") {
     const forge = deps.forges[platform];
     if (forge === undefined) {
@@ -1355,6 +1411,11 @@ async function handle(
     return send(res, 200);
   }
 
+  if (!autoReviewed((await deps.store.getRepo(repoId))?.autoReviewBranches ?? null, event.baseRef)) {
+    log(`${describe(event)} — 目标分支 ${event.baseRef ?? "未知"} 不在自动评审分支里,不审`);
+    return send(res, 200);
+  }
+
   // 门禁分代(issue #206):投递照常受理(验签、记录),只是不跑 Run。知识确认一完成
   // 下一次投递即放行,不需要重启。
   if (await ruleSetUnconfirmed(deps.store, repoId)) {
@@ -1372,25 +1433,48 @@ async function handle(
     return send(res, 200);
   }
 
-  // 在 claim 之前完成唯一一次启动快照：坏覆盖或无法组装计划不该吃掉幂等键，修好后同一
-  // head commit 仍能重试。返回后当前设置、服务与凭据切版只影响下一轮。
+  // 唯一一次启动快照:返回后当前设置、服务与凭据切版只影响下一轮。
   let plan: ReviewRunPlan;
   try {
     plan = await buildRunPlan(deps, repoId);
   } catch (error) {
+    await recordUnstartedRun(
+      deps.store,
+      {
+        owner: event.owner,
+        repo: event.repo,
+        pullNumber: event.number,
+        headSha: event.headSha,
+        startedAt: new Date().toISOString(),
+        changedFiles: 0,
+      },
+      error,
+    );
     (deps.onRunSettled ?? logFailure)(event, error);
     return send(res, 200);
   }
 
-  if (!(await claim(deps.store, event))) {
-    log(`${describe(event)} — 这个 head commit 已经审过,跳过`);
+  const release = await claimHead(deps, event);
+  if (release === undefined) {
+    log(`${describe(event)} — 这个 head commit 正在审,跳过`);
     return send(res, 200);
   }
 
   log(`${describe(event)} — 开始审查`);
   // 先回 200 再开跑:一次审查可能要跑很久,平台等不到那时候就会判超时。
   send(res, 200);
-  void startRun(deps, forge, event, plan);
+  void startRun(
+    deps,
+    forge,
+    event,
+    plan,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "delivery",
+    release,
+  );
 }
 
 /** 请求路径,不含查询串。hook URL 会带 `?k=<代次>`(ADR 0007),匹配只看路径。 */
@@ -4011,6 +4095,10 @@ const MIN_REPORT_SEVERITY_FIELD = "minReportSeverity";
 
 /** 仓库配置里默认分支那一格(CONTEXT.md 默认分支,issue #350)。取值是分支名或 null。 */
 const DEFAULT_BRANCH_FIELD = "defaultBranch";
+const AUTO_REVIEW_BRANCHES_FIELD = "autoReviewBranches";
+/** 自动评审分支一条的长度与一个仓库的条数上限。 */
+const AUTO_REVIEW_BRANCH_CHARS = 255;
+const AUTO_REVIEW_BRANCH_COUNT = 50;
 
 /**
  * 审查策略读回来的整份对象(issue #301):模型组合、辅助模型、四项上限、最低报告等级与
@@ -7032,8 +7120,8 @@ async function claimRerunStage(
 }
 
 /**
- * 手动重跑:对一个阶段开新一轮 Review Run,走既有的跨轮次折叠。不走幂等 claim——
- * 同一 head commit 重复审在这里是合法诉求(spec 原话),claim 只属于 webhook 投递。
+ * 手动重跑:对一个阶段开新一轮 Review Run,走既有的跨轮次折叠。同一 head commit 重复审
+ * 在这里是合法诉求(spec 原话),目标分支在不在自动评审分支里也不管。
  *
  * 两种来源共用这一个端点(issue #176),入参二选一:pull request 阶段给 owner/repo/
  * pullNumber——用名字而非数值 id,时间流里的历史行(含已移除仓库)只有名字;范围审查
@@ -7110,6 +7198,15 @@ async function handleRerun(
     return sendJson(res, 404, { error: "PR 读不到:号不对,或 bot 无权限" });
   }
   const { headSha } = pullRequest;
+  const releaseHead = await claimHead(deps, { ...ref, headSha });
+  if (releaseHead === undefined) {
+    claim.release();
+    return sendJson(res, 409, { error: "这个 head commit 正在审,等它结束再重跑" });
+  }
+  const release = (): void => {
+    releaseHead();
+    claim.release();
+  };
   // 只复核那一轮开跑之前先问一句这个阶段还有没有可复核的东西:一轮什么都不做的
   // Review Run 不该被开出来(issue #242)。判据与编排层过滤文件集的是同一个。
   // 排在读 PR 之后:PR 根本不存在时该说的是那件事,不是这个阶段没有历史。
@@ -7126,7 +7223,7 @@ async function handleRerun(
         headSha,
       ));
     } catch (error) {
-      claim.release();
+      release();
       return sendJson(res, 502, { error: `取不回这一轮的变更文件:${failureText(error)}` });
     }
     const rejection = await verdictOnlyRejection(
@@ -7138,7 +7235,7 @@ async function handleRerun(
       changedFiles,
     );
     if (rejection !== undefined) {
-      claim.release();
+      release();
       return sendJson(res, 409, { error: rejection });
     }
   }
@@ -7147,7 +7244,7 @@ async function handleRerun(
   try {
     plan = await buildRunPlan(deps, registered.repoId);
   } catch (error) {
-    claim.release();
+    release();
     return sendJson(res, 409, {
       error: `模型覆盖坏了,先改组合再重跑:${error instanceof Error ? error.message : String(error)}`,
     });
@@ -7163,8 +7260,8 @@ async function handleRerun(
     directive,
     mode,
     "panel",
-    // 这一轮收尾时摘掉阶段登记(见 `claimRerunStage`)。
-    claim.release,
+    // 这一轮收尾时摘掉两处登记(见 `claimRerunStage` 与 `claimHead`)。
+    release,
   );
 }
 
@@ -11004,9 +11101,9 @@ async function handleRemove(
 }
 
 /**
- * 整块改写这个仓库的配置(issue #302、#303、#350):模型覆盖、辅助模型覆盖、最低报告等级
- * 与默认分支一次写完,带整块版本号。四项都必须给、都是全量替换,前三项 null 即清除并跟随
- * 全局、默认分支 null 即跟随 Gitea 那一条;清除永远可做,非空组合与辅助模型在落库前按当前
+ * 整块改写这个仓库的配置(issue #302、#303、#350):模型覆盖、辅助模型覆盖、最低报告等级、
+ * 默认分支与自动评审分支一次写完,带整块版本号。五项都必须给、都是全量替换,前三项 null 即
+ * 清除并跟随全局、默认分支 null 即跟随 Gitea 那一条、自动评审分支 null 即所有分支;清除永远可做,非空组合与辅助模型在落库前按当前
  * 模型服务投影重新校验,组合还在落库那一笔事务里再判一次——不能只信浏览器里的候选状态。
  * 默认分支换了才对照这个仓库此刻的分支列表核一次,不在就整次不写。
  *
@@ -11032,12 +11129,13 @@ async function handleSetRepoSettings(
     !Object.hasOwn(payload, "reviewers") ||
     !Object.hasOwn(payload, "auxiliaryModel") ||
     !Object.hasOwn(payload, MIN_REPORT_SEVERITY_FIELD) ||
-    !Object.hasOwn(payload, DEFAULT_BRANCH_FIELD)
+    !Object.hasOwn(payload, DEFAULT_BRANCH_FIELD) ||
+    !Object.hasOwn(payload, AUTO_REVIEW_BRANCHES_FIELD)
   ) {
     return sendJson(res, 400, {
       error:
-        `body 要带 reviewers、auxiliaryModel、${MIN_REPORT_SEVERITY_FIELD} 与 ` +
-        `${DEFAULT_BRANCH_FIELD} 四项,各是全量替换,null 即跟随全局`,
+        `body 要带 reviewers、auxiliaryModel、${MIN_REPORT_SEVERITY_FIELD}、` +
+        `${DEFAULT_BRANCH_FIELD} 与 ${AUTO_REVIEW_BRANCHES_FIELD} 五项,各是全量替换,null 即用默认`,
     });
   }
   if (
@@ -11118,11 +11216,21 @@ async function handleSetRepoSettings(
     }
   }
 
+  const autoReviewBranches = parseAutoReviewBranches(payload[AUTO_REVIEW_BRANCHES_FIELD]);
+  if (autoReviewBranches === undefined) {
+    return sendJson(res, 400, {
+      error:
+        `${AUTO_REVIEW_BRANCHES_FIELD} 要是 1 到 ${AUTO_REVIEW_BRANCH_COUNT} 条分支名或通配写法` +
+        "(如 release/*,不含空白),或 null(所有分支)",
+    });
+  }
+
   const saved = await deps.store.putRepoSettings(repoId, payload.expectedVersion as number, {
     reviewersJson,
     auxiliaryModelJson: auxiliary.json,
     minReportSeverity: severity as Severity | null,
     defaultBranch,
+    autoReviewBranches,
   });
   if (saved.ok) return sendJson(res, 200, { settingsVersion: saved.version });
   if (saved.reason === "missing") {
@@ -11136,7 +11244,22 @@ async function handleSetRepoSettings(
   return repoSettingsConflict(res, (await deps.store.getRepo(repoId))!);
 }
 
-/** 版本对不上时回的那一份:库里此刻的四项配置与整块版本号,面板据它换基线而不丢草稿。 */
+/**
+ * 自动评审分支(ADR 0038)的读法:null 即所有分支,形状不对回 undefined。不核对分支此刻在不
+ * 在:清单里可以有通配写法,也可以先写上还没建的发布分支。
+ */
+function parseAutoReviewBranches(raw: unknown): string[] | null | undefined {
+  if (raw === null) return null;
+  if (!Array.isArray(raw) || !raw.every((item) => typeof item === "string")) return undefined;
+  const branches = [...new Set(raw.map((item) => item.trim()))];
+  const valid =
+    branches.length > 0 &&
+    branches.length <= AUTO_REVIEW_BRANCH_COUNT &&
+    branches.every((branch) => /^\S+$/.test(branch) && branch.length <= AUTO_REVIEW_BRANCH_CHARS);
+  return valid ? branches : undefined;
+}
+
+/** 版本对不上时回的那一份:库里此刻的五项配置与整块版本号,面板据它换基线而不丢草稿。 */
 function repoSettingsConflict(
   res: ServerResponse,
   current: {
@@ -11144,6 +11267,7 @@ function repoSettingsConflict(
     auxiliaryModelJson: string | null;
     minReportSeverity: Severity | null;
     defaultBranch: string | null;
+    autoReviewBranches: string[] | null;
     settingsVersion: number;
   },
 ): void {
@@ -11155,6 +11279,7 @@ function repoSettingsConflict(
         current.auxiliaryModelJson === null ? null : safeParse(current.auxiliaryModelJson),
       minReportSeverity: current.minReportSeverity,
       defaultBranch: current.defaultBranch,
+      autoReviewBranches: current.autoReviewBranches,
       settingsVersion: current.settingsVersion,
     },
   });
@@ -11163,7 +11288,7 @@ function repoSettingsConflict(
 /**
  * 把仓库收敛到「只有目标代次」:先确保目标 hook 在,再删其余全部本服务 hook(含库
  * 回滚场景残留的更高代次),最后摘掉其他代次的 Key。顺序即 ADR 0007 的先建后删,
- * 收敛途中新旧两把 Key 并存,重复投递被幂等键吃掉,投递不中断。
+ * 收敛途中新旧两把 Key 并存,重复投递由 `claimHead` 挡下,投递不中断。
  */
 async function convergeToGeneration(
   deps: WebhookServerDeps,

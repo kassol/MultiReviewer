@@ -220,6 +220,7 @@ test("设了默认分支的仓库:无目标意图读那条分支的 head", async
     auxiliaryModel: null,
     minReportSeverity: null,
     defaultBranch: "feature",
+    autoReviewBranches: null,
     expectedVersion: 0,
   });
   assert.equal(saved.status, 200, await saved.text());
@@ -239,6 +240,7 @@ test("设的默认分支在远端已经没有了:这一次失败,原因说清是
       auxiliaryModel: null,
       minReportSeverity: null,
       defaultBranch: "feature",
+      autoReviewBranches: null,
       expectedVersion: 0,
     })).status,
     200,

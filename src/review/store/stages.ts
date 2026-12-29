@@ -301,9 +301,12 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
         batch_failed: number;
         model_failed: number;
         failure: string | null;
+        not_started: boolean;
       }>(sql`
         SELECT run_id, MAX(batch_failed) AS batch_failed, MAX(model_failed) AS model_failed,
-               MAX(failure) AS failure
+               MAX(failure) AS failure,
+               EXISTS (SELECT 1 FROM ${reviewRun}
+                        WHERE ${reviewRun.id} = run_id AND ${reviewRun.batchCount} = 0) AS not_started
           FROM (SELECT ${findingVerdict.runId} AS run_id, 1 AS batch_failed, 0 AS model_failed,
                        NULL::text AS failure
                   FROM ${findingVerdict}
@@ -338,6 +341,7 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
       alerts.set(Number(row.run_id), {
         modelFailed: Number(row.model_failed) === 1,
         batchFailed: Number(row.batch_failed) === 1,
+        notStarted: row.not_started,
         // 第一行去掉首尾空白(issue #428):这一格是面板直接读给人看的,空原因会让悬停
         // 说明停在一个「:」上。取不出东西时的那道回落只为写入侧收口(issue #432)之前
         // 落下的旧行留着——新落的行整篇空白已经换成了同一句话。
@@ -438,6 +442,7 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
           failure: reviewRun.failure,
           // 审查完成的范围审查不再补发(容器 PR 已关、分支已删),草稿还在也不算没发完:
           // 给出入口,点了也必被端点回绝。
+          batch_count: reviewRun.batchCount,
           publish_pending: sql<boolean>`${reviewRun.pendingPublishJson} IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM ${rangeReview} ${RR}
                              WHERE ${RR}.id = ${reviewRun.rangeReviewId}
@@ -790,6 +795,8 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
         identities.map((identity) => ({ disposition: latestOf(identity).disposition, count: 1 })),
       );
 
+      // 没开起来的一轮(ADR 0038)不算最新:它挤不掉更早那一轮的补发。
+      const lastStarted = runRows.findLast((run) => run.batch_count > 0);
       const timeline = new Map<number, StageTimelineEntry>(
         runRows.map((run) => [
           run.id,
@@ -816,7 +823,7 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
             // 有草稿而没有失败原因的那一轮正在首次发布(ADR 0037),判据与 `stagePublishing`
             // 同一个。「正在补发」是进程内的事实,由 HTTP 那一层盖上。
             republish:
-              run === runRows.at(-1) &&
+              run === lastStarted &&
               run.finished_at !== null &&
               run.publish_pending
                 ? run.failure === null

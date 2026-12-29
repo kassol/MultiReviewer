@@ -5,6 +5,7 @@ import {
   type ChangedFileStatus,
   type ExistingReviewComment,
   type Forge,
+  type PullRequest,
   type PullRequestRef,
 } from "../forge/forge.ts";
 import {
@@ -87,6 +88,7 @@ import {
   type ResumeState,
   type StageScope,
   type Store,
+  type UnstartedRun,
   type VerdictRecord,
 } from "./store/index.ts";
 import {
@@ -191,6 +193,8 @@ export type ReviewRunDeps = {
   /** 工作副本的缓存根目录,按仓库分子目录。 */
   cacheDir: string;
   store: Store;
+  /** 触发这一轮时的 head commit。读 pull request 就失败的那一轮靠它留下失败记录。 */
+  headSha?: string;
   /**
    * 这一轮的注册表仓库 id(issue #273)。给了它才取得到仓库级的最低报告等级覆盖;
    * 不传即只按全局阈值跑。
@@ -1664,7 +1668,7 @@ async function readIntent(
  *
  * 其余字符一律按字面量,正则元字符先转义:作用范围是人手写的路径,不是正则。
  */
-function scopePattern(scope: string): RegExp {
+export function scopePattern(scope: string): RegExp {
   let source = "";
   for (let index = 0; index < scope.length; ) {
     const char = scope[index]!;
@@ -1921,16 +1925,100 @@ function resumeMismatch(
   return undefined;
 }
 
+/** 轮次落库之前已经知道的那几样。开跑前就失败时,失败记录按它写。 */
+type RunStartup = {
+  startedAt: Date;
+  pullRequest?: PullRequest;
+  changedFiles: number;
+  /** 轮次已经落库:之后的失败由收尾与续跑各自记,不再补一条。 */
+  recorded: boolean;
+};
+
 /**
  * 一次 Review Run:解析 Review Range、准备工作副本、运行 Reviewer、发布 review 评论。
+ *
+ * 开跑之前就失败的(读不到 pull request、取不回代码、差异过大)照样留下一轮失败记录:只写
+ * 日志的话,面板上看到的是「没有触发」。
  */
 export async function runReview(
   event: PullRequestEvent,
   deps: ReviewRunDeps,
 ): Promise<ReviewRunResult> {
+  const startup: RunStartup = { startedAt: new Date(), changedFiles: 0, recorded: false };
+  try {
+    return await executeRun(event, deps, startup);
+  } catch (error) {
+    // 续跑的那一轮早就在库里,由调用方改判。
+    if (!startup.recorded && deps.resumeRunId === undefined) {
+      await recordStartupFailure(event, deps, startup, error);
+    }
+    throw error;
+  }
+}
+
+/** 给没开起来的一轮补上失败记录,并撤掉「正在审查」。 */
+async function recordStartupFailure(
+  event: PullRequestEvent,
+  deps: ReviewRunDeps,
+  startup: RunStartup,
+  error: unknown,
+): Promise<void> {
+  const { pullRequest } = startup;
+  if (pullRequest !== undefined) {
+    await tryReaction(() => deps.forge.removeReaction(event, "eyes"));
+  }
+  const headSha = pullRequest?.headSha ?? deps.headSha;
+  // 没有可复核的历史是「这一轮不该开」,不是失败。
+  const notDue = error instanceof Error && error.message === VERDICT_ONLY_NO_HISTORY;
+  if (headSha === undefined || notDue) return;
+  await recordUnstartedRun(
+    deps.store,
+    {
+      owner: event.owner,
+      repo: event.repo,
+      pullNumber: event.number,
+      headSha,
+      title: deps.rangeReviewId === undefined ? (pullRequest?.title ?? null) : null,
+      startedAt: startup.startedAt.toISOString(),
+      triggeredBy: deps.triggeredBy ?? null,
+      triggerSource: deps.triggerSource ?? "delivery",
+      rangeReviewId: deps.rangeReviewId ?? null,
+      changedFiles: startup.changedFiles,
+      ruleSetVersion: deps.ruleSetVersion ?? null,
+      directive: deps.directive ?? null,
+      mode: deps.mode ?? "full",
+    },
+    error,
+  );
+}
+
+/** 落一轮没开起来的 Review Run 与它的轨迹(ADR 0038)。自己出错只记日志,不盖住原来的失败。 */
+export async function recordUnstartedRun(
+  store: Store,
+  run: UnstartedRun,
+  error: unknown,
+): Promise<void> {
+  const reason = `审查没有开始:${error instanceof Error ? error.message : String(error)}`;
+  try {
+    const runId = await store.recordUnstartedRun(run, reason, new Date().toISOString());
+    await createTraceRecorder(store, runId).run("run_failed", { reason });
+  } catch (failure) {
+    console.error(
+      "[review] 没开起来的这一轮没留下失败记录:",
+      failure instanceof Error ? failure.message : String(failure),
+    );
+  }
+}
+
+async function executeRun(
+  event: PullRequestEvent,
+  deps: ReviewRunDeps,
+  startup: RunStartup,
+): Promise<ReviewRunResult> {
   const { forge } = deps;
-  const startedAt = new Date();
+  const { startedAt } = startup;
   const pullRequest = await forge.getPullRequest(event);
+  startup.pullRequest = pullRequest;
 
   // 续跑那一轮的已落库状态(issue #248)。读在准备工作副本与加 👀 之前(issue #248 的
   // 评审复核):续不了的旧行到这里就退回改判,不必先白克隆一份工作副本、也不必在 PR
@@ -1991,6 +2079,7 @@ export async function runReview(
       headSha: pullRequest.headSha,
       files: reviewableFiles(changedFiles),
     };
+    startup.changedFiles = range.files.length;
 
     // diff 在 Reviewer 之前读:Review Range 的规模要在开跑之前落库,分批也按它切。
     const diff = await readRangeDiff(
@@ -2183,6 +2272,7 @@ export async function runReview(
       // 之后改配置追不上这一轮,续跑读这一行而不重新解析。
       auxiliaryModel: deps.auxiliaryModel ?? null,
     }));
+    startup.recorded = true;
 
     // 重定位落库(issue #368):紧接 `startRun` 写下,不是同一笔——两次写入之间崩溃,这一
     // 轮的位置就缺失,下一轮开跑时按内容指纹重算补回。这一步不建行、不写评论、不写复核

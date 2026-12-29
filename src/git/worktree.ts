@@ -23,12 +23,29 @@ const FETCH_REFSPECS = [
 ];
 
 async function git(cwd: string | undefined, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", args, {
-    ...(cwd === undefined ? {} : { cwd }),
-    encoding: "utf8",
-    maxBuffer: MAX_BUFFER,
-  });
-  return stdout;
+  try {
+    const { stdout } = await execFileAsync("git", args, {
+      ...(cwd === undefined ? {} : { cwd }),
+      encoding: "utf8",
+      maxBuffer: MAX_BUFFER,
+    });
+    return stdout;
+  } catch (error) {
+    throw gitFailure(error, args);
+  }
+}
+
+/**
+ * git 失败时往外抛的那一个错误。Node 的原错误把整条命令行写进 message,其中有
+ * `authArgs` 传的凭据,而这句话会落库、进日志、显示在面板上,因此只在这里换一次。
+ */
+function gitFailure(error: unknown, args: readonly string[]): Error {
+  if ((error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+    const limit = `git 输出超过 ${MAX_BUFFER / 1024 / 1024} MB 上限`;
+    return new Error(args.includes("diff") ? `差异过大,${limit}` : limit);
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(message.replace(/(Authorization: Basic )\S+/gi, "$1***"));
 }
 
 /**

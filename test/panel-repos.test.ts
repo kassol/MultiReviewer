@@ -180,6 +180,7 @@ type RepoSettingsRow = {
   auxiliaryModel: unknown;
   minReportSeverity: unknown;
   defaultBranch: unknown;
+  autoReviewBranches: unknown;
   globalMinReportSeverity: unknown;
   settingsVersion: number;
 };
@@ -192,6 +193,7 @@ const repoSettingsRow = async (h: PanelHarness): Promise<Omit<RepoSettingsRow, "
     auxiliaryModel: row.auxiliaryModel,
     minReportSeverity: row.minReportSeverity,
     defaultBranch: row.defaultBranch,
+    autoReviewBranches: row.autoReviewBranches,
     globalMinReportSeverity: row.globalMinReportSeverity,
     settingsVersion: row.settingsVersion,
   };
@@ -224,6 +226,7 @@ test("仓库配置一次写两项:版本加一、null 即跟随全局、坏取�
     auxiliaryModel: null,
     minReportSeverity: null,
     defaultBranch: null,
+    autoReviewBranches: null,
     globalMinReportSeverity: "P2",
     settingsVersion: 0,
   });
@@ -237,6 +240,7 @@ test("仓库配置一次写两项:版本加一、null 即跟随全局、坏取�
     auxiliaryModel: null,
     minReportSeverity: "P1",
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 0,
   });
   const savedBody = await saved.json();
@@ -247,6 +251,7 @@ test("仓库配置一次写两项:版本加一、null 即跟随全局、坏取�
     auxiliaryModel: null,
     minReportSeverity: "P1",
     defaultBranch: null,
+    autoReviewBranches: null,
     globalMinReportSeverity: "P2",
     settingsVersion: 1,
   });
@@ -265,6 +270,7 @@ test("仓库配置一次写两项:版本加一、null 即跟随全局、坏取�
     auxiliaryModel: null,
     minReportSeverity: null,
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 1,
   };
   for (
@@ -272,17 +278,24 @@ test("仓库配置一次写两项:版本加一、null 即跟随全局、坏取�
       { ...follow, reviewers: [{ provider: "x" }] },
       { ...follow, minReportSeverity: "P3" },
       { ...follow, expectedVersion: "1" },
-      { reviewers: null, auxiliaryModel: null, defaultBranch: null, expectedVersion: 1 },
-      { auxiliaryModel: null, minReportSeverity: null, defaultBranch: null, expectedVersion: 1 },
-      // 四项必给:少了辅助模型那一项同样整次拒收。
-      { reviewers: null, minReportSeverity: null, defaultBranch: null, expectedVersion: 1 },
+      { reviewers: null, auxiliaryModel: null, defaultBranch: null, autoReviewBranches: null, expectedVersion: 1 },
+      { auxiliaryModel: null, minReportSeverity: null, defaultBranch: null, autoReviewBranches: null, expectedVersion: 1 },
+      // 五项必给:少了辅助模型那一项同样整次拒收。
+      { reviewers: null, minReportSeverity: null, defaultBranch: null, autoReviewBranches: null, expectedVersion: 1 },
       // 默认分支那一项同律(issue #350)。
-      { reviewers: null, auxiliaryModel: null, minReportSeverity: null, expectedVersion: 1 },
+      { reviewers: null, auxiliaryModel: null, minReportSeverity: null, autoReviewBranches: null, expectedVersion: 1 },
+      // 自动评审分支同律(ADR 0038)。
+      { reviewers: null, auxiliaryModel: null, minReportSeverity: null, defaultBranch: null, expectedVersion: 1 },
       // 辅助模型是一处模型引用,不是列表。
       { ...follow, auxiliaryModel: [] },
       // 默认分支要是一条分支名或 null,空白不算。
       { ...follow, defaultBranch: "   " },
       { ...follow, defaultBranch: 7 },
+      // 自动评审分支要么是 null,要么至少一条不含空白的写法。
+      { ...follow, autoReviewBranches: [] },
+      { ...follow, autoReviewBranches: ["dev", " "] },
+      { ...follow, autoReviewBranches: ["release 1"] },
+      { ...follow, autoReviewBranches: "dev" },
     ]
   ) {
     const rejected = await put(body);
@@ -293,6 +306,7 @@ test("仓库配置一次写两项:版本加一、null 即跟随全局、坏取�
     auxiliaryModel: null,
     minReportSeverity: "P1",
     defaultBranch: null,
+    autoReviewBranches: null,
     globalMinReportSeverity: "P2",
     settingsVersion: 1,
   });
@@ -303,6 +317,7 @@ test("仓库配置一次写两项:版本加一、null 即跟随全局、坏取�
     auxiliaryModel: null,
     minReportSeverity: null,
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 1,
   });
   assert.equal(cleared.status, 200);
@@ -311,6 +326,7 @@ test("仓库配置一次写两项:版本加一、null 即跟随全局、坏取�
     auxiliaryModel: null,
     minReportSeverity: null,
     defaultBranch: null,
+    autoReviewBranches: null,
     globalMinReportSeverity: "P2",
     settingsVersion: 2,
   });
@@ -323,6 +339,7 @@ test("仓库配置一次写两项:版本加一、null 即跟随全局、坏取�
         auxiliaryModel: null,
         minReportSeverity: null,
         defaultBranch: null,
+        autoReviewBranches: null,
         expectedVersion: 0,
       })
     ).status,
@@ -334,7 +351,12 @@ test("默认分支:设成仓库真有的一条即读得回来,远端没有的那
   const h = await startReadyPanelHarness({ registerRepo: true });
   const put = (body: unknown): Promise<Response> =>
     h.api("PUT", `/repos/${GITEA_REPO.id}/settings`, body);
-  const follow = { reviewers: null, auxiliaryModel: null, minReportSeverity: null };
+  const follow = {
+    reviewers: null,
+    auxiliaryModel: null,
+    minReportSeverity: null,
+    autoReviewBranches: null,
+  };
 
   // 刚注册即跟随 Gitea 的默认分支。
   assert.equal((await repoSettingsRow(h)).defaultBranch, null);
@@ -347,6 +369,7 @@ test("默认分支:设成仓库真有的一条即读得回来,远端没有的那
     auxiliaryModel: null,
     minReportSeverity: null,
     defaultBranch: "feature",
+    autoReviewBranches: null,
     globalMinReportSeverity: "P2",
     settingsVersion: 1,
   });
@@ -370,6 +393,7 @@ test("默认分支:设成仓库真有的一条即读得回来,远端没有的那
       auxiliaryModel: null,
       minReportSeverity: null,
       defaultBranch: "feature",
+      autoReviewBranches: null,
       settingsVersion: 1,
     },
   });
@@ -377,6 +401,32 @@ test("默认分支:设成仓库真有的一条即读得回来,远端没有的那
   // 清成 null 即回到跟随 Gitea 的默认分支。
   assert.equal((await put({ ...follow, defaultBranch: null, expectedVersion: 1 })).status, 200);
   assert.equal((await repoSettingsRow(h)).defaultBranch, null);
+});
+
+test("自动评审分支:去空白去重后落库,列表与 409 都带得出,清成 null 即所有分支", async () => {
+  const h = await startPanelHarness();
+  await seedAvailableModelService(h, "test", ["global-model"]);
+  assert.equal((await h.api("POST", "/repos", { owner: PR.owner, repo: PR.repo })).status, 201);
+  const put = (autoReviewBranches: unknown, expectedVersion: number): Promise<Response> =>
+    h.api("PUT", `/repos/${GITEA_REPO.id}/settings`, {
+      reviewers: null,
+      auxiliaryModel: null,
+      minReportSeverity: null,
+      defaultBranch: null,
+      autoReviewBranches,
+      expectedVersion,
+    });
+
+  assert.equal((await put([" dev ", "release/*", "dev"], 0)).status, 200);
+  assert.deepEqual((await repoSettingsRow(h)).autoReviewBranches, ["dev", "release/*"]);
+
+  const stale = await put(null, 0);
+  assert.equal(stale.status, 409);
+  const { current } = (await stale.json()) as { current: { autoReviewBranches: unknown } };
+  assert.deepEqual(current.autoReviewBranches, ["dev", "release/*"]);
+
+  assert.equal((await put(null, 1)).status, 200);
+  assert.equal((await repoSettingsRow(h)).autoReviewBranches, null);
 });
 
 test("仓库配置的期望版本过期即 409,响应带当前值", async () => {
@@ -393,6 +443,7 @@ test("仓库配置的期望版本过期即 409,响应带当前值", async () => 
       auxiliaryModel: null,
       minReportSeverity: "P0",
       defaultBranch: null,
+      autoReviewBranches: null,
       expectedVersion: 0,
     })).status,
     200,
@@ -404,6 +455,7 @@ test("仓库配置的期望版本过期即 409,响应带当前值", async () => 
     auxiliaryModel: null,
     minReportSeverity: "P2",
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 0,
   });
   assert.equal(stale.status, 409);
@@ -414,6 +466,7 @@ test("仓库配置的期望版本过期即 409,响应带当前值", async () => 
       auxiliaryModel: null,
       minReportSeverity: "P0",
       defaultBranch: null,
+      autoReviewBranches: null,
       settingsVersion: 1,
     },
   });
@@ -422,6 +475,7 @@ test("仓库配置的期望版本过期即 409,响应带当前值", async () => 
     auxiliaryModel: null,
     minReportSeverity: "P0",
     defaultBranch: null,
+    autoReviewBranches: null,
     globalMinReportSeverity: "P2",
     settingsVersion: 1,
   });
@@ -433,6 +487,7 @@ test("仓库配置的期望版本过期即 409,响应带当前值", async () => 
     auxiliaryModel: null,
     minReportSeverity: "P2",
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 0,
   });
   assert.equal(staleWithMissingModel.status, 409);
@@ -443,6 +498,7 @@ test("仓库配置的期望版本过期即 409,响应带当前值", async () => 
       auxiliaryModel: null,
       minReportSeverity: "P0",
       defaultBranch: null,
+      autoReviewBranches: null,
       settingsVersion: 1,
     },
   });
@@ -467,6 +523,7 @@ test("仓库覆盖里已有失效模型:只改等级与辅助模型照常保存,
     auxiliaryModel: auxiliary,
     minReportSeverity: "P1",
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 0,
   });
   assert.equal(kept.status, 200, await kept.text());
@@ -475,6 +532,7 @@ test("仓库覆盖里已有失效模型:只改等级与辅助模型照常保存,
     auxiliaryModel: auxiliary,
     minReportSeverity: "P1",
     defaultBranch: null,
+    autoReviewBranches: null,
     globalMinReportSeverity: "P2",
     settingsVersion: 1,
   });
@@ -485,6 +543,7 @@ test("仓库覆盖里已有失效模型:只改等级与辅助模型照常保存,
     auxiliaryModel: auxiliary,
     minReportSeverity: "P0",
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 1,
   });
   assert.equal(changed.status, 400);
@@ -496,6 +555,7 @@ test("仓库覆盖里已有失效模型:只改等级与辅助模型照常保存,
     auxiliaryModel: { provider: "vanished-service", model: "missing" },
     minReportSeverity: "P1",
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 1,
   });
   assert.equal(badAuxiliary.status, 400);
@@ -505,6 +565,7 @@ test("仓库覆盖里已有失效模型:只改等级与辅助模型照常保存,
     auxiliaryModel: auxiliary,
     minReportSeverity: "P1",
     defaultBranch: null,
+    autoReviewBranches: null,
     globalMinReportSeverity: "P2",
     settingsVersion: 1,
   });
@@ -521,6 +582,7 @@ test("仓库辅助模型的档位判据与全局同一套:模型不支持的那�
     auxiliaryModel: { provider: "test", model: "global-model", thinkingLevel: "high" },
     minReportSeverity: "P1",
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 0,
   });
   assert.equal(level.status, 400);
@@ -530,6 +592,7 @@ test("仓库辅助模型的档位判据与全局同一套:模型不支持的那�
     auxiliaryModel: null,
     minReportSeverity: null,
     defaultBranch: null,
+    autoReviewBranches: null,
     globalMinReportSeverity: "P2",
     settingsVersion: 0,
   }, "被拒的那一次一项都不写");
@@ -540,6 +603,7 @@ test("仓库辅助模型的档位判据与全局同一套:模型不支持的那�
     auxiliaryModel: { provider: "test", model: "global-model" },
     minReportSeverity: null,
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 0,
   });
   assert.equal(off.status, 200, await off.text());
@@ -585,6 +649,7 @@ test("辅助模型三级解析:仓库覆盖 ?? 全局 ?? 生效组合第一个,�
       auxiliaryModel: null,
       minReportSeverity: null,
       defaultBranch: null,
+      autoReviewBranches: null,
       expectedVersion: 0,
     })).status,
     200,
@@ -630,6 +695,7 @@ test("辅助模型三级解析:仓库覆盖 ?? 全局 ?? 生效组合第一个,�
       auxiliaryModel: { provider: "test", model: "swapped-model" },
       minReportSeverity: null,
       defaultBranch: null,
+      autoReviewBranches: null,
       expectedVersion: 1,
     })).status,
     200,
@@ -691,6 +757,7 @@ test("仓库覆盖只接受可用候选，失效保存项仍能移除或清为�
     auxiliaryModel: null,
     minReportSeverity: null,
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 0,
   });
   assert.equal(blocked.status, 400);
@@ -701,6 +768,7 @@ test("仓库覆盖只接受可用候选，失效保存项仍能移除或清为�
     auxiliaryModel: null,
     minReportSeverity: null,
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 0,
   });
   assert.equal(saved.status, 200);
@@ -720,6 +788,7 @@ test("仓库覆盖只接受可用候选，失效保存项仍能移除或清为�
         auxiliaryModel: null,
         minReportSeverity: null,
         defaultBranch: null,
+        autoReviewBranches: null,
         expectedVersion: 1,
       })
     ).status,

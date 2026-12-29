@@ -12,7 +12,8 @@ export type FindingDiffSource = {
   runId: number;
   /**
    * 位置落在更早那一轮时的标记:那一轮在这个阶段时间线里排第几(从 1 起,与阶段页
-   * 其余处的轮次编号同一套)、它的 head commit。位置就在最新一轮上时为 null,不标。
+   * 其余处的轮次编号同一套)、它的 head commit。位置就在最新一轮上、或最新一轮审的还是
+   * 同一个 head commit(没开起来的那一轮不重定位)时为 null,不标。
    */
   stale: { round: number; headSha: string } | null;
 };
@@ -30,7 +31,7 @@ export function findingDiffSource(
   return {
     runId: placedRunId,
     stale:
-      index === timeline.length - 1
+      timeline[index]!.headSha === timeline.at(-1)!.headSha
         ? null
         : { round: roundNumbers(timeline).get(placedRunId)!, headSha: timeline[index]!.headSha },
   };

@@ -23,6 +23,11 @@ test("位置跟到最新一轮:画最新那一轮的 diff,不标已过期", () =
   assert.deepEqual(findingDiffSource(12, TIMELINE), { runId: 12, stale: null });
 });
 
+test("最新一轮审的是同一个 head:代码没变,不标已过期", () => {
+  const timeline = [...TIMELINE, { runId: 13, headSha: TIMELINE[1]!.headSha }];
+  assert.deepEqual(findingDiffSource(12, timeline), { runId: 12, stale: null });
+});
+
 test("一轮都还没跑过、或这条已经不在阶段汇总里:给不出来源", () => {
   assert.equal(findingDiffSource(12, []), null);
   assert.equal(findingDiffSource(99, TIMELINE), null);

@@ -155,7 +155,7 @@ async function runGitTool(cwd: string, args: readonly string[]): Promise<string>
   } catch (error) {
     // maxBuffer 触顶抛的是裸 Node 错误,先于 truncateOutput 的软截断。换成模型
     // 能行动的一句话,与截断提示同一口径。
-    if ((error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDOUT_MAXBUFFER") {
+    if ((error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
       throw new Error(
         "output exceeded the hard limit — narrow the query to fewer paths (after --), or use -U0",
       );

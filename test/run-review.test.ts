@@ -2051,6 +2051,7 @@ async function setRepoMinReportSeverity(
       auxiliaryModelJson: repo.auxiliaryModelJson,
       minReportSeverity: severity,
       defaultBranch: repo.defaultBranch,
+      autoReviewBranches: repo.autoReviewBranches,
     })).ok,
     true,
   );

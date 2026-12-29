@@ -161,6 +161,7 @@ async function setThreshold(h: PanelHarness, severity: "P0" | "P1" | "P2" | null
     auxiliaryModel: row.auxiliaryModel,
     minReportSeverity: severity,
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: row.settingsVersion,
   });
   assert.equal(response.status, 200, await response.text());

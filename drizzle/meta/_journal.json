@@ -36,6 +36,13 @@
       "when": 1797903738048,
       "tag": "0004_square_santa_claus",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798535002162,
+      "tag": "0005_fuzzy_echo",
+      "breakpoints": true
     }
   ]
 }

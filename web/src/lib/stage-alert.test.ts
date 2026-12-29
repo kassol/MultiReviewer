@@ -10,7 +10,7 @@ import { stageAlertDetail, stageAlertText, type StageRunAlert } from "./stage-al
 
 /** 三档的开关拼成一个警示。收尾失败那一档带原因第一行,它非空即这一档成立。 */
 function alert(model: boolean, batch: boolean, closing: string | null): StageRunAlert {
-  return { modelFailed: model, batchFailed: batch, closingFailure: closing };
+  return { modelFailed: model, batchFailed: batch, closingFailure: closing, notStarted: false };
 }
 
 test("徽章文案:七种组合各说各的,每一档都落在看得见的字里", () => {
@@ -21,6 +21,12 @@ test("徽章文案:七种组合各说各的,每一档都落在看得见的字里
   assert.equal(stageAlertText(alert(true, false, "x")), "上一轮有模型没跑成，没有正常收尾");
   assert.equal(stageAlertText(alert(false, true, "x")), "上一轮有批次没跑成，没有正常收尾");
   assert.equal(stageAlertText(alert(true, true, "x")), "上一轮有模型与批次没跑成，没有正常收尾");
+});
+
+test("没开起来的一轮:只说没有开始与原因,不说模型没跑成或没能落到 Forge 上", () => {
+  const unstarted = { ...alert(false, false, "审查没有开始:差异过大"), notStarted: true };
+  assert.equal(stageAlertText(unstarted), "上一轮审查没有开始");
+  assert.equal(stageAlertDetail(unstarted), "审查没有开始:差异过大");
 });
 
 test("悬停整句:收尾失败那一档带上原因,其余两档不受影响", () => {

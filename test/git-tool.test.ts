@@ -53,6 +53,17 @@ test("git 自身的失败带 stderr 抛出", async () => {
   await assert.rejects(runGit(repo, ["show", "deadbeef".repeat(5)]), /bad object|missing/);
 });
 
+test("输出触顶时换成模型能行动的一句,不抛裸的 Node 错误", async () => {
+  writeFileSync(join(repo, "big.txt"), "x".repeat(11 * 1024 * 1024));
+  git(repo, "add", "big.txt");
+  git(repo, "commit", "-q", "-m", "big");
+  const tool = gitTool(repo);
+  await assert.rejects(
+    tool.execute("id", { args: ["show", "HEAD:big.txt"] }, undefined, undefined, {} as never),
+    /exceeded the hard limit/,
+  );
+});
+
 test("网络与写子命令被拒", () => {
   assert.match(rejectGitArgs(["fetch", "origin"])!, /rejected/);
   assert.match(rejectGitArgs(["push"])!, /rejected/);

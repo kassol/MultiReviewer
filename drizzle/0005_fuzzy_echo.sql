@@ -1,0 +1,1 @@
+ALTER TABLE "repo" ADD COLUMN "auto_review_branches" text[];

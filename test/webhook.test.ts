@@ -38,15 +38,25 @@ const GENERATION = 1;
 const REPO_B_ID = 102;
 const KEY_B = "gadgets-key-gen1";
 
+/** 一次投递里会变的那几格。`baseRef` 是 pull request 要合入的分支。 */
+type Delivery = { headSha: string; draft?: boolean; number?: number; baseRef?: string };
+
 /**
  * 两个平台的 pull_request payload 字段路径逐字相同(依据见 `src/webhook/server.ts`
  * 的注释),差别只在 action 的拼写,因此共用一个构造器。
  */
-function prPayload(action: string, headSha: string, draft = false): unknown {
+function prPayload(
+  action: string,
+  { headSha, draft = false, number = PR.number, baseRef }: Delivery,
+): unknown {
   return {
     action,
-    number: PR.number,
-    pull_request: { draft, head: { sha: headSha } },
+    number,
+    pull_request: {
+      draft,
+      head: { sha: headSha },
+      ...(baseRef === undefined ? {} : { base: { ref: baseRef } }),
+    },
     repository: { id: REPO_ID, name: PR.repo, owner: { login: PR.owner } },
   };
 }
@@ -79,6 +89,20 @@ function gatedReviewer(model: string): Reviewer & {
       return { model, findings: [], anomalies: [], rejectedToolCalls: 0, anchorRejections: 0 };
     },
   };
+}
+
+/** 只改自动评审分支这一格,其余原样带过去。 */
+async function setAutoReviewBranches(databaseUrl: string, branches: string[] | null): Promise<void> {
+  const store = openStore(databaseUrl);
+  const repo = (await store.getRepo(REPO_ID))!;
+  const saved = await store.putRepoSettings(REPO_ID, repo.settingsVersion, {
+    reviewersJson: repo.reviewersJson,
+    auxiliaryModelJson: repo.auxiliaryModelJson,
+    minReportSeverity: repo.minReportSeverity,
+    defaultBranch: repo.defaultBranch,
+    autoReviewBranches: branches,
+  });
+  assert.equal(saved.ok, true);
 }
 
 type Settle = { event: NormalizedEvent; error?: unknown };
@@ -218,9 +242,9 @@ async function startHarness(options: HarnessOptions = {}) {
   async function deliver(
     platform: Platform,
     action: string,
-    delivery: { headSha: string; draft?: boolean },
+    delivery: Delivery,
   ): Promise<Response> {
-    const body = JSON.stringify(prPayload(action, delivery.headSha, delivery.draft));
+    const body = JSON.stringify(prPayload(action, delivery));
     // Gitea 为兼容 GitHub 的接收端连 X-GitHub-Event 一起发,真实投递就是两个头都在。
     const eventHeaders =
       platform === "gitea"
@@ -290,7 +314,7 @@ test("知识集还没确认的仓库:投递照常受理但不跑 Run,知识确�
 
 test("签名错误或缺失的投递返回 401 且不触发 Review Run", async () => {
   const h = await startHarness();
-  const body = JSON.stringify(prPayload("opened", "sha-1"));
+  const body = JSON.stringify(prPayload("opened", { headSha: "sha-1" }));
   const eventHeader = { "x-github-event": "pull_request" };
 
   const wrong = await h.post(body, {
@@ -329,8 +353,8 @@ test("Gitea 的两个 action 规范化后与 GitHub 得到同一形状", async (
     ["opened", "opened"],
     ["synchronized", "synchronize"],
   ] as const) {
-    const gitea = normalized("gitea", prPayload(giteaAction, "sha-1"));
-    const github = normalized("github", prPayload(githubAction, "sha-1"));
+    const gitea = normalized("gitea", prPayload(giteaAction, { headSha: "sha-1", baseRef: "dev" }));
+    const github = normalized("github", prPayload(githubAction, { headSha: "sha-1", baseRef: "dev" }));
 
     const { platform: giteaPlatform, ...giteaRest } = gitea;
     const { platform: githubPlatform, ...githubRest } = github;
@@ -367,7 +391,7 @@ test("草稿 PR 的投递返回 200 但不触发 Review Run", async () => {
 
 test("不关心的事件类型与 action 返回 200 且不触发 Review Run", async () => {
   const h = await startHarness();
-  const body = JSON.stringify(prPayload("opened", "sha-1"));
+  const body = JSON.stringify(prPayload("opened", { headSha: "sha-1" }));
 
   const otherEvent = await h.post(body, {
     "x-github-event": "push",
@@ -439,27 +463,29 @@ test("Webhook 响应在 Review Run 完成之前就返回", async () => {
   assert.equal(h.settled.length, 1);
 });
 
-test("同一仓库同一 head commit 重复投递只产生一次 Review Run", async () => {
-  const h = await startHarness();
+test("同一 pull request 的同一 head commit 正在审时忽略重复投递,审完之后再投照常审", async () => {
+  const reviewer = gatedReviewer("gated-model");
+  const h = await startHarness({ reviewer });
 
-  assert.equal((await h.deliver("github", "opened", { headSha: "sha-1" })).status, 200);
-  assert.equal(
-    (await h.deliver("github", "synchronize", { headSha: "sha-1" })).status,
-    200,
-  );
+  await h.deliver("github", "opened", { headSha: "sha-1" });
+  await reviewer.entered;
+  assert.equal((await h.deliver("github", "synchronize", { headSha: "sha-1" })).status, 200);
   assert.deepEqual(h.dispatched, [PR]);
+  assert.equal(countLines(h.deliveries, "正在审,跳过"), 1);
+  // 另一个 pull request 带着同一个 commit,不受这一轮影响。
+  await h.deliver("github", "opened", { headSha: "sha-1", number: 8 });
+  assert.deepEqual(h.dispatched, [PR, { ...PR, number: 8 }]);
 
-  // 换 head commit 即新的幂等键,照常再跑一次。
-  h.forge.pullRequest.headSha = h.repo.pushToHead({ "src/answer.ts": "export const answer = 3;\n" });
-  assert.equal(
-    (await h.deliver("github", "synchronize", { headSha: "sha-2" })).status,
-    200,
-  );
-  assert.deepEqual(h.dispatched, [PR, PR]);
+  reviewer.release();
+  await h.settledAtLeast(2);
+  await h.deliver("github", "synchronize", { headSha: "sha-1" });
+  await h.settledAtLeast(3);
+  assert.deepEqual(h.dispatched, [PR, { ...PR, number: 8 }, PR]);
 });
 
 test("并发投递同一个 head commit 仍然只产生一次 Review Run", async () => {
-  const h = await startHarness();
+  const reviewer = gatedReviewer("gated-model");
+  const h = await startHarness({ reviewer });
 
   const responses = await Promise.all([
     h.deliver("github", "synchronize", { headSha: "sha-1" }),
@@ -471,6 +497,88 @@ test("并发投递同一个 head commit 仍然只产生一次 Review Run", async
     [200, 200],
   );
   assert.deepEqual(h.dispatched, [PR]);
+  reviewer.release();
+  await h.settledAtLeast(1);
+});
+
+test("库里还没结束的那一轮(重启后续跑、面板开的)同样挡住同一 head commit 的投递", async () => {
+  const h = await startHarness();
+  await openStore(h.db.url).startRun({
+    owner: PR.owner,
+    repo: PR.repo,
+    pullNumber: PR.number,
+    headSha: "sha-1",
+    startedAt: "2026-12-29T00:00:00.000Z",
+    changedFiles: 1,
+    changedLines: 1,
+    batchCount: 1,
+    reviewerPins: [],
+  });
+
+  await h.deliver("github", "synchronize", { headSha: "sha-1" });
+  assert.deepEqual(h.dispatched, []);
+  // 换了 head commit 的不挡。
+  await h.deliver("github", "synchronize", { headSha: "sha-2" });
+  assert.deepEqual(h.dispatched, [PR]);
+  await h.settledAtLeast(1);
+});
+
+test("同一 head commit 换一个 pull request 照常审,前一个失败与否都一样", async () => {
+  const h = await startHarness();
+  h.control.failNextRun = true;
+
+  await h.deliver("gitea", "opened", { headSha: "sha-1" });
+  await h.settledAtLeast(1);
+  await h.deliver("gitea", "opened", { headSha: "sha-1", number: 8 });
+  await h.settledAtLeast(2);
+
+  assert.deepEqual(h.dispatched, [PR, { ...PR, number: 8 }]);
+});
+
+test("模型配置坏了、审查没开起来:面板上留一轮带原因的失败", async () => {
+  const h = await startHarness();
+  await withTestDb(h.db.url, async (sql) => await sql("UPDATE repo SET reviewers = '{坏' WHERE id = $1", REPO_ID));
+
+  assert.equal((await h.deliver("gitea", "opened", { headSha: "sha-1" })).status, 200);
+  assert.deepEqual(h.dispatched, []);
+  const { timeline } = await openStore(h.db.url).stageSummary({
+    owner: PR.owner,
+    repo: PR.repo,
+    pullNumber: PR.number,
+  });
+  assert.equal(timeline.length, 1);
+  assert.match(timeline[0]!.failure!, /^审查没有开始:/);
+});
+
+test("自动评审分支:只审目标分支命中的投递,没配即全审", async () => {
+  const h = await startHarness();
+  await setAutoReviewBranches(h.db.url, ["dev", "release/*"]);
+
+  await h.deliver("gitea", "opened", { headSha: "sha-1", baseRef: "master" });
+  await h.deliver("gitea", "opened", { headSha: "sha-1", baseRef: "release/1/hotfix" });
+  await h.deliver("gitea", "opened", { headSha: "sha-1" });
+  assert.deepEqual(h.dispatched, []);
+  assert.equal(countLines(h.deliveries, "目标分支 master 不在自动评审分支里,不审"), 1);
+
+  await h.deliver("gitea", "opened", { headSha: "sha-1", baseRef: "dev" });
+  await h.settledAtLeast(1);
+  await h.deliver("gitea", "opened", { headSha: "sha-1", baseRef: "release/1.2" });
+  await h.settledAtLeast(2);
+  assert.deepEqual(h.dispatched, [PR, PR]);
+
+  await setAutoReviewBranches(h.db.url, null);
+  await h.deliver("gitea", "opened", { headSha: "sha-1", baseRef: "master" });
+  await h.settledAtLeast(3);
+  assert.equal(h.dispatched.length, 3);
+});
+
+test("目标分支不自动评审的 pull request,关闭时照常回填", async () => {
+  const h = await startHarness();
+  await setAutoReviewBranches(h.db.url, ["dev"]);
+
+  await h.deliver("gitea", "closed", { headSha: "sha-1", baseRef: "master" });
+  await h.settledAtLeast(1);
+  assert.equal(countLines(h.deliveries, "PR 已关闭,回填处置状态"), 1);
 });
 
 test("后台 Review Run 抛异常时进程不崩,下一次投递照常受理", async () => {
@@ -510,8 +618,7 @@ test("通过签名的投递都留痕,说明这次做了什么", async () => {
   assert.match(h.deliveries[0]!, /gitea .+#7 opened @/);
   assert.match(h.deliveries[0]!, /开始审查/);
 
-  // 重复投递、草稿、不触发的 action、非 pull request 事件,四种「没动静」各自留痕。
-  await h.deliver("gitea", "opened", { headSha: h.repo.headSha });
+  // 草稿、不触发的 action、非 pull request 事件,三种「没动静」各自留痕。
   await h.deliver("gitea", "opened", { headSha: h.repo.headSha, draft: true });
   await h.deliver("gitea", "labeled", { headSha: h.repo.headSha });
   const push = JSON.stringify({
@@ -520,7 +627,6 @@ test("通过签名的投递都留痕,说明这次做了什么", async () => {
   await h.post(push, { "x-gitea-event": "push", "x-hub-signature-256": sign(push) });
 
   const joined = h.deliveries.join("\n");
-  assert.match(joined, /已经审过,跳过/);
   assert.match(joined, /草稿,不审/);
   assert.match(joined, /labeled 动作不触发审查/);
   assert.match(joined, /收到 push 事件/);
@@ -612,18 +718,15 @@ test("关心的判定结果逐条记,不去重", async () => {
   await h.deliver("github", "opened", { headSha: h.repo.headSha, draft: true });
   await h.deliver("github", "opened", { headSha: h.repo.headSha });
   await h.settledAtLeast(1);
-  await h.deliver("github", "synchronize", { headSha: h.repo.headSha });
-  await h.deliver("github", "synchronize", { headSha: h.repo.headSha });
 
   // 这几档是本服务对 pull request 的判定结果,少记一条就看不出投递还在进来。
   assert.equal(countLines(h.deliveries, "草稿,不审"), 2);
   assert.equal(countLines(h.deliveries, "开始审查"), 1);
-  assert.equal(countLines(h.deliveries, "已经审过,跳过"), 2);
 });
 
 test("路由:签名正确但路径不对的投递一律 404,不触发也不留痕", async () => {
   const h = await startHarness();
-  const body = JSON.stringify(prPayload("opened", "sha-1"));
+  const body = JSON.stringify(prPayload("opened", { headSha: "sha-1" }));
   const headers = {
     "x-github-event": "pull_request",
     "x-hub-signature-256": sign(body),
@@ -651,7 +754,7 @@ test("路由:投递入口只认 POST,静态产物不走页面兜底", async () =
 
 test("路由:带查询参数的 POST /webhook 照常受理", async () => {
   const h = await startHarness();
-  const body = JSON.stringify(prPayload("opened", "sha-1"));
+  const body = JSON.stringify(prPayload("opened", { headSha: "sha-1" }));
 
   // hook URL 将携带 `?k=<代次>`(ADR 0007),查询参数不参与路径匹配。
   const response = await h.post(
@@ -767,7 +870,7 @@ test("准入拒绝的记录:仓库名滤掉控制字符,集合封顶后不再记
 
 test("代次缺失或对不上时回 401,与未注册分成两类记录", async () => {
   const h = await startHarness();
-  const body = JSON.stringify(prPayload("opened", "sha-1"));
+  const body = JSON.stringify(prPayload("opened", { headSha: "sha-1" }));
   const headers = { "x-gitea-event": "pull_request", "x-hub-signature-256": sign(body) };
 
   // 代次是索引不是凭证,取错即 401(ADR 0007):缺失、不存在的代次、非十进制整数各一档。
@@ -802,7 +905,7 @@ test("仓库改名或转移 owner 后,凭 payload 里的 id 照常匹配", async
 
 test("签名不过的投递不进日志——否则日志由外人写", async () => {
   const h = await startHarness();
-  const body = JSON.stringify(prPayload("opened", h.repo.headSha));
+  const body = JSON.stringify(prPayload("opened", { headSha: h.repo.headSha }));
 
   const response = await h.post(body, {
     "x-gitea-event": "pull_request",
@@ -813,7 +916,7 @@ test("签名不过的投递不进日志——否则日志由外人写", async ()
   assert.deepEqual(h.deliveries, []);
 });
 
-test("容器 PR 的事件按分支前缀丢弃,不触发审查也不进幂等表", async () => {
+test("容器 PR 的事件按分支前缀丢弃,不触发审查", async () => {
   const h = await startHarness();
   // 容器 PR 的两条分支都带固定前缀(ADR 0012),增量评审会投一次 synchronized。
   const container = async (action: string): Promise<Response> => {
@@ -836,14 +939,9 @@ test("容器 PR 的事件按分支前缀丢弃,不触发审查也不进幂等表
   assert.equal((await container("opened")).status, 200);
   assert.equal((await container("synchronized")).status, 200);
   assert.deepEqual(h.dispatched, []);
-
-  const rows = await withTestDb(h.db.url, async (sql) =>
-    await sql("SELECT COUNT(*) AS n FROM webhook_delivery"),
-  );
-  assert.equal(Number(rows[0]!["n"]), 0);
 });
 
-test("服务正在排空:投递回 503、不开跑,幂等键也不被占走", async () => {
+test("服务正在排空:投递回 503、不开跑", async () => {
   const drain = createDrain();
   const h = await startHarness({ drain });
 
@@ -858,10 +956,4 @@ test("服务正在排空:投递回 503、不开跑,幂等键也不被占走", as
   assert.equal(response.status, 503);
   assert.equal(h.dispatched.length, before);
   assert.ok(h.deliveries.some((line) => line.includes("排空")));
-
-  // 排空期间那个 head commit 的幂等键没被占走:起回来之后它仍然审得了。
-  const claimed = (
-    await withTestDb(h.db.url, async (sql) => await sql("SELECT head_sha FROM webhook_delivery"))
-  ).map((row) => String(row["head_sha"]));
-  assert.deepEqual(claimed, ["sha-1"]);
 });

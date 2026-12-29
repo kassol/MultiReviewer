@@ -546,6 +546,7 @@ test("全局组合与每仓库覆盖都拒绝新的空组合", async () => {
     auxiliaryModel: null,
     minReportSeverity: null,
     defaultBranch: null,
+    autoReviewBranches: null,
     expectedVersion: 0,
   });
   assert.equal(override.status, 400);
@@ -698,6 +699,7 @@ test("思考档位随模型组合与仓库覆盖一起读写,取值不认得或�
       auxiliaryModel: null,
       minReportSeverity: null,
       defaultBranch: null,
+      autoReviewBranches: null,
       expectedVersion: 0,
     })).status,
     200,

@@ -649,6 +649,7 @@ test("只被辅助模型引用的模型照样拦下删服务与摘唯一来源�
       auxiliaryModelJson: auxiliary,
       minReportSeverity: null,
       defaultBranch: null,
+      autoReviewBranches: null,
     })).ok,
     true,
   );
@@ -662,6 +663,7 @@ test("只被辅助模型引用的模型照样拦下删服务与摘唯一来源�
       auxiliaryModelJson: null,
       minReportSeverity: null,
       defaultBranch: null,
+      autoReviewBranches: null,
     })).ok,
     true,
   );
@@ -948,6 +950,7 @@ test("两个 Store handle 交错时组合写与服务来源删除互相原子阻
         auxiliaryModelJson: null,
         minReportSeverity: null,
         defaultBranch: null,
+        autoReviewBranches: null,
       }),
       { ok: false, reason: "unavailable" },
     );

@@ -59,6 +59,8 @@ export type StageRunAlert = {
    * 去阶段页的时间线。
    */
   closingFailure: string | null;
+  /** 这一轮没开起来(ADR 0038):没有批次、没有结论,`closingFailure` 就是没开起来的原因。 */
+  notStarted: boolean;
 };
 
 /**

@@ -44,7 +44,6 @@ import {
   modelSupplement,
   repo as repoTable,
   repoKey,
-  webhookDelivery,
 } from "../schema/repos.ts";
 import { finding, reviewRun } from "../schema/runs.ts";
 import type {
@@ -206,7 +205,6 @@ type ReposMethods = Pick<
   | "updateModelServiceModelStates"
   | "replaceModelSpecOverrides"
   | "listModelSupplements"
-  | "claimDelivery"
 >;
 
 export function reposMethods(ctx: StoreContext): ReposMethods {
@@ -409,6 +407,7 @@ export function reposMethods(ctx: StoreContext): ReposMethods {
     auxiliaryModelJson: row.auxiliaryModel,
     minReportSeverity: readMinReportSeverity(row.minReportSeverity ?? undefined),
     defaultBranch: row.defaultBranch,
+    autoReviewBranches: row.autoReviewBranches,
     settingsVersion: row.settingsVersion,
   });
 
@@ -550,6 +549,7 @@ export function reposMethods(ctx: StoreContext): ReposMethods {
             auxiliaryModel: settings.auxiliaryModelJson,
             minReportSeverity: settings.minReportSeverity,
             defaultBranch: settings.defaultBranch,
+            autoReviewBranches: settings.autoReviewBranches,
             settingsVersion: version,
           })
           .where(eq(repoTable.id, repoId));
@@ -1399,16 +1399,6 @@ export function reposMethods(ctx: StoreContext): ReposMethods {
         targetFingerprint: row.targetFingerprint,
         createdAt: row.createdAt,
       }));
-    },
-
-    async claimDelivery(owner, repo, headSha) {
-      // 判重靠唯一约束上的插入冲突:插得进即这一次是第一次,插不进即已经领走过。
-      const claimed = await orm
-        .insert(webhookDelivery)
-        .values({ owner, repo, headSha, claimedAt: new Date().toISOString() })
-        .onConflictDoNothing()
-        .returning({ id: webhookDelivery.id });
-      return claimed.length > 0;
     },
   };
 }
