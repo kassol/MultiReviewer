@@ -685,7 +685,7 @@ Agent 会话页的中栏是一块占满视口的聊天工作台,整页不滚:`Pa
 
 ### 9.2 表单
 
-- Label 始终可见，使用 `Text as="label"` 并保持 `htmlFor`/`id` 关联；placeholder 只提供输入示例。
+- Label 始终可见，使用 `Text as="label"` 并保持 `htmlFor`/`id` 关联；placeholder 只提供输入示例，颜色取 `--v8-text-secondary`（对比度过 4.5:1）。
 - 文本输入使用 `TextField.Root`，搜索图标等附件进入 `TextField.Slot`。
 - 帮助信息使用相邻 `HelpTooltip`，不用小标题承载说明。
 - 字段错误紧邻字段显示；提交级错误使用 Callout。唯一的例外是审查策略页：结果写在常驻动作条那一行，页面有两屏高，Callout 放在哪一端都可能在视口外。弹窗里的提交错误同样是 Callout，放在弹窗内、紧挨底部动作，不写到被遮罩挡住的页面上。

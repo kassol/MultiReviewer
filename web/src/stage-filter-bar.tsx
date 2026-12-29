@@ -17,7 +17,11 @@ import {
 } from "@radix-ui/themes";
 
 import { Button } from "@/components/theme-button";
-import { isDefaultStageList, type StageListFilters } from "@/lib/stage-list-filters";
+import {
+  DEFAULT_STAGE_LIST_FILTERS,
+  isDefaultStageList,
+  type StageListFilters,
+} from "@/lib/stage-list-filters";
 import { useMediaQuery } from "@/lib/use-media-query";
 
 import { SummaryRate } from "./summary-rate.tsx";
@@ -107,7 +111,11 @@ function CreatorSelect({
         else if (next.startsWith(CREATOR_PREFIX)) onChange({ creator: next.slice(CREATOR_PREFIX.length) });
       }}
     >
-      <Select.Trigger aria-label="按创建人筛选" className="max-sm:w-full sm:w-[8.5rem]" />
+      <Select.Trigger
+        aria-label="按创建人筛选"
+        title={value ?? undefined}
+        className="max-sm:w-full sm:w-[8.5rem]"
+      />
       <Select.Content>
         <Select.Item value="all">全部创建人</Select.Item>
         {options.map((name) => (
@@ -191,6 +199,8 @@ function StageSearch({
             size="1"
             variant="ghost"
             color="gray"
+            // ghost 默认按内容算尺寸,触屏的 44px 之外还会再加内边距,比输入框还高。
+            className="box-border"
             aria-label="清空搜索"
             onClick={() => {
               setDraft("");
@@ -219,6 +229,7 @@ export function StageFilterBar({
   /** 带着搜索词的新结果还没到。 */
   searching: boolean;
   onChange: Change;
+  /** 恢复默认并把焦点交给列表。 */
   onReset: () => void;
 }) {
   const wide = useMediaQuery("(width >= 40rem)");
@@ -228,10 +239,7 @@ export function StageFilterBar({
   const knownCreators = lastCreators.current;
   // 恢复默认时搜索框整个换掉:还没写进地址的草稿也要一起丢,不然它随后又搜一次。
   const [resets, setResets] = useState(0);
-  const reset = (): void => {
-    setResets((count) => count + 1);
-    onReset();
-  };
+  const dropSearchDraft = (): void => setResets((count) => count + 1);
   const search = (
     <StageSearch key={resets} value={filters.query} searching={searching} onChange={onChange} />
   );
@@ -252,7 +260,10 @@ export function StageFilterBar({
           color="gray"
           size="1"
           className={`m-0 shrink-0 ${isDefaultStageList(filters) ? "invisible" : ""}`}
-          onClick={reset}
+          onClick={() => {
+            dropSearchDraft();
+            onReset();
+          }}
         >
           恢复默认
         </Button>
@@ -301,7 +312,11 @@ export function StageFilterBar({
                     color="gray"
                     size="3"
                     disabled={isDefaultStageList(filters)}
-                    onClick={reset}
+                    // 不走 `onReset`:它把焦点交给列表,而弹层关上时焦点该回到「筛选」键。
+                    onClick={() => {
+                      dropSearchDraft();
+                      onChange(DEFAULT_STAGE_LIST_FILTERS);
+                    }}
                   >
                     恢复默认
                   </Button>

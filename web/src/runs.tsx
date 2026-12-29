@@ -684,13 +684,12 @@ export function RunsPage({
                 onReset={resetFilters}
               />
               <p role="status" className="sr-only">
-                {stages.isPending || stages.isPlaceholderData || stages.isError
+                {/* 一条都没有时由 `EmptyState` 自己播报,这里不重复。 */}
+                {stages.isPending || stages.isPlaceholderData || stages.isError || flat.length === 0
                   ? ""
-                  : flat.length === 0
-                    ? "没有符合条件的审查阶段"
-                    : stages.hasNextPage
-                      ? `已加载 ${flat.length} 个审查阶段，还有更多`
-                      : `已加载全部 ${flat.length} 个审查阶段`}
+                  : stages.hasNextPage
+                    ? `已加载 ${flat.length} 个审查阶段，还有更多`
+                    : `已加载全部 ${flat.length} 个审查阶段`}
               </p>
 
               <div
