@@ -455,14 +455,20 @@ const STATS_WINDOW = "?from=2026-08-01T00:00:00.000Z&to=2026-09-01T00:00:00.000Z
 
 test("普通用户的仓库、阶段与处置率只含分配到的仓库", async () => {
   const { h, cookie } = await twoRepoHarness();
+  await withTestDb(h.db.url, async (sql) => await sql("UPDATE review_run SET author = repo || '-author'"));
 
   const repos = (await (await get(h, cookie, "/repos")).json()) as { repo: string }[];
   assert.deepEqual(repos.map((row) => row.repo), ["alpha"]);
 
   const stages = (await (await get(h, cookie, "/stages")).json()) as {
     stages: { repo: string }[];
+    creators: string[];
   };
   assert.deepEqual(stages.stages.map((row) => row.repo), ["alpha"]);
+  // 创建人清单与「有没有记录」同样收窄:分配外的仓库连它存在过都看不出来。
+  assert.deepEqual(stages.creators, ["alpha-author"]);
+  const outside = (await (await get(h, cookie, "/stages?owner=acme&repo=beta")).json()) as unknown;
+  assert.deepEqual(outside, { stages: [], nextOffset: null, creators: [], hasStages: false });
 
   const stats = (await (await get(h, cookie, `/stats${STATS_WINDOW}`)).json()) as {
     cells: { repo: string }[];

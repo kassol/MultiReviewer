@@ -172,6 +172,13 @@ test("阶段列表的三个计数逐阶段等于阶段汇总的,历史注入与�
       expected,
     );
 
+    // 「只看待处置」与行上那个数同一口径。
+    const pending = await store.listStages({ offset: 0, limit: 30, pending: true });
+    assert.deepEqual(
+      pending.map((stage) => stage.stageId),
+      stages.filter((stage) => stage.counts.pending > 0).map((stage) => stage.stageId),
+    );
+
     const listed: number[] = [];
     for (const stage of stages) {
       const scope =

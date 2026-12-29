@@ -2333,7 +2333,7 @@ type SyncStore = {
    * 且不属于任何范围审查」的全部轮次,范围审查阶段是它名下的全部轮次。三个计数与
    * `stageSummary` 同一口径(`stageCounts`),整页一条查询算完。
    *
-   * 筛选与分页都在这里做:状态、来源与仓库先筛,再按 `offset` 切页,计数只为这一页
+   * 筛选与分页都在这里做:全部条件先筛,再按 `offset` 切页,计数只为这一页
    * 的那几行算。
    */
   listStages(opts: {
@@ -2348,7 +2348,19 @@ type SyncStore = {
     repos?: readonly { owner: string; repo: string }[];
     status?: StageStatus;
     source?: StageSource;
+    /** 只要这个创建人的,按登录名精确匹配。 */
+    creator?: string;
+    /** 只要还有未处置 Finding 的,口径与 `counts.pending` 同一个。 */
+    pending?: boolean;
+    /** 按标题(不分大小写的包含)或编号(`8` 与 `#8` 都认)搜。空串等于没给。 */
+    search?: string;
   }): StageListItem[];
+  /** 这些仓库里有没有阶段、出现过哪些创建人(按名字排序)。范围的给法与 `listStages` 同一套。 */
+  stageListFacets(opts: {
+    owner?: string;
+    repo?: string;
+    repos?: readonly { owner: string; repo: string }[];
+  }): { hasStages: boolean; creators: string[] };
   /**
    * 一个审查阶段的详情(issue #175):列表里的那一行,加按代码推进分组的时间线。
    *

@@ -35,7 +35,7 @@ import {
   type ThinkingLevel,
 } from "../config.ts";
 import type { AgentSessionWrote } from "../contracts/agent-sessions.ts";
-import type { StageTimelineEntry } from "../contracts/stages.ts";
+import type { StageListPage, StageTimelineEntry } from "../contracts/stages.ts";
 import type { Drain } from "../drain.ts";
 import type { ModelSpecFields, ModelSpecOverrides, ModelSpecProjection, ModelSpecMutationResponse } from "../contracts/model-specs.ts";
 import { applyModelSpecOverrides, validModelSpecOverrides } from "../reviewer/model-spec-overrides.ts";
@@ -6334,12 +6334,14 @@ async function handleRuns(
 
 /** 评审记录一页的行数。行是审查阶段,不是轮次(issue #174)。 */
 const STAGES_PAGE = 30;
+/** 评审记录搜索词的长度上限。 */
+const STAGE_SEARCH_CHARS = 100;
 
 /**
  * 评审记录的一页(issue #174):每行一个审查阶段。全局列表与仓库页读的是同一个端点,
  * 仓库页多给 `owner` + `repo` 一对过滤。
  *
- * 筛选维度是状态与来源,两项都省即全部;认不出来的值一律 400——悄悄按「全部」处理,
+ * 筛选维度是状态、来源、创建人、有没有待处置与搜索词,都省即全部;认不出来的值一律 400——悄悄按「全部」处理,
  * 人看到的就是一份与自己所选无关的列表。翻页用 `offset`:排序键是最新一轮的时间,
  * 新一轮随时会把某一行顶上来,id 游标在这里不成立。
  */
@@ -6365,17 +6367,39 @@ async function handleStages(
   if (sourceRaw !== null && sourceRaw !== "pull-request" && sourceRaw !== "range-review") {
     return sendJson(res, 400, { error: "source 只能是 pull-request 或 range-review" });
   }
-  const stages = await deps.store.listStages({
-    offset,
-    limit: STAGES_PAGE,
+  const pendingRaw = query.get("pending");
+  if (pendingRaw !== null && pendingRaw !== "1") {
+    return sendJson(res, 400, { error: "pending 只能是 1" });
+  }
+  const search = query.get("q");
+  if (search !== null && search.length > STAGE_SEARCH_CHARS) {
+    return sendJson(res, 400, { error: `q 最多 ${STAGE_SEARCH_CHARS} 个字符` });
+  }
+  const creator = query.get("creator");
+  const scope = {
     // 收窄在 SQL 里做:回到 JS 再滤会让「这一页有几行」与翻页游标对不上。
     ...(assignment.refs === undefined ? {} : { repos: assignment.refs }),
     ...(owner !== null && repo !== null ? { owner, repo } : {}),
-    ...(statusRaw === null ? {} : { status: statusRaw }),
-    ...(sourceRaw === null ? {} : { source: sourceRaw }),
-  });
-  const nextOffset = stages.length === STAGES_PAGE ? offset + STAGES_PAGE : null;
-  return sendJson(res, 200, { stages, nextOffset });
+  };
+  const [stages, facets] = await Promise.all([
+    deps.store.listStages({
+      offset,
+      limit: STAGES_PAGE,
+      ...scope,
+      ...(statusRaw === null ? {} : { status: statusRaw }),
+      ...(sourceRaw === null ? {} : { source: sourceRaw }),
+      ...(creator === null ? {} : { creator }),
+      ...(pendingRaw === null ? {} : { pending: true }),
+      ...(search === null ? {} : { search }),
+    }),
+    deps.store.stageListFacets(scope),
+  ]);
+  const page: StageListPage = {
+    stages,
+    nextOffset: stages.length === STAGES_PAGE ? offset + STAGES_PAGE : null,
+    ...facets,
+  };
+  return sendJson(res, 200, page);
 }
 
 /**

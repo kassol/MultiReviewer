@@ -105,6 +105,17 @@ export type StageListItem = {
   latestRunAlert: StageRunAlert | null;
 };
 
+/** `GET /stages` 的一页。 */
+export type StageListPage = {
+  stages: StageListItem[];
+  /** 下一页的 offset;这是最后一页时为 null。 */
+  nextOffset: number | null;
+  /** 仓库过滤范围内出现过的创建人,按名字排序;不受其余筛选影响,给创建人下拉用。 */
+  creators: string[];
+  /** 同一范围里有没有任何阶段:列表空着时分得清是筛没了,还是这个仓库本来就没有记录。 */
+  hasStages: boolean;
+};
+
 /**
  * 时间线里的一轮:这一轮对这个阶段做了什么(issue #168)。
  *

@@ -5,7 +5,7 @@
  * `disposition=fixed` 一起成立,并与 `round` 互斥。
  *
  * 地址是人能改、也会过时的东西,认不出的值一律当作没筛,不报错。阶段页的地址上另带着来时
- * 那份列表的 `status` 与 `source`,这里的参数名因此避开那两个。
+ * 那份列表的筛选(`stage-list-filters.ts`),这里的参数名因此避开那几个。
  */
 export type DispositionFilter = "all" | "pending" | "resolved" | "fixed";
 export type SeverityFilter = "all" | "P0" | "P1" | "P2";

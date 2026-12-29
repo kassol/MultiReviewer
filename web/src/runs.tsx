@@ -3,7 +3,7 @@ import { Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-ro
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { CheckCircledIcon, ChevronRightIcon, CrossCircledIcon } from "@radix-ui/react-icons";
-import { Badge, Callout, SegmentedControl, Select, Skeleton } from "@radix-ui/themes";
+import { Badge, Callout, Select, Skeleton } from "@radix-ui/themes";
 
 import { EmptyState } from "@/components/empty-state";
 import { MasterListItem, MasterListItemText } from "@/components/master-list-item";
@@ -12,6 +12,14 @@ import { PageHeader } from "@/components/page-header";
 import { StatusBadge, type StatusTone } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { stageAlertDetail, stageAlertText } from "@/lib/stage-alert";
+import {
+  DEFAULT_STAGE_LIST_FILTERS,
+  isDefaultStageList,
+  parseStageListFilters,
+  stageListPath,
+  stageListSearch,
+  type StageListFilters,
+} from "@/lib/stage-list-filters";
 import { localClock, localDay } from "@/lib/time";
 import { useMediaQuery } from "@/lib/use-media-query";
 
@@ -19,7 +27,11 @@ import { useMediaQuery } from "@/lib/use-media-query";
  * 评审记录那一行的契约与服务端投影是同一个符号(issue #426),沿用 `StageItem` 这个
  * 名字——面板这边七处引它,改名换不来任何东西。
  */
-import type { StageListItem as StageItem, StageRunAlert } from "../../src/contracts/stages.ts";
+import type {
+  StageListItem as StageItem,
+  StageListPage,
+  StageRunAlert,
+} from "../../src/contracts/stages.ts";
 /*
  * 轮次那一行与它的用量同理(issue #433),沿用 `RunItem` / `UsageSummary` 这两个名字。
  * 轮次的 Finding 这边一个读者都没有:代码差异视图渲染的是阶段汇总里的那份形状,它直接
@@ -41,7 +53,7 @@ import {
 } from "./repo-actions.tsx";
 import { RepoRules } from "./repo-rules.tsx";
 import { clearPanelSession } from "./session.ts";
-import { SummaryRate } from "./summary-rate.tsx";
+import { StageFilterBar } from "./stage-filter-bar.tsx";
 
 export type { RunItem, UsageSummary };
 
@@ -51,12 +63,6 @@ function disposedCount(run: { resolved: number; fixed: number }): number {
 }
 
 export type { StageItem };
-
-type StagesPage = { stages: StageItem[]; nextOffset: number | null };
-
-/** 列表可按状态与来源筛选,两项默认都是全部(issue #174)。 */
-export type StageStatusFilter = "all" | "active" | "closed";
-export type StageSourceFilter = "all" | "pull-request" | "range-review";
 
 /**
  * 一行审查阶段的名字:有标题就用标题,没有的显示 `#编号`(issue #173、#174)。
@@ -215,70 +221,6 @@ function DottedItem({ children }: { children: ReactNode }) {
   );
 }
 
-/** 筛选控件的一档。 */
-function FilterControl<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  options: readonly (readonly [T, string])[];
-  onChange: (next: T) => void;
-}) {
-  return (
-    <SegmentedControl.Root
-      value={value}
-      onValueChange={(next) => {
-        const hit = options.find(([id]) => id === next);
-        if (hit !== undefined) onChange(hit[0]);
-      }}
-      size={{ initial: "3", sm: "1" }}
-      aria-label={label}
-      className="w-fit max-sm:w-full"
-    >
-      {options.map(([id, text]) => (
-        <SegmentedControl.Item key={id} value={id}>
-          {text}
-        </SegmentedControl.Item>
-      ))}
-    </SegmentedControl.Root>
-  );
-}
-
-const STATUS_OPTIONS = [
-  ["all", "全部"],
-  ["active", "进行中"],
-  ["closed", "已结束"],
-] as const satisfies readonly (readonly [StageStatusFilter, string])[];
-
-const SOURCE_OPTIONS = [
-  ["all", "全部来源"],
-  ["pull-request", "pull request"],
-  ["range-review", "范围审查"],
-] as const satisfies readonly (readonly [StageSourceFilter, string])[];
-
-/** 阶段列表的查询串。筛选与分页都在服务端做,这里只负责把它们拼准。 */
-function stagesPath(query: {
-  offset: number;
-  status?: StageStatusFilter;
-  source?: StageSourceFilter;
-  owner?: string;
-  repo?: string;
-}): string {
-  const params = new URLSearchParams();
-  if (query.offset > 0) params.set("offset", String(query.offset));
-  if (query.status !== undefined && query.status !== "all") params.set("status", query.status);
-  if (query.source !== undefined && query.source !== "all") params.set("source", query.source);
-  if (query.owner !== undefined && query.repo !== undefined) {
-    params.set("owner", query.owner);
-    params.set("repo", query.repo);
-  }
-  const search = params.toString();
-  return search === "" ? "/stages" : `/stages?${search}`;
-}
-
 function since(iso: string): string {
   const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
   if (minutes < 1) return "刚刚";
@@ -424,6 +366,20 @@ function RepoSelect({
   );
 }
 
+function EmptyAction({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      color="gray"
+      size={{ initial: "4", sm: "1" }}
+      onClick={onClick}
+    >
+      {children}
+    </Button>
+  );
+}
+
 export function RunsPage({
   canRerun,
   canCreate,
@@ -448,62 +404,56 @@ export function RunsPage({
   const navigate = useNavigate();
   const router = useRouter();
   /*
-   * 三个筛选都记在地址里:链接要能指明列表的哪一片。筛选切换用 replace,否则点几下分段
-   * 控件就把历史塞满。点开一行是跳到那个阶段自己的地址(issue #175),列表页不再开抽屉。
+   * 筛选都记在地址里:链接要能指明列表的哪一片。切换用 replace,否则点几下就把历史塞满。
+   * 点开一行是跳到那个阶段自己的地址(issue #175),列表页不再开抽屉。
    * 仓库那一档是一对 owner + repo(issue #189):只给半个键服务端会 400,所以两个都在
    * 才算数——左栏、窄视口那个 Select 与阶段页的返回写的都是这一对。
    */
-  const filter = useRouterState({
+  const { filters, repository } = useRouterState({
     select: (state) => {
-      const search = state.location.search as {
-        status?: unknown;
-        source?: unknown;
-        owner?: unknown;
-        repo?: unknown;
-      };
+      const search = state.location.search as Record<string, unknown>;
       const owner = typeof search.owner === "string" && search.owner !== "" ? search.owner : null;
       const repo = typeof search.repo === "string" && search.repo !== "" ? search.repo : null;
       return {
-        status: (search.status === "active" || search.status === "closed"
-          ? search.status
-          : "all") as StageStatusFilter,
-        source: (search.source === "pull-request" || search.source === "range-review"
-          ? search.source
-          : "all") as StageSourceFilter,
+        filters: parseStageListFilters(search),
         repository: owner === null || repo === null ? null : { owner, repo },
       };
     },
+    structuralSharing: true,
   });
-  const setFilter = (next: Partial<{ status: StageStatusFilter; source: StageSourceFilter }>) => {
+  const listViewport = useRef<HTMLDivElement>(null);
+  const setFilters = (next: Partial<StageListFilters>) => {
+    listViewport.current?.scrollTo({ top: 0 });
     void navigate({
       to: "/",
       search: (prev: Record<string, unknown>) => ({
         ...prev,
-        ...(next.status === undefined ? {} : { status: next.status === "all" ? undefined : next.status }),
-        ...(next.source === undefined ? {} : { source: next.source === "all" ? undefined : next.source }),
+        ...stageListSearch({ ...parseStageListFilters(prev), ...next }),
+        // 连仓库一起写死:没写时选中的是「最近活动的第一个」,别的仓库一有新轮次它就换人,
+        // 筛选会跟着落到那个仓库上。
+        ...(selected ?? {}),
       }),
       replace: true,
     });
+  };
+  const resetFilters = () => {
+    setFilters(DEFAULT_STAGE_LIST_FILTERS);
+    // 点的那颗键随即藏起来,焦点交给列表。
+    listViewport.current?.focus({ preventScroll: true });
   };
   // 左栏与窄视口 Select 写的是同一份地址参数;null 即两个键都摘掉,选中项回落到第一个仓库。
+  // 创建人与搜索词说的是上一个仓库里的事,换仓库时不带过去。
   const selectRepository = (next: Repository | null) => {
+    const same = next !== null && next.owner === selected?.owner && next.repo === selected.repo;
     void navigate({
       to: "/",
       search: (prev: Record<string, unknown>) => ({
         ...prev,
+        ...(same
+          ? {}
+          : stageListSearch({ ...parseStageListFilters(prev), creator: null, query: "" })),
         owner: next?.owner,
         repo: next?.repo,
-      }),
-      replace: true,
-    });
-  };
-  const clearFilters = () => {
-    void navigate({
-      to: "/",
-      search: (prev: Record<string, unknown>) => ({
-        ...prev,
-        status: undefined,
-        source: undefined,
       }),
       replace: true,
     });
@@ -527,37 +477,25 @@ export function RunsPage({
    */
   const selectedRow =
     rows.find(
-      (row) => row.owner === filter.repository?.owner && row.repo === filter.repository?.repo,
+      (row) => row.owner === repository?.owner && row.repo === repository?.repo,
     ) ?? rows[0];
   const selected: Repository | null =
     selectedRow === undefined
-      ? repos.isSuccess ? null : filter.repository
+      ? repos.isSuccess ? null : repository
       : { owner: selectedRow.owner, repo: selectedRow.repo };
-  // 阶段页的返回要回到这一片列表,所以进去时把当前过滤原样带上(issue #189)。
-  const carried: Record<string, string> = {
-    ...(filter.status === "all" ? {} : { status: filter.status }),
-    ...(filter.source === "all" ? {} : { source: filter.source }),
-    ...(selected ?? {}),
-  };
+  // 阶段页的返回要回到这一片列表,所以进去时把当前筛选原样带上(issue #189)。
+  const carried = { ...stageListSearch(filters), ...(selected ?? {}) };
   const stages = useInfiniteQuery({
-    queryKey: [
-      "stages",
-      filter.status,
-      filter.source,
-      selected?.owner ?? null,
-      selected?.repo ?? null,
-    ],
+    queryKey: ["stages", selected?.owner ?? null, selected?.repo ?? null, filters],
     enabled: selected !== null,
     initialPageParam: 0,
     queryFn: ({ pageParam }) =>
-      fetchJson<StagesPage>(
-        stagesPath({
-          offset: pageParam,
-          status: filter.status,
-          source: filter.source,
-          ...(selected ?? {}),
-        }),
-      ),
+      fetchJson<StageListPage>(stageListPath(filters, selected, pageParam)),
+    // 同一个仓库里换条件,旧列表留到新结果到手;换仓库不留,别把上一个仓库的行当成这个的。
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === selected?.owner && previousQuery?.queryKey[2] === selected?.repo
+        ? previous
+        : undefined,
     getNextPageParam: (last) => last.nextOffset,
     /*
      * 审查是异步的:推一个 pull request 之后要跑上几分钟。还有轮次没跑完时自动续查,
@@ -576,7 +514,6 @@ export function RunsPage({
   // 滚到底部附近自动加载下一页。lg 起列表自己滚,窄屏随外壳整页滚,观察的根跟着换。
   const listScrolls = useMediaQuery("(width >= 64rem)");
   const sentinel = useRef<HTMLDivElement>(null);
-  const listViewport = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const target = sentinel.current;
     if (target === null) return;
@@ -584,6 +521,7 @@ export function RunsPage({
       if (
         stages.hasNextPage &&
         !stages.isFetchingNextPage &&
+        !stages.isPlaceholderData &&
         entries.some((entry) => entry.isIntersecting)
       ) {
         void stages.fetchNextPage();
@@ -594,10 +532,11 @@ export function RunsPage({
     });
     observer.observe(target);
     return () => observer.disconnect();
-  }, [listScrolls, stages.fetchNextPage, stages.hasNextPage, stages.isFetchingNextPage]);
+  }, [listScrolls, stages.fetchNextPage, stages.hasNextPage, stages.isFetchingNextPage, stages.isPlaceholderData]);
 
   const flat = stages.data?.pages.flatMap((page) => page.stages) ?? [];
-  const unfiltered = filter.status === "all" && filter.source === "all";
+  const facets = stages.data?.pages[0];
+  const empty = flat.length === 0 && selected !== null && !stages.isPending && !stages.isError;
   const admin: RepoAdmin = {
     canWrite,
     canReadModels,
@@ -618,7 +557,7 @@ export function RunsPage({
     // 移除的正是地址上那个仓库时把那一对键摘掉,选中项回落到第一个。
     onRemoved: (repo) => {
       setFeedback({ text: `已移除 ${repo.owner}/${repo.repo}。`, isError: false });
-      if (filter.repository?.owner === repo.owner && filter.repository.repo === repo.repo) {
+      if (repository?.owner === repo.owner && repository.repo === repo.repo) {
         selectRepository(null);
       }
     },
@@ -735,26 +674,30 @@ export function RunsPage({
                 ) : null}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <FilterControl
-                  label="按状态过滤"
-                  value={filter.status}
-                  options={STATUS_OPTIONS}
-                  onChange={(status) => setFilter({ status })}
-                />
-                <FilterControl
-                  label="按来源过滤"
-                  value={filter.source}
-                  options={SOURCE_OPTIONS}
-                  onChange={(source) => setFilter({ source })}
-                />
-                <div className="sm:ml-auto"><SummaryRate /></div>
-              </div>
+              {/* 换仓库就换一份:没写进地址的搜索草稿不能落到下一个仓库上。 */}
+              <StageFilterBar
+                key={selected === null ? "" : repositoryValue(selected)}
+                filters={filters}
+                creators={facets?.creators}
+                searching={stages.isPlaceholderData && filters.query !== ""}
+                onChange={setFilters}
+                onReset={resetFilters}
+              />
+              <p role="status" className="sr-only">
+                {stages.isPending || stages.isPlaceholderData || stages.isError
+                  ? ""
+                  : flat.length === 0
+                    ? "没有符合条件的审查阶段"
+                    : stages.hasNextPage
+                      ? `已加载 ${flat.length} 个审查阶段，还有更多`
+                      : `已加载全部 ${flat.length} 个审查阶段`}
+              </p>
 
               <div
                 ref={listViewport}
-                className="flex-1 lg:min-h-0 lg:overflow-y-auto"
-                aria-busy={stages.isPending || stages.isFetchingNextPage}
+                tabIndex={-1}
+                className={`flex-1 outline-none transition-opacity lg:min-h-0 lg:overflow-y-auto ${stages.isPlaceholderData ? "opacity-60" : ""}`}
+                aria-busy={stages.isPending || stages.isPlaceholderData || stages.isFetchingNextPage}
                 aria-label="评审记录列表"
               >
                 {stages.isPending ? (
@@ -851,38 +794,56 @@ export function RunsPage({
                   </div>
                 ) : null}
 
-                {flat.length === 0 && selected !== null && !stages.isPending && !stages.isError ? (
+                {empty ? (
                   <div className="rounded-lg border border-card-line bg-surface px-5 py-4 shadow-card">
-                    <EmptyState
-                      title={unfiltered ? "该仓库暂无评审记录" : "没有符合条件的评审记录"}
-                      titleAs="h2"
-                      description={
-                        unfiltered ? (
+                    {facets?.hasStages !== true ? (
+                      <EmptyState
+                        title="该仓库暂无评审记录"
+                        titleAs="h2"
+                        description={
                           <>
                             向该仓库提交 pull request 后，系统会自动运行审查。
                             {canRerun ? "如需对已有 pull request 重新运行审查，使用上方的重跑入口并输入 PR 编号。" : null}
                           </>
-                        ) : (
-                          "请更改状态或来源筛选条件。"
-                        )
-                      }
-                      action={unfiltered ? undefined : (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          color="gray"
-                          size={{ initial: "4", sm: "1" }}
-                          onClick={clearFilters}
-                        >
-                          清除筛选
-                        </Button>
-                      )}
-                    />
+                        }
+                      />
+                    ) : isDefaultStageList(filters) ? (
+                      <EmptyState
+                        title="没有进行中的审查阶段"
+                        titleAs="h2"
+                        description="已结束的记录仍可查看。"
+                        action={
+                          <EmptyAction onClick={() => setFilters({ status: "all" })}>查看全部</EmptyAction>
+                        }
+                      />
+                    ) : (
+                      <EmptyState
+                        title="没有符合条件的审查阶段"
+                        titleAs="h2"
+                        description={
+                          filters.status === "all"
+                            ? "请调整筛选条件。"
+                            : `当前只查了“${filters.status === "active" ? "进行中" : "已结束"}”的阶段。`
+                        }
+                        action={
+                          <span className="flex flex-wrap gap-2">
+                            {filters.status === "all" ? null : (
+                              <EmptyAction onClick={() => setFilters({ status: "all" })}>
+                                在全部状态中查找
+                              </EmptyAction>
+                            )}
+                            <EmptyAction onClick={resetFilters}>恢复默认</EmptyAction>
+                          </span>
+                        }
+                      />
+                    )}
                   </div>
                 ) : null}
                 <div ref={sentinel} />
-                <p className="pt-3 text-center text-sm text-text-muted" aria-live="polite">
-                  {stages.isFetchingNextPage
+                <p className="pt-3 text-center text-sm text-text-muted">
+                  {stages.isPlaceholderData
+                    ? ""
+                    : stages.isFetchingNextPage
                     ? "加载更早的评审记录…"
                     : stages.hasNextPage
                       ? `已加载 ${flat.length} 个审查阶段，向下滚动加载更早的`

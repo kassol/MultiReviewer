@@ -41,6 +41,7 @@ import {
 import { lineAuthorNames } from "@/lib/finding-assignee";
 import { briefContextOf } from "@/lib/finding-brief";
 import { findingDiffSource } from "@/lib/finding-position";
+import { parseStageListFilters, stageListSearch } from "@/lib/stage-list-filters";
 import { isRepublishing } from "@/lib/republish";
 import { parseStageFilters, stageFilterSearch, type StageFilters } from "@/lib/stage-filters";
 /* 这一页那份详情查询的键、请求与保鲜时间与路由预取共用一份工厂(issue #439)。 */
@@ -141,15 +142,12 @@ function tabOf(search: Record<string, unknown>, trace: number | null): StageTab 
  * 来时那份评审记录列表的过滤(issue #189)。阶段页自己不读它们,只原样带在地址上再交
  * 还给返回链接:人回到的是自己来的那一片列表,而不是一份无过滤的全量。
  */
-const LIST_FILTER_KEYS = ["owner", "repo", "status", "source"] as const;
-
-function listFilters(search: Record<string, unknown>): Record<string, string> {
-  const carried: Record<string, string> = {};
-  for (const key of LIST_FILTER_KEYS) {
-    const value = search[key];
-    if (typeof value === "string" && value !== "") carried[key] = value;
-  }
-  return carried;
+function listFilters(search: Record<string, unknown>) {
+  const { owner, repo } = search;
+  return {
+    ...(typeof owner === "string" && typeof repo === "string" ? { owner, repo } : {}),
+    ...stageListSearch(parseStageListFilters(search)),
+  };
 }
 
 /**

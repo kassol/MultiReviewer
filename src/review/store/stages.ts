@@ -161,6 +161,43 @@ function rangeStageSelect(filter: SQL): SQL {
               WHERE ${filter}`;
 }
 
+/**
+ * 每个阶段里每条 Finding Identity 此刻的处置,一行一条 `(stage_id, disposition)`:同一阶段里
+ * `identityKey` 相同的归一条,取 id 最大的那一行。计数与「只看待处置」都从它来。
+ */
+function latestDispositions(filter: SQL): SQL {
+  return sql`SELECT DISTINCT ON (stage_id, file, fp) stage_id, disposition
+               FROM (SELECT CASE WHEN ${reviewRun.rangeReviewId} IS NULL THEN ${PULL_STAGE_ID}
+                                 ELSE 'range:' || ${reviewRun.rangeReviewId} END AS stage_id,
+                            ${finding.id}, ${finding.file}, ${finding.disposition},
+                            ${FINDING_IDENTITY} AS fp
+                       FROM ${finding}
+                       JOIN ${reviewRun} ON ${finding.runId} = ${reviewRun.id}
+                      WHERE ${filter}) scoped
+              ORDER BY stage_id, file, fp, id DESC`;
+}
+
+/** 两种来源的全部阶段行。仓库过滤先合成一组 owner/repo 对:请求给的那一对与账号可见的那些是同一个维度。 */
+function stageRows(pairs: readonly { owner: string; repo: string }[] | undefined): SQL {
+  // 两段各自加括号:pull 那一段带自己的 `ORDER BY`(DISTINCT ON 要它),不括起来
+  // PostgreSQL 会把它读成整个 UNION 的排序而在 `UNION` 处报语法错。
+  return sql`((${pullStageSelect(repoPairFilter(pairs, reviewRun.owner, reviewRun.repo))})
+              UNION ALL
+              (${rangeStageSelect(repoPairFilter(pairs, RR.owner, RR.repo))})) stages`;
+}
+
+function scopePairs(opts: {
+  owner?: string;
+  repo?: string;
+  repos?: readonly { owner: string; repo: string }[];
+}): readonly { owner: string; repo: string }[] | undefined {
+  const { owner, repo, repos } = opts;
+  if (owner === undefined || repo === undefined) return repos;
+  return repos === undefined
+    ? [{ owner, repo }]
+    : repos.filter((pair) => pair.owner === owner && pair.repo === repo);
+}
+
 /** 把阶段行查询的一行读成评审记录里的那一行,加上算计数与时间线要用的范围。 */
 function stageRowEntry(row: StageQueryRow): StageRowEntry {
   const { owner, repo } = row;
@@ -262,6 +299,7 @@ type StagesMethods = Pick<
   Store,
   | "stageSummary"
   | "listStages"
+  | "stageListFacets"
   | "stageDetail"
   | "createRangeReview"
   | "attachRangeReviewContainer"
@@ -365,8 +403,7 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
    * 这一页每个阶段的三个计数,按阶段标识取。一条查询算完整页:逐行跑 `stageSummary` 会把
    * 每个阶段的正文、归属与复核结论全拉回来,只为数三个数。
    *
-   * 折叠与 `stageSummary` 同一回事:同一阶段里 `identityKey` 相同的归一条,取 id 最大的那
-   * 一行;一行落进哪一格由 `stageCounts` 说了算。没有 Finding 的阶段不在结果里。
+   * 折叠(`latestDispositions`)与 `stageSummary` 同一回事;一行落进哪一格由 `stageCounts` 说了算。没有 Finding 的阶段不在结果里。
    */
   const stageCountsById = async (
     rows: readonly StageRowEntry[],
@@ -375,18 +412,12 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
     const latest = (
       await orm.execute<{ stage_id: string; disposition: string; count: number }>(sql`
         SELECT stage_id, disposition, COUNT(*) AS count
-          FROM (SELECT DISTINCT ON (stage_id, file, fp) stage_id, disposition
-                  FROM (SELECT CASE WHEN ${reviewRun.rangeReviewId} IS NULL THEN ${PULL_STAGE_ID}
-                                    ELSE 'range:' || ${reviewRun.rangeReviewId} END AS stage_id,
-                               ${finding.id}, ${finding.file}, ${finding.disposition},
-                               ${FINDING_IDENTITY} AS fp
-                          FROM ${finding}
-                          JOIN ${reviewRun} ON ${finding.runId} = ${reviewRun.id}
-                         WHERE ${sql.join(
-                           rows.map((row) => sql`(${stageScopeFilter(row.scope)})`),
-                           sql` OR `,
-                         )}) scoped
-                 ORDER BY stage_id, file, fp, id DESC) latest
+          FROM (${latestDispositions(
+            sql.join(
+              rows.map((row) => sql`(${stageScopeFilter(row.scope)})`),
+              sql` OR `,
+            ),
+          )}) latest
          GROUP BY stage_id, disposition`)
     ).rows;
     return new Map(
@@ -865,29 +896,34 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
 
     async listStages(opts) {
       // 归并、筛选、排序与切页都在这一条查询里:回到 JS 的只有这一页的那几行。
-      const scoped = opts.owner !== undefined && opts.repo !== undefined;
-      // 仓库过滤先合成一组 owner/repo 对:请求给的那一对与账号可见的那些是同一个维度。
-      const pairs =
-        opts.repos === undefined
-          ? scoped
-            ? [{ owner: opts.owner!, repo: opts.repo! }]
-            : undefined
-          : opts.repos.filter(
-              (pair) => !scoped || (pair.owner === opts.owner && pair.repo === opts.repo),
-            );
-      // 这两格筛的是 UNION 出来的 `stages` 那张子查询,不是某张表,因此只有列名。
+      const pairs = scopePairs(opts);
+      // 这几格筛的是 UNION 出来的 `stages` 那张子查询,不是某张表,因此只有列名。
       const conditions: SQL[] = [];
       if (opts.status !== undefined) conditions.push(sql`status = ${opts.status}`);
       if (opts.source !== undefined) conditions.push(sql`source = ${opts.source}`);
+      if (opts.creator !== undefined) conditions.push(sql`creator = ${opts.creator}`);
+      if (opts.pending === true) {
+        conditions.push(sql`stage_id IN (
+          SELECT stage_id
+            FROM (${latestDispositions(repoPairFilter(pairs, reviewRun.owner, reviewRun.repo))}) latest
+           WHERE disposition IN ('unknown', 'unresolved'))`);
+      }
+      const search = opts.search?.trim() ?? "";
+      if (search !== "") {
+        // `%`、`_` 与反斜杠是 LIKE 的元字符,标题里的它们按字面找。
+        const title = sql`title ILIKE ${`%${search.replace(/[\\%_]/g, "\\$&")}%`}`;
+        const number = /^#?(\d{1,9})$/.exec(search)?.[1];
+        conditions.push(
+          number === undefined
+            ? title
+            : sql`(${title} OR COALESCE(pull_number, range_review_id) = ${Number(number)})`,
+        );
+      }
       const filtered =
         conditions.length === 0 ? sql`` : sql` WHERE ${sql.join(conditions, sql` AND `)}`;
-      // 两段各自加括号:pull 那一段带自己的 `ORDER BY`(DISTINCT ON 要它),不括起来
-      // PostgreSQL 会把它读成整个 UNION 的排序而在 `UNION` 处报语法错。
       const rows = (
         await orm.execute<StageQueryRow>(sql`
-          SELECT * FROM ((${pullStageSelect(repoPairFilter(pairs, reviewRun.owner, reviewRun.repo))})
-                          UNION ALL
-                          (${rangeStageSelect(repoPairFilter(pairs, RR.owner, RR.repo))})) stages
+          SELECT * FROM ${stageRows(pairs)}
           ${filtered}
           -- 最近有动静的排在前面。时刻相同的按阶段标识兜底,翻页才不会漂。
           ORDER BY activity_at DESC, stage_id DESC
@@ -907,6 +943,19 @@ export function stagesMethods({ orm, transaction, store }: StoreContext): Stages
           latestRunAlert: runId === null ? null : alerts.get(runId) ?? null,
         };
       });
+    },
+
+    async stageListFacets(opts) {
+      const rows = (
+        await orm.execute<{ creator: string | null }>(sql`
+          SELECT DISTINCT creator FROM ${stageRows(scopePairs(opts))}`)
+      ).rows;
+      return {
+        hasStages: rows.length > 0,
+        creators: rows
+          .flatMap((row) => (row.creator === null ? [] : [row.creator]))
+          .sort((a, b) => a.localeCompare(b)),
+      };
     },
 
     async stageDetail(stageId): Promise<StageDetail | undefined> {

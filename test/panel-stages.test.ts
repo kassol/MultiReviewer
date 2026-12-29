@@ -21,16 +21,13 @@ import {
   type PanelHarness,
 } from "./support/panel-harness.ts";
 import { query } from "./support/batch-run.ts";
-import { confirmEmptyRuleSet, seedRun as seedRunRow } from "./support/git-fixture.ts";
+import { confirmEmptyRuleSet, seedRun as seedRunRow, withTestDb } from "./support/git-fixture.ts";
 
 /*
  * 行的形状引服务端那一份契约(issue #426、#429),不在这里手抄一遍:抄一份的时候契约
- * 删一格、改一格用例照样编译得过,这里的断言于是什么都钉不住。信封那两格由端点在投影
- * 之上拼,不属于契约,留在这里。
+ * 删一格、改一格用例照样编译得过,这里的断言于是什么都钉不住。
  */
-import type { StageListItem as StageRow } from "../src/contracts/stages.ts";
-
-type StagesPage = { stages: StageRow[]; nextOffset: number | null };
+import type { StageListItem as StageRow, StageListPage as StagesPage } from "../src/contracts/stages.ts";
 
 /** 播种一轮 Review Run:一条 Finding 一个指纹,阶段汇总按「文件 + 指纹」折叠。 */
 async function seedRun(
@@ -491,6 +488,83 @@ test("阶段列表:按状态、按来源筛选各自生效,组合筛选生效,�
   // 认不出来的筛选值要显形,不能悄悄按「全部」处理。
   assert.equal((await h.api("GET", "/stages?status=maybe")).status, 400);
   assert.equal((await h.api("GET", "/stages?source=issue")).status, 400);
+});
+
+test("阶段列表:按创建人、待处置与搜索词筛,几个条件叠着用,创建人清单不受筛选影响", async () => {
+  const h = await startPanelHarness();
+  const seedPull = async (
+    pullNumber: number,
+    title: string,
+    author: string,
+    findings: Parameters<typeof seedRun>[2],
+    repo = "widgets",
+  ): Promise<void> => {
+    const startedAt = `2026-08-0${pullNumber % 10}T00:00:00.000Z`;
+    const runId = await seedRun(h.db.url, { owner: "acme", repo, pullNumber, startedAt, title }, findings);
+    await withTestDb(
+      h.db.url,
+      async (sql) => await sql("UPDATE review_run SET author = $1 WHERE id = $2", author, runId),
+    );
+  };
+  await seedPull(7, "Fix 100% CPU", "carol", [{ fingerprint: "fp-1" }]);
+  await seedPull(8, "调整登录超时", "dave", [{ fingerprint: "fp-1", disposition: "resolved" }]);
+  // 上一轮待处置、这一轮已修复:按最新一行算,不再待处置。
+  await seedPull(9, "登录页改版 7", "carol", [{ fingerprint: "fp-1" }]);
+  await seedRun(
+    h.db.url,
+    { owner: "acme", repo: "widgets", pullNumber: 9, startedAt: "2026-08-10T00:00:00.000Z", title: "登录页改版 7" },
+    [{ fingerprint: "fp-1", disposition: "fixed" }],
+  );
+  await withTestDb(h.db.url, async (sql) => await sql("UPDATE review_run SET author = 'carol' WHERE pull_number = 9"));
+  await seedPull(1, "别的仓库", "erin", [{ fingerprint: "fp-1" }], "gadgets");
+  const range = await openStore(h.db.url).createRangeReview({
+    repoId: GITEA_REPO.id,
+    owner: "acme",
+    repo: "widgets",
+    title: "季度范围审查",
+    baseSha: "base-sha",
+    comparisonSha: "cmp-sha",
+    createdBy: "operator",
+    createdAt: "2026-08-03T00:00:00.000Z",
+  });
+
+  const pick = async (query: string): Promise<string[]> =>
+    (await stages(h, `?owner=acme&repo=widgets&${query}`)).stages.map((stage) => stage.stageId).sort();
+  const pr = (n: number): string => `pr:acme/widgets/${n}`;
+
+  assert.deepEqual(await pick("creator=carol"), [pr(7), pr(9)]);
+  assert.deepEqual(await pick("creator=operator"), [`range:${range}`]);
+  assert.deepEqual(await pick("pending=1"), [pr(7)]);
+  assert.deepEqual(await pick("creator=dave&pending=1"), []);
+  // 标题不分大小写;`%` 按字面找,不当通配。
+  assert.deepEqual(await pick("q=fix"), [pr(7)]);
+  assert.deepEqual(await pick(`q=${encodeURIComponent("%")}`), [pr(7)]);
+  assert.deepEqual(await pick(`q=${encodeURIComponent(" 登录 ")}`), [pr(8), pr(9)]);
+  // 数字同时认编号与标题,带 `#` 只剩编号对得上。
+  assert.deepEqual(await pick("q=7"), [pr(7), pr(9)]);
+  assert.deepEqual(await pick(`q=${encodeURIComponent("#7")}`), [pr(7)]);
+  assert.deepEqual(await pick(`q=${encodeURIComponent(`#${range}`)}`), [`range:${range}`]);
+  assert.equal((await pick("q=")).length, 4);
+
+  // LIKE 的另两个元字符也按字面找;太长的数字只当标题搜;没有标题的仍按编号找得到。
+  await seedPull(6, "snake_case\\path", "erin", [], "gadgets");
+  await seedRun(h.db.url, { owner: "acme", repo: "gadgets", pullNumber: 5, startedAt: "2026-08-05T00:00:00.000Z" });
+  const gadgets = async (q: string): Promise<(number | null)[]> =>
+    (await stages(h, `?owner=acme&repo=gadgets&q=${encodeURIComponent(q)}`)).stages.map((stage) => stage.pullNumber);
+  assert.deepEqual(await gadgets("_"), [6]);
+  assert.deepEqual(await gadgets("\\"), [6]);
+  assert.deepEqual(await gadgets("12345678901"), []);
+  assert.deepEqual(await gadgets("#5"), [5]);
+
+  // 清单只跟仓库走:筛到一条不剩,下拉里的人还在;别的仓库的人不进来。
+  const none = await stages(h, "?owner=acme&repo=widgets&creator=dave&pending=1");
+  assert.deepEqual(none.stages, []);
+  assert.deepEqual(none.creators, ["carol", "dave", "operator"]);
+  assert.equal(none.hasStages, true);
+  assert.equal((await stages(h, "?owner=acme&repo=nothing")).hasStages, false);
+
+  assert.equal((await h.api("GET", "/stages?pending=yes")).status, 400);
+  assert.equal((await h.api("GET", `/stages?q=${"x".repeat(101)}`)).status, 400);
 });
 
 test("阶段列表:满页给 nextOffset,翻页不重不漏", async () => {
