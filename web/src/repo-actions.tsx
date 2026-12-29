@@ -1102,7 +1102,7 @@ function ConfigureDialogContent({
                     <p className="mt-1.5 text-danger">至少填一条分支，或改回“所有分支”。</p>
                   ) : null}
                   {unknownAutoBranches.length === 0 ? null : (
-                    <p className="mt-1.5 break-all text-warning">
+                    <p className="mt-1.5 wrap-anywhere text-warning">
                       仓库里目前没有这些分支：{unknownAutoBranches.join("、")}。请核对拼写，每行只写一条；分支建好后生效。
                     </p>
                   )}
