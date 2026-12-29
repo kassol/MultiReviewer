@@ -552,6 +552,8 @@ function ConfigureDialogContent({
     ready: false,
     unavailable: [],
   });
+  // 切到「所有分支」之前写的那份清单,切回来接着用:手写的几行不该因为点了一下就没了。
+  const lastAutoBranches = useRef("");
 
   const dirty = !sameDraft(draft, baseline);
   const autoBranches = draft.autoReviewBranches === null
@@ -1036,24 +1038,32 @@ function ConfigureDialogContent({
               <SegmentButton
                 active={draft.autoReviewBranches === null}
                 disabled={save.isPending}
-                onClick={() => setDraft((current) => ({ ...current, autoReviewBranches: null }))}
+                onClick={() => {
+                  lastAutoBranches.current = draft.autoReviewBranches ?? lastAutoBranches.current;
+                  setDraft((current) => ({ ...current, autoReviewBranches: null }));
+                }}
               >
                 所有分支
               </SegmentButton>
               <SegmentButton
                 active={draft.autoReviewBranches !== null}
-                disabled={save.isPending}
-                onClick={() =>
+                // 分支列表还没回来时没有可预填的那一条,点了只会立刻看到「至少填一条」。
+                disabled={save.isPending || (draft.autoReviewBranches === null && branches.isPending)}
+                onClick={() => {
+                  const remembered = lastAutoBranches.current.trim() === ""
+                    ? null
+                    : lastAutoBranches.current;
                   setDraft((current) => ({
                     ...current,
                     autoReviewBranches:
                       current.autoReviewBranches ??
+                      remembered ??
                       baseline.autoReviewBranches ??
                       // 生效的默认分支由服务端排在最前。
                       branchNames[0] ??
                       "",
-                  }))
-                }
+                  }));
+                }}
               >
                 指定分支
               </SegmentButton>
@@ -1066,10 +1076,10 @@ function ConfigureDialogContent({
             <>
               <TextArea
                 size="2"
-                rows={3}
+                rows={Math.min(8, Math.max(3, draft.autoReviewBranches.split("\n").length))}
                 aria-label="自动评审的目标分支，一行一条"
                 aria-invalid={autoBranches?.length === 0}
-                aria-describedby="auto-review-branches-hint auto-review-branches-error"
+                aria-describedby="auto-review-branches-hint auto-review-branches-status"
                 className="font-mono"
                 placeholder={"dev\nrelease/*"}
                 spellCheck={false}
@@ -1081,17 +1091,26 @@ function ConfigureDialogContent({
                   setDraft((current) => ({ ...current, autoReviewBranches: text }));
                 }}
               />
-              <p id="auto-review-branches-hint" className="text-base text-text-muted">
-                一行一条。* 匹配除 / 以外的任意字符，如 release/*；** 可以跨 /。
-              </p>
-              {autoBranches?.length === 0 ? (
-                <p id="auto-review-branches-error" className="text-base text-danger">至少填一条分支，或改回“所有分支”。</p>
-              ) : null}
-              {unknownAutoBranches.length === 0 ? null : (
-                <p className="text-base break-all text-warning">
-                  仓库里目前没有这些分支：{unknownAutoBranches.join("、")}。仍可保存，分支建好后生效。
-                </p>
-              )}
+              <div>
+                <div id="auto-review-branches-hint" className="text-base text-text-muted">
+                  <p>只自动审查要合入这些分支的 PR，其他 PR 可手动重跑。</p>
+                  <p>一行一条。* 匹配除 / 以外的任意字符，如 release/*；** 可以跨 /。</p>
+                </div>
+                {/* 容器常驻,里面的话出现时读屏才播报。 */}
+                <div id="auto-review-branches-status" role="status" className="text-base">
+                  {autoBranches?.length === 0 ? (
+                    <p className="mt-1.5 text-danger">至少填一条分支，或改回“所有分支”。</p>
+                  ) : null}
+                  {unknownAutoBranches.length === 0 ? null : (
+                    <p className="mt-1.5 break-all text-warning">
+                      仓库里目前没有这些分支：{unknownAutoBranches.join("、")}。请核对拼写，每行只写一条；分支建好后生效。
+                    </p>
+                  )}
+                  {branches.isError ? (
+                    <p className="mt-1.5 text-warning">分支列表读取失败，未核对分支是否存在。</p>
+                  ) : null}
+                </div>
+              </div>
             </>
           )}
         </Section>
