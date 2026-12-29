@@ -122,6 +122,17 @@ test("PR 元数据取创建人、base/head 的 sha 与 base 仓库的 clone 地�
   });
 });
 
+test("PR 开关状态:只有 closed 算已关闭", async (t) => {
+  for (const [state, closed] of [["open", false], ["closed", true]] as const) {
+    const stub = stubFetch(
+      routes({ "GET /api/v1/repos/acme/widget/pulls/7": { body: { number: 7, state } } }),
+    );
+    t.after(stub.restore);
+    assert.equal(await createGiteaForge(OPTIONS).isPullRequestClosed(REF), closed);
+    stub.restore();
+  }
+});
+
 test("行级评论带 path 与 new_position,行号是 head commit 里的文件行号", async (t) => {
   const stub = stubFetch(routes());
   t.after(stub.restore);

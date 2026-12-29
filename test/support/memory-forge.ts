@@ -60,6 +60,7 @@ export type MemoryForge = {
   createdBranches: { branch: string; fromSha: string }[];
   deletedBranches: string[];
   createdPullRequests: (NewPullRequest & { number: number })[];
+  /** 已关闭的 PR 序号,可直接追加,用于模拟人在平台上关掉了 PR。 */
   closedPullRequests: number[];
   /** PR 上此刻挂着的 reaction。 */
   reactions: Set<Reaction>;
@@ -95,6 +96,7 @@ export function memoryForge(init: {
       defaultBranch: "main",
     }),
     getPullRequest: async (_ref: PullRequestRef) => state.pullRequest,
+    isPullRequestClosed: async (ref: PullRequestRef) => closedPullRequests.includes(ref.number),
     listChangedFiles: async (_ref: PullRequestRef) => init.changedFiles,
     createReview: async (_ref: PullRequestRef, draft: ReviewDraft) => {
       createdReviews.push(draft);

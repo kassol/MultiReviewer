@@ -163,6 +163,43 @@ test("撤反应抛错:服务照常起来,改判照样落库", { timeout: WAIT_MS
   assert.equal(run?.finishedAt, AT);
 });
 
+test("停机期间关掉的 PR:启动时补上关闭标记,问不到的与还开着的不动", { timeout: WAIT_MS }, async (t) => {
+  const db = await makeTestDatabase();
+  cleanups.push(db.cleanup);
+  const store = openStore(db.url);
+  for (const number of [20, 21, 22]) {
+    await store.finishRun(await startRunning(db.url, number, ["a"]), {
+      finishedAt: AT,
+      durationMs: 1,
+      failed: false,
+      outcomes: [],
+      findings: [],
+    });
+  }
+  const asked: number[] = [];
+  const forge = {
+    isPullRequestClosed: async (ref: PullRequestRef) => {
+      asked.push(ref.number);
+      if (ref.number === 21) throw new Error("Gitea 502");
+      return ref.number === 22;
+    },
+    listReviewComments: async () => [],
+    listReviewBodies: async () => [],
+  } as unknown as Forge;
+
+  await boot(db.url, db.dataDir, forge);
+
+  const stages = async (): Promise<[number, string | null][]> =>
+    (await query(db.url, "SELECT pull_number, pr_state FROM review_run ORDER BY pull_number")).map(
+      (row) => [Number(row["pull_number"]), row["pr_state"] as string | null],
+    );
+  // 带上超时信号:补标没发生时要报超时,不是一直转下去。
+  while (asked.length < 3 || (await stages())[2]![1] === null) {
+    await delay(10, undefined, { signal: t.signal });
+  }
+  assert.deepEqual(await stages(), [[20, null], [21, null], [22, "closed"]]);
+});
+
 test("已结束与已失败的轮次重启后一行不动,也不去碰 Forge", async () => {
   const db = await makeTestDatabase();
   cleanups.push(db.cleanup);

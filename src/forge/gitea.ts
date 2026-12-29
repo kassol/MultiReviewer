@@ -215,6 +215,16 @@ export function createGiteaForge(options: GiteaForgeOptions): Forge {
       };
     },
 
+    async isPullRequestClosed(ref: PullRequestRef): Promise<boolean> {
+      // `PullRequest.State StateType json:"state"`,取 `open` / `closed`,已合并的也是 `closed`。
+      const pr = await requestJson<{ state: string }>(
+        options,
+        "GET",
+        `${repoPath(ref)}/pulls/${ref.number}`,
+      );
+      return pr.state === "closed";
+    },
+
     async listChangedFiles(ref: PullRequestRef): Promise<ChangedFile[]> {
       const files: ChangedFile[] = [];
       // `GET /repos/{owner}/{repo}/pulls/{index}/files`,分页参数 `page`(1 起)与

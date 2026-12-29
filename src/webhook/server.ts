@@ -1278,6 +1278,31 @@ async function runClosedBackfill(
   await deps.store.markPullRequestState(event.owner, event.repo, event.number, "closed");
 }
 
+/**
+ * 启动时补上漏接的 closed 投递:停机与排空期间到的那些没有人受理,平台也不会重投,那个 PR
+ * 会一直停在「进行中」。逐个问,一个问不到不影响其余的。
+ */
+async function backfillMissedCloses(deps: WebhookServerDeps): Promise<void> {
+  const forge = deps.forges.gitea;
+  if (forge === undefined) return;
+  const report = (what: string, error: unknown): void =>
+    console.error(`[startup] ${what}:`, error instanceof Error ? error.message : String(error));
+  try {
+    for (const ref of await deps.store.openPullRequests()) {
+      const name = `${ref.owner}/${ref.repo}#${ref.number}`;
+      try {
+        if (!(await forge.isPullRequestClosed(ref))) continue;
+        await runClosedBackfill(deps, forge, ref);
+        console.log(`[startup] ${name} 已在平台上关闭,补上关闭标记`);
+      } catch (error) {
+        report(`${name} 的开关状态没核对成`, error);
+      }
+    }
+  } catch (error) {
+    report("没读到进行中的 pull request", error);
+  }
+}
+
 async function handle(
   req: IncomingMessage,
   res: ServerResponse,
@@ -11763,6 +11788,7 @@ export async function createWebhookServer(deps: WebhookServerDeps): Promise<Serv
   const interrupted = await deps.store.interruptedRuns();
   // 没有中断轮次时启动路径零改动:不查 Forge,也不多发一个写。
   resumeInterruptedRuns(deps, interrupted);
+  void backfillMissedCloses(deps);
   const hookManager =
     deps.gitea === undefined ? undefined : createGiteaHookManager(deps.gitea);
   const server = createServer((req, res) => {

@@ -1956,6 +1956,23 @@ export async function runReview(
   }
 }
 
+/**
+ * 轮次落库之后再问一次 PR 关没关。关闭标记打在已有的轮次上,落库之前到的 closed 投递
+ * 没有行可打,这个阶段会一直停在「进行中」;落库之后到的那些照常由投递打上。
+ */
+async function markIfClosed(event: PullRequestEvent, deps: ReviewRunDeps): Promise<void> {
+  try {
+    if (await deps.forge.isPullRequestClosed(event)) {
+      await deps.store.markPullRequestState(event.owner, event.repo, event.number, "closed");
+    }
+  } catch (error) {
+    console.error(
+      `[review] ${event.owner}/${event.repo}#${event.number} 的开关状态没读到,审查照常:`,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
 /** 给没开起来的一轮补上失败记录,并撤掉「正在审查」。 */
 async function recordStartupFailure(
   event: PullRequestEvent,
@@ -1991,6 +2008,7 @@ async function recordStartupFailure(
     },
     error,
   );
+  if (deps.rangeReviewId === undefined) await markIfClosed(event, deps);
 }
 
 /** 落一轮没开起来的 Review Run 与它的轨迹(ADR 0038)。自己出错只记日志,不盖住原来的失败。 */
@@ -2276,6 +2294,7 @@ async function executeRun(
       auxiliaryModel: deps.auxiliaryModel ?? null,
     }));
     startup.recorded = true;
+    if (deps.rangeReviewId === undefined) await markIfClosed(event, deps);
 
     // 重定位落库(issue #368):紧接 `startRun` 写下,不是同一笔——两次写入之间崩溃,这一
     // 轮的位置就缺失,下一轮开跑时按内容指纹重算补回。这一步不建行、不写评论、不写复核

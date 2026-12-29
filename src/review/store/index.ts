@@ -2602,6 +2602,8 @@ type SyncStore = {
     pullNumber: number,
     state: string | null,
   ): void;
+  /** 没有关闭标记的 pull request 阶段,供启动时与平台核对。不含范围审查的容器 PR。 */
+  openPullRequests(): { owner: string; repo: string; number: number }[];
 };
 
 /**

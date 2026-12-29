@@ -199,3 +199,55 @@ test("差异超过读取上限:失败原因写明差异过大,变更文件数照
   });
   assert.equal(timeline[0]!.failure, "审查没有开始:差异过大,git 输出超过 64 MB 上限");
 });
+
+/**
+ * 关闭标记打在已有的轮次上。closed 投递早于轮次落库时没有行可打,阶段会一直停在「进行中」;
+ * 线上 zhangxu/review 的 #72、#73 就是这样留下的。
+ */
+test("轮次落库之前 PR 就关了:开成的与没开成的都记成已结束", async () => {
+  for (const startable of [true, false]) {
+    const h = await setup(cleanups);
+    const store = openStore(h.db.url);
+    // 投递先到:此刻一轮都没有,这一笔什么也没打上。
+    await store.markPullRequestState(EVENT.owner, EVENT.repo, EVENT.number, "closed");
+    h.forge.closedPullRequests.push(EVENT.number);
+    if (!startable) h.forge.pullRequest.cloneUrl = "https://127.0.0.1:1/acme/widgets.git";
+
+    const run = runReview(EVENT, {
+      forge: h.forge.forge,
+      store,
+      cacheDir: h.cache.dir,
+      reviewers: [scriptedReviewer("model-a", [])],
+    });
+    await (startable ? run : assert.rejects(run));
+
+    assert.deepEqual(
+      (await query(h.db.url, "SELECT failed, pr_state FROM review_run")).map((row) => [
+        row["failed"],
+        row["pr_state"],
+      ]),
+      [[!startable, "closed"]],
+    );
+  }
+});
+
+test("开关状态读不到:审查照常跑完,阶段仍是进行中", async () => {
+  const h = await setup(cleanups);
+  const store = openStore(h.db.url);
+
+  const result = await runReview(EVENT, {
+    forge: {
+      ...h.forge.forge,
+      isPullRequestClosed: async () => {
+        throw new Error("Gitea 502");
+      },
+    },
+    store,
+    cacheDir: h.cache.dir,
+    reviewers: [scriptedReviewer("model-a", [])],
+  });
+
+  assert.equal(result.failed, false);
+  const [run] = await query(h.db.url, "SELECT pr_state FROM review_run");
+  assert.equal(run!["pr_state"], null);
+});

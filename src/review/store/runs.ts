@@ -237,6 +237,7 @@ type RunsMethods = Pick<
   | "completeHandoff"
   | "backfillDispositions"
   | "markPullRequestState"
+  | "openPullRequests"
 >;
 
 export function runsMethods(ctx: StoreContext): RunsMethods {
@@ -1746,6 +1747,17 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
             eq(reviewRun.pullNumber, pullNumber),
           ),
         );
+    },
+
+    async openPullRequests() {
+      return await orm
+        .selectDistinct({
+          owner: reviewRun.owner,
+          repo: reviewRun.repo,
+          number: reviewRun.pullNumber,
+        })
+        .from(reviewRun)
+        .where(and(isNull(reviewRun.rangeReviewId), isNull(reviewRun.prState)));
     },
   };
 }

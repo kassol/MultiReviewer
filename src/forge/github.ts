@@ -296,6 +296,10 @@ export function createGitHubForge(options: GitHubForgeOptions): Forge {
       throw new Error(frozen("createPullRequest"));
     },
 
+    async isPullRequestClosed(_ref: PullRequestRef): Promise<boolean> {
+      throw new Error(frozen("isPullRequestClosed"));
+    },
+
     async closePullRequest(_ref: PullRequestRef): Promise<void> {
       throw new Error(frozen("closePullRequest"));
     },

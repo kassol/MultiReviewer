@@ -163,6 +163,8 @@ export interface Forge {
    */
   getRepository(ref: RepoRef): Promise<Repository>;
   getPullRequest(ref: PullRequestRef): Promise<PullRequest>;
+  /** 这个 PR 此刻是不是已关闭(含已合并)。漏接 closed 投递时靠它补上关闭标记。 */
+  isPullRequestClosed(ref: PullRequestRef): Promise<boolean>;
   listChangedFiles(ref: PullRequestRef): Promise<ChangedFile[]>;
   /**
    * 发布一份 review,返回真正落成行级评论的那些条目。评论多时实现可以分成几次提交,
