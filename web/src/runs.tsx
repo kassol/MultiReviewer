@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { CheckCircledIcon, ChevronRightIcon, CrossCircledIcon } from "@radix-ui/react-icons";
 import { Badge, Callout, SegmentedControl, Select, Skeleton } from "@radix-ui/themes";
@@ -112,7 +112,7 @@ const COUNT_COLUMNS = [
 
 /** 桌面那一行的列轨:名字、三个数、状态、chevron。列头与每一行用同一份,数字因此上下对齐。 */
 const ROW_GRID =
-  "sm:grid-cols-[minmax(0,1fr)_repeat(3,4rem)_5.5rem_1rem] sm:items-center sm:gap-x-3 sm:px-5";
+  "md:grid-cols-[minmax(0,1fr)_repeat(3,4rem)_5.5rem_1rem] md:items-center md:gap-x-3 md:px-5";
 
 /**
  * 行上的阶段汇总。三个数一起显示,不打开详情就能判断优先级;为零的也留着位置。
@@ -126,7 +126,7 @@ function StageCounts({ stage }: { stage: StageItem }) {
         return (
           <span
             key={key}
-            className={`text-right text-md tabular-nums max-sm:hidden ${
+            className={`text-right text-md tabular-nums max-md:hidden ${
               value === 0
                 ? "text-text-disabled"
                 : key === "pending"
@@ -139,7 +139,7 @@ function StageCounts({ stage }: { stage: StageItem }) {
           </span>
         );
       })}
-      <span className="order-2 col-span-full flex items-center gap-2 text-base tabular-nums text-text-muted sm:hidden">
+      <span className="order-2 col-span-full flex items-center gap-2 text-base tabular-nums text-text-muted md:hidden">
         {COUNT_COLUMNS.map(([key, label], index) => (
           <span key={key} className="contents">
             {index === 0 ? null : <span aria-hidden>·</span>}
@@ -203,6 +203,16 @@ export function runStatus(run: RunItem): { tone: StatusTone; label: string } {
 /** 行上那行小字的前半:这个阶段是哪个 pull request 或哪次范围审查。容器 PR 的序号不露面。 */
 function stageRef(stage: StageItem): string {
   return stage.source === "range-review" ? `范围审查 #${stage.rangeReviewId}` : `PR #${stage.pullNumber}`;
+}
+
+/** 行上小字里带分隔点的一段。点画在这一段左边留出的 16px 里,见用它的那一行。 */
+function DottedItem({ children }: { children: ReactNode }) {
+  return (
+    <span className="relative min-w-0 pl-4 wrap-anywhere">
+      <span aria-hidden className="absolute left-1.5">·</span>
+      {children}
+    </span>
+  );
 }
 
 /** 筛选控件的一档。 */
@@ -763,7 +773,7 @@ export function RunsPage({
                     {/* 列头只在桌面画:手机上三个数自己带字。读屏读的是行里 sr-only 的那份。 */}
                     <div
                       aria-hidden
-                      className={`hidden border-b border-line bg-sunken py-2 text-sm font-medium text-text-muted sm:grid ${ROW_GRID}`}
+                      className={`hidden border-b border-line bg-sunken py-2 text-sm font-medium text-text-muted md:grid ${ROW_GRID}`}
                     >
                       <span>审查阶段</span>
                       {COUNT_COLUMNS.map(([key, label]) => (
@@ -784,51 +794,55 @@ export function RunsPage({
                             search={carried}
                             className={`group grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 px-4 py-3 ${index === 0 ? "" : "border-t border-line"} ${ROW_GRID}`}
                           >
-                            {/* 手机上这一层化掉:标题与状态徽章同一行,小字在它们下面独占整行——挤在徽章
+                            {/* 窄屏(md 以下)这一层化掉:标题与状态徽章同一行,小字在它们下面独占整行——挤在徽章
                                 左边那一格里,带上创建人就折成两行。 */}
-                            <span className="flex min-w-0 flex-col gap-0.5 max-sm:contents">
+                            <span className="flex min-w-0 flex-col gap-0.5 max-md:contents">
                               <span className="min-w-0 break-words text-lg font-semibold">
                                 {stageLabel(stage)}
                               </span>
-                              {/* 警示徽章跟着这行小字一起折行,gap-y 因此不能省:窄屏上它必折。 */}
-                              <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-base font-normal text-text-muted max-sm:order-1 max-sm:col-span-full">
-                                <span className="tabular-nums">{stageRef(stage)}</span>
-                                <span aria-hidden>·</span>
-                                {stage.creator === null ? null : (
-                                  <>
-                                    <span className="min-w-0 wrap-anywhere">{stage.creator} 创建</span>
-                                    <span aria-hidden>·</span>
-                                  </>
-                                )}
-                                {running ? (
-                                  <span className="flex items-center gap-1.5 text-primary">
-                                    <span
-                                      aria-hidden
-                                      className="size-1.5 rounded-full bg-primary motion-safe:animate-pulse"
-                                    />
-                                    Review Run 运行中
-                                  </span>
-                                ) : stage.latestRunAt === null ? (
-                                  <span>尚无 Review Run</span>
-                                ) : (
-                                  <time
-                                    dateTime={stage.latestRunAt}
-                                    title={`${localDay(stage.latestRunAt)} ${localClock(stage.latestRunAt)}`}
-                                  >
-                                    最新一轮 {since(stage.latestRunAt)}
-                                  </time>
-                                )}
-                                {stage.latestRunAlert === null ? null : (
-                                  <StageAlertBadge alert={stage.latestRunAlert} />
-                                )}
+                              {/* 警示徽章跟着这行小字一起折行,gap-y 因此不能省:窄屏上它必折。
+                                  每一段左边留 16px 放分隔点,整行再左移 16px 裁掉:折到行首的那一段
+                                  点落在裁掉的地方,行首行尾都不会剩一个孤立的点。 */}
+                              <span className="overflow-hidden text-base font-normal text-text-muted max-md:order-1 max-md:col-span-full">
+                                <span className="-ml-4 flex flex-wrap items-center gap-y-1">
+                                  <span className="pl-4 tabular-nums">{stageRef(stage)}</span>
+                                  {stage.creator === null ? null : (
+                                    <DottedItem>{stage.creator} 创建</DottedItem>
+                                  )}
+                                  <DottedItem>
+                                    {running ? (
+                                      <span className="flex items-center gap-1.5 text-primary">
+                                        <span
+                                          aria-hidden
+                                          className="size-1.5 rounded-full bg-primary motion-safe:animate-pulse"
+                                        />
+                                        Review Run 运行中
+                                      </span>
+                                    ) : stage.latestRunAt === null ? (
+                                      "尚无 Review Run"
+                                    ) : (
+                                      <time
+                                        dateTime={stage.latestRunAt}
+                                        title={`${localDay(stage.latestRunAt)} ${localClock(stage.latestRunAt)}`}
+                                      >
+                                        最新一轮 {since(stage.latestRunAt)}
+                                      </time>
+                                    )}
+                                  </DottedItem>
+                                  {stage.latestRunAlert === null ? null : (
+                                    <span className="pl-4">
+                                      <StageAlertBadge alert={stage.latestRunAlert} />
+                                    </span>
+                                  )}
+                                </span>
                               </span>
                             </span>
-                            <span className="shrink-0 sm:hidden"><StageStatusBadge stage={stage} /></span>
+                            <span className="shrink-0 md:hidden"><StageStatusBadge stage={stage} /></span>
                             <StageCounts stage={stage} />
-                            <span className="justify-self-end max-sm:hidden"><StageStatusBadge stage={stage} /></span>
+                            <span className="justify-self-end max-md:hidden"><StageStatusBadge stage={stage} /></span>
                             <ChevronRightIcon
                               aria-hidden
-                              className="text-text-faint transition-colors group-hover:text-text-muted max-sm:hidden"
+                              className="text-text-faint transition-colors group-hover:text-text-muted max-md:hidden"
                             />
                           </Link>
                         </MasterListItem>
