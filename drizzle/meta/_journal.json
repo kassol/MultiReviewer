@@ -43,6 +43,13 @@
       "when": 1798535002162,
       "tag": "0005_fuzzy_echo",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798539970801,
+      "tag": "0006_mature_firebrand",
+      "breakpoints": true
     }
   ]
 }

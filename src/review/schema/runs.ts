@@ -11,6 +11,8 @@ export const reviewRun = pgTable(
     headSha: text("head_sha").notNull(),
     /** 开跑时那个 pull request 的标题快照;范围审查那一档为 NULL。 */
     title: text(),
+    /** 那个 pull request 创建人的登录名;范围审查那一档与加这一列之前的旧行为 NULL。 */
+    author: text(),
     /** 属于哪个范围审查(ADR 0012)。PR 触发的为 NULL。 */
     rangeReviewId: integer("range_review_id"),
     /** pull request 的状态,closed 回填写上(ADR 0006)。 */

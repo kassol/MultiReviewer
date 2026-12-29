@@ -66,6 +66,8 @@ export const HARNESS_PR: PullRequestRef = {
 };
 /** 被审 pull request 的标题。评审记录里那一行的名字就是它。 */
 export const HARNESS_PR_TITLE = "把登录超时改回三十秒";
+/** 它的创建人在 Gitea 上的登录名。 */
+export const HARNESS_PR_AUTHOR = "carol";
 
 export type PanelHarness = {
   /** 服务的根地址。未登录调用要自己发请求,不能走带 cookie 的 `api()`。 */
@@ -297,6 +299,7 @@ export async function startPanelHarness(
     pullRequest: {
       number: HARNESS_PR.number,
       title: HARNESS_PR_TITLE,
+      author: HARNESS_PR_AUTHOR,
       draft: false,
       baseSha: repo.baseSha,
       headSha: repo.headSha,

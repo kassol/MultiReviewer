@@ -1979,6 +1979,7 @@ async function recordStartupFailure(
       pullNumber: event.number,
       headSha,
       title: deps.rangeReviewId === undefined ? (pullRequest?.title ?? null) : null,
+      author: deps.rangeReviewId === undefined ? (pullRequest?.author ?? null) : null,
       startedAt: startup.startedAt.toISOString(),
       triggeredBy: deps.triggeredBy ?? null,
       triggerSource: deps.triggerSource ?? "delivery",
@@ -2241,6 +2242,8 @@ async function executeRun(
       // 范围审查那一档不记标题:这里读到的是容器 PR 的标题,由本工具自己拼出,
       // 那个阶段的名字来自范围审查自身(issue #173)。
       title: deps.rangeReviewId === undefined ? pullRequest.title : null,
+      // 创建人同律:容器 PR 是机器人开的,范围审查的创建人是发起它的那个人。
+      author: deps.rangeReviewId === undefined ? (pullRequest.author ?? null) : null,
       startedAt: startedAt.toISOString(),
       triggeredBy: deps.triggeredBy ?? null,
       // 触发来源随这一轮落库(issue #312):阶段时间线据它标出哪一轮是谁开的。

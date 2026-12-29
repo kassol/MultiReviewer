@@ -1,0 +1,1 @@
+ALTER TABLE "review_run" ADD COLUMN "author" text;

@@ -115,6 +115,8 @@ export type RunMeta = {
    * 来自范围审查自身)。
    */
   title?: string | null;
+  /** 那个 pull request 创建人的登录名;省略或 null 即不记(范围审查的创建人在它自己那一行)。 */
+  author?: string | null;
   /** 手动重跑的调用者用户名快照;省略或 null 即投递触发。 */
   triggeredBy?: string | null;
   /** 这一轮是被谁开出来的(issue #312);省略即投递,与升级前的旧行同一读法。 */

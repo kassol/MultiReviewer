@@ -85,6 +85,11 @@ export type StageListItem = {
   rangeReviewId: number | null;
   /** pull request 阶段取最新一轮记下的标题,范围审查取发起时填的;旧行是 null。 */
   title: string | null;
+  /**
+   * 创建人:pull request 取最新一轮从 Forge 读到的登录名,范围审查取发起它的面板用户名。
+   * 没读到时为 null,面板那一段不显示。
+   */
+  creator: string | null;
   status: StageStatus;
   /** 最新一轮 Review Run;范围审查刚发起、一轮都还没跑时为 null。 */
   latestRunId: number | null;

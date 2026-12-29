@@ -21,4 +21,4 @@
 - 同一 commit 开两个命中的 pull request 会审两遍。
 - 轮转期间两条 hook 的投递若相隔超过一整轮审查,会审两遍。
 - Gitea 上改 pull request 的目标分支不触发审查:服务只认打开与新增 commit。改完要人手动重跑,或再推一次。
-- `webhook_delivery` 表不再读写。表留到下一次改 schema 时删除,这一版因此可以只改镜像 tag 回滚。
+- `webhook_delivery` 表不再读写。表留到不再需要回滚到 `2026.12.28-1` 及更早版本时删除:那些版本还要写它。

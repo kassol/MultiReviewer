@@ -30,6 +30,7 @@ function routes(overrides: Record<string, Route> = {}): Record<string, Route> {
       body: {
         number: 7,
         title: "把登录超时改回三十秒",
+        user: { login: "carol", full_name: "卡罗" },
         draft: false,
         base: { sha: BASE_SHA, repo: { clone_url: `${BASE_URL}/acme/widget.git` } },
         head: { sha: HEAD_SHA },
@@ -104,7 +105,7 @@ test("每一次 Gitea API 调用都带上凭据,读取类调用也不例外", as
   }
 });
 
-test("PR 元数据取 base/head 的 sha 与 base 仓库的 clone 地址", async (t) => {
+test("PR 元数据取创建人、base/head 的 sha 与 base 仓库的 clone 地址", async (t) => {
   const stub = stubFetch(routes());
   t.after(stub.restore);
 
@@ -113,6 +114,7 @@ test("PR 元数据取 base/head 的 sha 与 base 仓库的 clone 地址", async 
   assert.deepEqual(pullRequest, {
     number: 7,
     title: "把登录超时改回三十秒",
+    author: "carol",
     draft: false,
     baseSha: BASE_SHA,
     headSha: HEAD_SHA,

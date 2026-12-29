@@ -61,8 +61,8 @@ export const repoKey = pgTable(
 );
 
 /**
- * 不再读写(ADR 0038):自动评审不按 commit 判重。表先留着——上一版镜像还要写它,删掉就
- * 回滚不了;下一次改 schema 时一并删除。
+ * 不再读写(ADR 0038):自动评审不按 commit 判重。表先留着:`2026.12.28-1` 及更早的镜像还要
+ * 写它,不再需要回滚到那里时删除。
  */
 export const webhookDelivery = pgTable(
   "webhook_delivery",

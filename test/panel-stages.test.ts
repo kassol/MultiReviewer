@@ -13,7 +13,9 @@ import { openStore } from "../src/review/store/index.ts";
 import {
   GITEA_REPO,
   HARNESS_PR,
+  HARNESS_PR_AUTHOR,
   HARNESS_PR_TITLE,
+  PANEL_ADMIN_USERNAME,
   startPanelHarness,
   startReadyPanelHarness,
   type PanelHarness,
@@ -330,6 +332,36 @@ test("阶段列表:已关闭 pull request 手动重跑后仍是已结束,重开�
   assert.equal((await stages(h)).stages[0]!.status, "active");
 });
 
+test("阶段列表:pull request 的创建人从 Forge 读,没开起来的一轮沿用,旧行为 null", async () => {
+  const h = await startReadyPanelHarness({ registerRepo: true });
+  await confirmEmptyRuleSet(h.db.url, GITEA_REPO.id);
+  assert.equal((await h.deliverViaHook(h.repo.headSha)).status, 200);
+  await h.settledAtLeast(1);
+  assert.equal((await stages(h)).stages[0]!.creator, HARNESS_PR_AUTHOR);
+
+  await openStore(h.db.url).recordUnstartedRun(
+    {
+      owner: HARNESS_PR.owner,
+      repo: HARNESS_PR.repo,
+      pullNumber: HARNESS_PR.number,
+      headSha: h.repo.headSha,
+      startedAt: "2026-12-29T00:00:00.000Z",
+      changedFiles: 0,
+    },
+    "审查没有开始:Gitea 502",
+    "2026-12-29T00:00:01.000Z",
+  );
+  assert.equal((await stages(h)).stages[0]!.creator, HARNESS_PR_AUTHOR);
+
+  await seedRun(
+    h.db.url,
+    { owner: "acme", repo: "legacy", pullNumber: 1, startedAt: "2026-08-01T00:00:00.000Z" },
+    [],
+  );
+  const legacy = (await stages(h)).stages.find((stage) => stage.repo === "legacy");
+  assert.equal(legacy!.creator, null);
+});
+
 test("阶段列表:同一范围审查推进两次只占一行,审查完成后已结束", async () => {
   const h = await startReadyPanelHarness();
   assert.equal(
@@ -363,6 +395,8 @@ test("阶段列表:同一范围审查推进两次只占一行,审查完成后已
   assert.equal(stage.source, "range-review");
   // 行上的名字是发起时填的标题(issue #177),不是容器 PR 的序号。
   assert.equal(stage.title, "范围审查标题");
+  // 创建人是发起它的面板用户,不是替它开容器 PR 的机器人。
+  assert.equal(stage.creator, PANEL_ADMIN_USERNAME);
   assert.equal(stage.rangeReviewId, rangeReview.id);
   assert.equal(stage.pullNumber, null);
   assert.equal(stage.status, "active");

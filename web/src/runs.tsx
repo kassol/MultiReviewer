@@ -792,6 +792,12 @@ export function RunsPage({
                               <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-base font-normal text-text-muted">
                                 <span className="tabular-nums">{stageRef(stage)}</span>
                                 <span aria-hidden>·</span>
+                                {stage.creator === null ? null : (
+                                  <>
+                                    <span className="min-w-0 wrap-anywhere">{stage.creator} 创建</span>
+                                    <span aria-hidden>·</span>
+                                  </>
+                                )}
                                 {running ? (
                                   <span className="flex items-center gap-1.5 text-primary">
                                     <span

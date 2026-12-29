@@ -355,6 +355,7 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
             pullNumber: meta.pullNumber,
             headSha: meta.headSha,
             title: meta.title ?? null,
+            author: meta.author ?? null,
             rangeReviewId,
             prState: closedRows.length > 0 ? "closed" : null,
             triggeredBy: meta.triggeredBy ?? null,
@@ -408,19 +409,22 @@ export function runsMethods(ctx: StoreContext): RunsMethods {
     async recordUnstartedRun(run, failure, finishedAt) {
       return await transaction(async () => {
         let title = run.title ?? null;
+        let author = run.author ?? null;
         if (title === null && run.rangeReviewId == null) {
           const { owner, repo, pullNumber } = run;
           const [named] = await orm
-            .select({ title: reviewRun.title })
+            .select({ title: reviewRun.title, author: reviewRun.author })
             .from(reviewRun)
             .where(and(stageScopeFilter({ owner, repo, pullNumber }), isNotNull(reviewRun.title)))
             .orderBy(desc(reviewRun.id))
             .limit(1);
           title = named?.title ?? null;
+          author ??= named?.author ?? null;
         }
         const runId = await store().startRun({
           ...run,
           title,
+          author,
           changedLines: 0,
           batchCount: 0,
           reviewerPins: [],

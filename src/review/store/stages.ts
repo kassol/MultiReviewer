@@ -104,6 +104,7 @@ type StageQueryRow = {
   pull_number: number | null;
   range_review_id: number | null;
   title: string | null;
+  creator: string | null;
   status: string;
   latest_run_id: number | null;
   latest_run_at: string | null;
@@ -132,6 +133,7 @@ function pullStageSelect(filter: SQL): SQL {
                     ${PULL_STAGE_ID} AS stage_id,
                     ${owner}, ${repo}, ${pullNumber},
                     NULL::integer AS range_review_id, ${reviewRun.title},
+                    ${reviewRun.author} AS creator,
                     CASE WHEN ${prState} = 'closed' THEN 'closed' ELSE 'active' END AS status,
                     ${id} AS latest_run_id, ${startedAt} AS latest_run_at,
                     ${finishedAt} AS latest_run_finished_at, ${startedAt} AS activity_at
@@ -146,6 +148,7 @@ function rangeStageSelect(filter: SQL): SQL {
                     'range:' || ${RR.id} AS stage_id,
                     ${RR.owner} AS owner, ${RR.repo} AS repo, NULL::integer AS pull_number,
                     ${RR.id} AS range_review_id, ${RR.title} AS title,
+                    ${RR.createdBy} AS creator,
                     CASE WHEN ${RR.state} = 'in-progress' THEN 'active' ELSE 'closed' END AS status,
                     ${LATEST_RUN.id} AS latest_run_id,
                     ${LATEST_RUN.startedAt} AS latest_run_at,
@@ -172,6 +175,7 @@ function stageRowEntry(row: StageQueryRow): StageRowEntry {
       pullNumber,
       rangeReviewId,
       title: row.title,
+      creator: row.creator,
       status: row.status as StageStatus,
       latestRunId: row.latest_run_id,
       latestRunAt: isoTime(row.latest_run_at),

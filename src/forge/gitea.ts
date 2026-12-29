@@ -192,6 +192,7 @@ export function createGiteaForge(options: GiteaForgeOptions): Forge {
         number: number;
         title: string;
         body?: string | null;
+        user?: { login?: string } | null;
         draft: boolean;
         base: { sha: string; repo: { clone_url: string } };
         head: { sha: string };
@@ -204,6 +205,8 @@ export function createGiteaForge(options: GiteaForgeOptions): Forge {
         ...(pr.body === undefined || pr.body === null || pr.body === ""
           ? {}
           : { body: pr.body }),
+        // `PullRequest.Poster *User json:"user"`,`User.UserName string json:"login"`。
+        ...(pr.user?.login ? { author: pr.user.login } : {}),
         draft: pr.draft,
         baseSha: pr.base.sha,
         headSha: pr.head.sha,

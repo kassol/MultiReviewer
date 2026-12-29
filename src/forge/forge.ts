@@ -23,6 +23,8 @@ export type PullRequest = {
    * 列表进 Reviewer prompt。平台读不回正文时缺席,与作者留空是同一档:都没有意图可读。
    */
   body?: string;
+  /** PR 的创建人在平台上的登录名。平台没给时缺席;GitHub 实现已封存,不取(ADR 0014)。 */
+  author?: string;
   draft: boolean;
   /** PR 的 base 分支尖端。Review Range 的基准是它与 head 的 merge-base,不是它本身。 */
   baseSha: string;
