@@ -702,6 +702,24 @@ test("只复核那一轮的系统提示只讲复核,不要求报出新 Finding",
   assert.match(SYSTEM_PROMPT, /Report each problem by calling the report_finding tool/);
 });
 
+test("严重度按触发条件与直接后果定:碰巧才出现的真缺陷是 P2,收不回的后果除外", () => {
+  assert.match(SYSTEM_PROMPT, /P1: a real defect that a user meets in normal use/);
+  assert.match(SYSTEM_PROMPT, /also P1 when its direct result cannot be undone/);
+  // 另一侧的代码看不到时,模型会把「高度没经地形校验」只写进总结:要它照样报出来。
+  assert.match(SYSTEM_PROMPT, /Report it even when you cannot see whether another system also checks/);
+  assert.match(SYSTEM_PROMPT, /P2: everything else[^\n]*real defects that need an unlikely coincidence/);
+  // 只复核那一轮不定严重度,不带这一段。
+  assert.equal(VERDICT_ONLY_SYSTEM_PROMPT.includes("Set the severity"), false);
+});
+
+test("有历史的完整审查:修复代码膨胀时只报一条简化建议;首轮与只复核不带这一段", () => {
+  const growth = /Report one design finding for it, severity P1/;
+  assert.match(reviewPrompt(PROMPT_CONTEXT), growth);
+  assert.match(reviewPrompt(PROMPT_CONTEXT), /are not excess: never count them as growth/);
+  assert.doesNotMatch(reviewPrompt({ ...PROMPT_CONTEXT, history: [] }), growth);
+  assert.doesNotMatch(reviewPrompt({ ...PROMPT_CONTEXT, mode: "verdict-only" }), growth);
+});
+
 test("两种模式都写明复核结论可以改口:同一条再调一次,以最后一次为准", () => {
   // 线上 gpt-6.2-sol 误交「仍在」之后只在正文里更正(Run 229、293),以为每条只能提交一次。
   for (const prompt of [SYSTEM_PROMPT, VERDICT_ONLY_SYSTEM_PROMPT]) {

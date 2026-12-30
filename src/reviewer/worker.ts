@@ -96,6 +96,17 @@ const EVIDENCE_PARAGRAPH = `Never assert anything about code you have not read. 
 /** 叙述用中文(issue #171)。两种模式共用:审查轨迹的读者是同一批人。 */
 const NARRATION_PARAGRAPH = `Narrate in Chinese too: everything you say between tool calls goes into a review trace read by the same people, so write those sentences in Chinese — one short line on what you are about to check and why, before each group of tool calls.`;
 
+/**
+ * 严重度怎么定。只写「真实缺陷、影响面较小」时,碰巧才出现的竞态也都算 P1,最低报告等级设成
+ * P1 就什么都滤不掉:线上 AI-UI PR #9 每推一次都报出上一轮修复代码里的新竞态,44 行的改动
+ * 修成了 931 行。
+ */
+const SEVERITY_PARAGRAPH = `Set the severity from two things together: what it takes for the problem to happen, and what the code itself then does. Work out the exact trigger first and name it in the impact field.
+- P0: normal use of the change gives a wrong or dangerous result, or opens a security hole. It must be fixed before merge.
+- P1: a real defect that a user meets in normal use of the change, with ordinary steps at an ordinary pace. A problem that needs an unlikely coincidence is also P1 when its direct result cannot be undone: this code sends a wrong command to a physical device, exposes access or secrets, or destroys stored data that nobody can enter again. For such a result, a missing check in this change is itself the defect. Report it even when you cannot see whether another system also checks: say in the description what you could not confirm, and do not leave it for your closing summary.
+- P2: everything else. This includes maintainability and style, and it includes real defects that need an unlikely coincidence: the user does one specific second action during the short time a request is in flight, a request fails and one specific step follows, or two people change the same record at the same moment. A saved setting that ends up with an old value is not destroyed data, because the user can see it and set it again. Harm that needs later steps by other people or other systems is not a direct result.
+Do not raise a severity because the feature is important. Judge the problem, not the feature.`;
+
 export const SYSTEM_PROMPT = `You are a code reviewer. Explore the repository with your read tools, then report every problem you find.
 
 Cover correctness, security, maintainability and design. You may open any file in the repository, not only the changed ones — check callers, other branches of a changed function, and the conventions already established in the same module.
@@ -109,6 +120,8 @@ Every path you pass to read, grep, find and ls stays inside the repository — a
 ${EVIDENCE_PARAGRAPH}
 
 Every finding must be anchored on a line this change actually touches. Read as widely as you need — callers, other branches, unchanged files — but report the problem at the end of its causal chain on the changed side: the changed line that is wrong, or the changed line that depends on the unchanged code you object to. A finding anchored outside the diff is rejected back to you, and a finding you never re-anchor is lost.
+
+${SEVERITY_PARAGRAPH}
 
 Write the title, description, impact and suggestion fields in Chinese. The reviewers of this repository read Chinese. Keep identifiers, file paths, and code fragments in their original form — do not translate them. The severity and category fields stay in the exact English values listed for them.
 
@@ -156,7 +169,7 @@ const FINDING_FIELDS = {
   }),
   severity: Type.String({
     description:
-      "One of exactly: P0, P1, P2. P0 breaks correctness or security and must be fixed before merge. P1 is a real defect with a smaller blast radius. P2 is maintainability or style.",
+      "One of exactly: P0, P1, P2. P0 is wrong or dangerous in normal use and must be fixed before merge. P1 is a real defect that a user meets in normal use, or a rare one whose direct result cannot be undone. P2 is everything else, including real defects that need an unlikely coincidence.",
   }),
   category: Type.String({
     description: "One of exactly: security, bug, maintainability, design",
@@ -276,6 +289,13 @@ function historySection(history: readonly HistoryFinding[], verdictOnly: boolean
       verdictOnly ? "." : " — you do not have to report it again through report_finding."
     }`,
   ];
+  // 修复越修越大时改报一条简化建议:逐条报它的边角情况,下一轮只会再多一层代码。
+  if (!verdictOnly) {
+    sections.push(
+      "",
+      "Compare the size of the change with what it says it does. When it has grown far beyond that, and the growth is mostly code added to answer the findings below, do not list the edge cases of that added code one by one. Report one design finding for it, severity P1, on the line where the added mechanism starts: name the mechanism, say which small part of it the original problem needs, and suggest what to remove. If a finding below already says this, report nothing more about it. A problem in that code that is itself P0, or that a user meets in normal use, is still reported separately, so review that code as carefully as the rest. Checks that prevent a result nobody can undo, such as a wrong command to a physical device, are not excess: never count them as growth and never suggest removing them.",
+    );
+  }
   if (open.length > 0) {
     sections.push(
       "",

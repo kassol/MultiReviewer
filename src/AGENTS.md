@@ -364,6 +364,8 @@ store 没有 `close`,池由 `closeStorePools()` 关(服务退出一次、测试�
 
 ## 变更日志
 
+- 2026-12-30: **严重度按触发条件与直接后果定,修复代码膨胀时只报一条简化建议**。只改 `reviewer/worker.ts` 的完整审查提示:P1 是正常操作就遇得到的缺陷,碰巧才出现的归 P2,直接后果收不回的(给设备下发错误指令、泄露权限、毁掉补不回的数据)仍是 P1,且缺少检查本身就要报,看不到另一侧代码时在问题里写明;有历史时,改动远超 PR 原意且多出来的主要是修复代码,报一条 P1 简化建议,防止收不回后果的检查不算膨胀。只复核那一轮不变。回放线上 AI-UI PR #8、#9 的 9 轮:PR #9 五轮从 16 条降到 9–10 条;第一版提示没有「看不到另一侧也要报」那一句,模型把「高度没经地形校验」只写进总结。
+
 - 2026-12-30: **漏掉的 PR 关闭标记会补上**。`Forge` 加 `isPullRequestClosed`(GitHub 封存不做),`run.ts` 的 `markIfClosed` 在轮次落库后问一次,没开起来的那一轮同样;`server.ts` 的 `backfillMissedCloses` 在启动时核对 `store.openPullRequests()`,关掉的走原来的全量回填。
 
 - 2026-12-29: **`GET /stages` 多三个筛选**:`creator`、`pending`、`q`。响应(`StageListPage`)多 `creators` 与 `hasStages`,由新方法 `stageListFacets` 按仓库范围取,不受其余筛选影响。本机 3,000 个阶段、4.8 万条 Finding:`pending` 约 105 毫秒,其余不超过 13 毫秒。
