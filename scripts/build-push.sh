@@ -51,7 +51,8 @@ tag_taken() {
   echo "$out" >&2
   exit 1
 }
-DAY=$(date +%Y.%m.%d)
+# 日期固定按东八区取:云端构建机默认 UTC,东八区早上 8 点前会算成前一天。
+DAY=$(TZ=Asia/Shanghai date +%Y.%m.%d)
 N=1
 while tag_taken "$REPO:$DAY-$N" || tag_taken "$REPO:$DAY-$N-dirty"; do
   N=$((N + 1))

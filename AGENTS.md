@@ -21,6 +21,7 @@ TypeScript / Node 24,源码由 Node 原生运行,无构建步骤。测试用内�
 - `docker-compose.yml` — 服务器上的编排定义。与 `.env` 两个文件即可运行,不需要源码。库不在这里:PostgreSQL 实例由部署方提供(ADR 0036)。
 - `docker-compose.test.yml` — 跑测试用的本机 PostgreSQL(端口 54329),只服务开发机。
 - `drizzle/` — 库的迁移文件,由 `pnpm exec drizzle-kit generate` 按 `src/review/schema/` 生成,服务启动时执行。改 schema 就要生成一份新的并提交。
+- `.agents/setup` / `.agents/run` / `.amp/services.yaml` — Amp Orb 的环境初始化、项目工具链的命令入口与测试库服务,用法见「两端开发与发布」。
 - `scripts/build-push.sh` — 在开发机构建镜像并推到 registry,默认目标架构 `linux/amd64`。每次推两个 tag:给定的那一个与版本 tag `YYYY.MM.DD-N`(回滚点,见「部署」)。
 - `scripts/setup.sh` — 部署向导。在服务器上执行,逐步问出库的连接串、Forge 凭据与面板配置、写 `.env`、拉镜像起容器、以「面板能用」为验收自检;新实例从日志抽出一次性 bootstrap 口令交给第一个系统管理员,仓库接入、用户与角色、模型凭据及模型组合在面板上做。
 - `docs/adr/` — 架构决策记录。
@@ -30,15 +31,66 @@ TypeScript / Node 24,源码由 Node 原生运行,无构建步骤。测试用内�
 
 ## 常用命令
 
+在 Amp Orb 里,`node`、`npm`、`pnpm` 与 `fd` 一律经 `.agents/run` 执行,例如 `.agents/run pnpm typecheck`,下面各条同样在前面加上它(变量赋值写在 `.agents/run` 之前)。直接敲 `pnpm` 用到的是系统自带的另一个版本,而且不报错。
+
 - `pnpm start` — 起 webhook 服务,环境变量见「部署」
 - `pnpm --filter @multireviewer/web dev` — 面板前端本地联调:与 `pnpm start` 双进程,Vite proxy 把 `/api` 转本机后端(端口读同一份 `.env` 的 `MULTIREVIEWER_PORT`)
 - `pnpm --filter @multireviewer/web build` — 前端构建(镜像里自动做,本地跑服务要面板时手动跑一次)
 - `pnpm check` — 类型检查加全部测试(含前端纯函数单测 `pnpm --filter @multireviewer/web test`),提交前跑它。**它包含 `pnpm test`,因此同样要一个真的 PostgreSQL**,见下面那一条(并行 worktree 批次里的实现子代理除外,见「并行 worktree 批次」)(不含前端类型检查,改 `web/` 后另跑 `pnpm --filter @multireviewer/web typecheck`)
 - `pnpm typecheck` — 仅类型检查
-- `pnpm test` — 仅测试。**要一个真的 PostgreSQL**(ADR 0036):`docker compose -f docker-compose.test.yml up -d` 起一个本机实例,再 `export MULTIREVIEWER_TEST_DATABASE_URL=postgres://multireviewer:multireviewer@127.0.0.1:54329/multireviewer`。没设即整套拒跑并打印这两行。夹具按测试文件建库、跑迁移、跑完删库
+- `pnpm test` — 仅测试。**要一个真的 PostgreSQL**(ADR 0036):Orb 里照「两端开发与发布」起库;别的开发机上 `docker compose -f docker-compose.test.yml up -d` 起一个本机实例,再 `export MULTIREVIEWER_TEST_DATABASE_URL=postgres://multireviewer:multireviewer@127.0.0.1:54329/multireviewer`。没设即整套拒跑并打印这两行。夹具按测试文件建库、跑迁移、跑完删库
 - `MULTIREVIEWER_LIVE_PR=owner/repo#123 GITHUB_TOKEN=$(gh auth token) pnpm test` — 追加运行对真实 GitHub pull request 的验证,它会真实发布评论并改动 resolve 状态
 - `MULTIREVIEWER_GITEA_URL=https://gitea.example.com MULTIREVIEWER_GITEA_TOKEN=<bot 的 PAT> MULTIREVIEWER_GITEA_LIVE_PR=owner/repo#123 pnpm test` — 追加运行对真实 Gitea pull request 的验证,同样会真实发布评论并改动 resolve 状态。它覆盖本实现用到的全部端点,因此跑通即证明这枚 PAT 的 scope 够用
 - `MULTIREVIEWER_SMOKE_PROVIDER=deepseek MULTIREVIEWER_SMOKE_MODEL=deepseek-flash MULTIREVIEWER_SMOKE_ENV=DEEPSEEK_API_KEY pnpm test` — 追加运行 `report_finding`、复核工具与真实模型之间的契约验证,它会真实调用模型并产生费用
+
+## 两端开发与发布
+
+Mac 上的 OpenChamber 与 Amp 两端长期都可以开发、发布、验收和排错,谁也不用等对方停下。两端各用各的工作区,只在 `origin/main` 汇合:
+
+- 推送前先 `git fetch` 并 rebase 到 `origin/main`,冲突逐处合并,保留对方的改动。rebase 带进了新提交,就在新的提交上重跑检查。推送被拒时从 `git fetch` 重来,不强推 `main`。
+- 两边都生成了 `drizzle/` 迁移时,后推的一方删掉自己那份,rebase 后重新生成。
+- 同一时间只由一端发版,从构建镜像到部署验收完算一次。构建前向维护者或 ops 确认另一端没有正在发版,有就等它发完:版本号是查 registry 得出的,没有锁,两端同时构建会拿到同一个号,后推的盖掉先推的。
+
+### Amp 的环境
+
+新 Orb 从 `origin/main` 起步,`.agents/setup` 装好 Node 24、pnpm、fd、PostgreSQL 17 与依赖;`.agents/run` 报工具链不在、工具版本不对或缺依赖时重跑它。Amp 这一端各环境做什么:
+
+- Deskbox 自托管 Orb:写代码、跑测试。没有 Docker,也访问不到公司内网。
+- Amp 内置 Orb:同样能开发;Amp 这一端构建与推送镜像只在这里做。
+- ops Runner:部署、看日志、查库,并经 Deskbox 云桌面的浏览器在部署实例上验收。面板未登录时停下,请人登录。
+
+跑测试前先让测试库就绪(Orb 唤醒后也要重来一遍,已在跑时没有副作用):
+
+```
+amp orb services ensure
+timeout 30 bash -c 'until /usr/lib/postgresql/17/bin/pg_isready -q -h 127.0.0.1 -p 54329; do sleep 0.2; done'
+export MULTIREVIEWER_TEST_DATABASE_URL=postgres://multireviewer:multireviewer@127.0.0.1:54329/multireviewer
+.agents/run pnpm check
+.agents/run pnpm --filter @multireviewer/web typecheck
+```
+
+### 发版
+
+下面的步骤两端都适用。**推送 `main`、推送镜像、部署,每一步都要维护者为这一版明确授权**。可以一次授权几步,没点名的那一步不算;上一版的授权不沿用。
+
+1. 要发的提交已在 `origin/main`、工作区干净,`pnpm check` 与前端类型检查在这个提交上通过。
+2. 构建并推送镜像,镜像地址不在仓库里,向维护者或 ops 要。Mac 上用本机的 Docker 与已有的 registry 登录,直接跑 `scripts/build-push.sh <镜像引用>:latest`。Amp 上在内置 Orb 里跑下面这一段:凭据取自项目密钥 `ALIYUN_REGISTRY_USERNAME` / `ALIYUN_REGISTRY_PASSWORD`,登录状态只放内存盘、用完即删;直接运行 `docker`,不加 `sudo`:`sudo` 会丢掉 `DOCKER_CONFIG`,登录凭据就写进 root 的主目录留下来了。
+
+   ```
+   (
+     set -e
+     IMAGE=<镜像引用>:latest
+     export DOCKER_CONFIG=$(mktemp -d -p /dev/shm)
+     trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+     printf %s "$ALIYUN_REGISTRY_PASSWORD" | docker login -u "$ALIYUN_REGISTRY_USERNAME" --password-stdin "${IMAGE%%/*}"
+     scripts/build-push.sh "$IMAGE"
+   )
+   ```
+
+   版本号由脚本按东八区日期查 registry 得出,不预先占号,以它打印的为准。
+3. 按「发版与部署目录的清理」部署并验收。Amp 这一端交给 ops 做,交接时写明版本 tag、提交号,以及这一版是否改了 schema、`.env`、`docker-compose.yml` 或 `setup.sh`。部署前读线上镜像的 `org.opencontainers.image.revision`,它必须是这一版提交的祖先,否则会把另一端已上线的改动退回去。会触发真实评审或写入的验收,只在维护者点名的仓库上做。
+
+凭据、内部域名与主机地址不写进仓库、提交信息和 issue:这个仓库是公开的。
 
 ## 部署
 
@@ -187,6 +239,8 @@ Single-context 布局:根目录 `CONTEXT.md` + `docs/adr/`。见 `docs/agents/do
 - 三份 AGENTS.md(根 / `web/` / `src/`)的变更日志段由主会话独占:子代理把条目文本交回,主会话一次写齐。六路合并零冲突靠的是这一条。
 
 ## 变更日志
+
+- 2026-12-30: **仓库能在 Amp Orb 里开发与发版**(只改开发工具与规程,服务代码、schema 与配置不变)。新增 `.agents/setup`、`.agents/run` 与 `.amp/services.yaml`,装好项目工具链并托管测试库;`scripts/build-push.sh` 的版本日期固定按东八区取。Mac 上的 OpenChamber 照旧开发与发版,两端怎么配合见「两端开发与发布」。
 
 - 2026-12-30: **评审的 P1 收紧,修复越修越大时只报一条「建议简化」**(只改完整审查的提示词,无 schema 与配置变更)。起因是线上 AI-UI PR #9 从 44 行修到 931 行,每轮都报出上一轮修复代码里很难碰上的竞态。P1 现在是正常操作就遇得到的缺陷,或者直接后果收不回的;其余归 P2。上线前用线上 PR #8、#9 的 9 轮新旧对照回放:PR #9 五轮从 16 条降到 9–10 条;PR #8 的飞行安全问题整体报得更多,每遍从约 8 条升到约 11 条。**三个问题比旧提示词漏得多**(各跑 3 遍,分不清是不是波动):改选新目标后旧指令仍下发 3/3 → 1/3,清空建议高度后按过低高度下发 3/3 → 2/3,航线起飞沿用上次起飞高度 2/3 → 0/3。镜像 `2026.12.30-4`(revision `e930338`)已部署 00-test,在 zhangxu/review 的 PR #82 上走了两轮:分页错误报出 P0,改对后自动处置。线上还没见到真实的「建议简化」。细节见 `src/AGENTS.md`。
 

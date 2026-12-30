@@ -1,0 +1,19 @@
+# 跑测试用的 PostgreSQL,与 docker-compose.test.yml 同版本、同端口、同账号,不需要 Docker。
+# 程序由 .agents/setup 安装。
+#
+# 每次启动都从空实例起:测试库用完即删,而 Orb 停止时可能直接杀掉进程,留着旧数据目录会带上
+# 过期的 postmaster.pid。落盘保护同理全部关掉。
+services:
+  test-postgres:
+    platforms: [linux]
+    port: 54329
+    command: |
+      set -e
+      bin=/usr/lib/postgresql/17/bin
+      data=/tmp/multireviewer-test-postgres
+      rm -rf "$data"
+      "$bin/initdb" -D "$data" -U multireviewer --auth=trust --encoding=UTF8 --locale=C.UTF-8 --no-sync >/dev/null
+      echo 'CREATE DATABASE multireviewer' | "$bin/postgres" --single -D "$data" postgres >/dev/null
+      exec "$bin/postgres" -D "$data" -p 54329 \
+        -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c max_connections=500 \
+        -c fsync=off -c synchronous_commit=off -c full_page_writes=off

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#
+# 用 .agents/setup 装的 Node、pnpm 与 fd 执行一条命令,例如 `.agents/run pnpm check`。
+# Amp 给每条命令的 PATH 里系统自带的 Node 排在前面;这里只改这一条命令的 PATH,不动系统与 Amp 的配置。
+
+set -euo pipefail
+
+tools="$HOME/.local/share/multireviewer/node/bin"
+if [[ ! -x "$tools/node" ]]; then
+  echo "项目工具链不在 $tools,先跑 .agents/setup" >&2
+  exit 1
+fi
+export PATH="$tools:$PATH"
+exec "$@"

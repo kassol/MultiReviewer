@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+#
+# 准备 Amp Orb 的开发环境:Node 24、pnpm、fd、PostgreSQL 17 与项目依赖;Amp 内置 Orb 上另备
+# Docker buildx,供 scripts/build-push.sh 用。可重复执行,已就位的跳过。
+#
+# 测试库由 .amp/services.yaml 托管,这里只装程序。
+
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+# 项目密钥会进到这个进程。初始化用不到镜像仓库凭据,不让依赖的安装脚本看见它。
+unset ALIYUN_REGISTRY_USERNAME ALIYUN_REGISTRY_PASSWORD
+
+NODE_VERSION=24.24.0
+# pnpm 与 fd 的版本以 Dockerfile 为准,升级时只改那一处。
+PNPM_VERSION=$(sed -n 's/.*npm install -g pnpm@\([0-9.]*\).*/\1/p' Dockerfile | head -n1)
+FD_VERSION=$(sed -n 's/^ARG FD_VERSION=//p' Dockerfile)
+: "${PNPM_VERSION:?Dockerfile 里读不到 pnpm 版本}" "${FD_VERSION:?Dockerfile 里读不到 fd 版本}"
+
+case "$(uname -m)" in
+  x86_64) node_arch=x64 fd_arch=x86_64 ;;
+  aarch64) node_arch=arm64 fd_arch=aarch64 ;;
+  *) echo "不支持的架构:$(uname -m)" >&2; exit 1 ;;
+esac
+
+step() { echo "[setup ${SECONDS}s] $*"; }
+download() { curl -fsSL --compressed --retry 3 --connect-timeout 20 -o "$2" "$1"; }
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# ── 系统包 ───────────────────────────────────────────────────────────────
+# Docker 只在 Amp 内置 Orb 上准备:那里由 systemd 管服务。Deskbox 的 Orb 是没有 systemd 的
+# 容器,跑不了 Docker。
+can_build=
+if [[ -d /run/systemd/system ]] && command -v dockerd >/dev/null; then can_build=1; fi
+
+packages=()
+[[ -x /usr/lib/postgresql/17/bin/postgres ]] || packages+=(postgresql-17)
+if [[ -n "$can_build" ]] && ! docker buildx version >/dev/null 2>&1; then packages+=(docker-buildx-plugin); fi
+if ((${#packages[@]})); then
+  step "安装 ${packages[*]}"
+  # 不让安装包自建并启动集群:测试库用自己的数据目录与端口。
+  sudo mkdir -p /etc/postgresql-common
+  echo "create_main_cluster = false" | sudo tee /etc/postgresql-common/createcluster.conf >/dev/null
+  sudo apt-get update -qq
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
+fi
+
+if [[ -n "$can_build" ]]; then
+  # Amp 起的进程带 root 组、不带 docker 组。只开 socket:第一次用到 docker 时才起 daemon。
+  if [[ "$(stat -c %G /run/docker.sock 2>/dev/null)" != root ]]; then
+    step "开放 docker.socket"
+    sudo mkdir -p /etc/systemd/system/docker.socket.d
+    printf '[Socket]\nSocketGroup=root\n' | sudo tee /etc/systemd/system/docker.socket.d/orb.conf >/dev/null
+    sudo systemctl daemon-reload
+    sudo systemctl stop docker.service docker.socket
+  fi
+  sudo systemctl enable --quiet --now docker.socket
+fi
+
+# ── Node、pnpm、fd ───────────────────────────────────────────────────────
+# 装在用户目录,不动系统自带的 Node 与全局 PATH。用的时候一律经 .agents/run,目录与它里面那一行一致。
+TOOLS="$HOME/.local/share/multireviewer/node"
+export PATH="$TOOLS/bin:$PATH"
+
+if [[ "$("$TOOLS/bin/node" -v 2>/dev/null || true)" != "v$NODE_VERSION" ]]; then
+  step "安装 Node $NODE_VERSION"
+  archive="node-v$NODE_VERSION-linux-$node_arch.tar.xz"
+  download "https://nodejs.org/dist/v$NODE_VERSION/$archive" "$tmp/$archive"
+  download "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" "$tmp/SHASUMS256.txt"
+  (cd "$tmp" && grep " $archive\$" SHASUMS256.txt | sha256sum -c --quiet)
+  rm -rf "$TOOLS"
+  mkdir -p "$TOOLS"
+  tar -xJf "$tmp/$archive" -C "$TOOLS" --strip-components=1
+fi
+
+if [[ "$("$TOOLS/bin/pnpm" -v 2>/dev/null || true)" != "$PNPM_VERSION" ]]; then
+  step "安装 pnpm $PNPM_VERSION"
+  "$TOOLS/bin/npm" install -g --prefix "$TOOLS" --no-audit --no-fund --loglevel=error "pnpm@$PNPM_VERSION"
+fi
+
+if [[ "$("$TOOLS/bin/fd" --version 2>/dev/null || true)" != "fd $FD_VERSION" ]]; then
+  step "安装 fd $FD_VERSION"
+  name="fd-v$FD_VERSION-$fd_arch-unknown-linux-musl"
+  download "https://github.com/sharkdp/fd/releases/download/v$FD_VERSION/$name.tar.gz" "$tmp/fd.tar.gz"
+  tar -xzf "$tmp/fd.tar.gz" -C "$tmp"
+  install -m 0755 "$tmp/$name/fd" "$TOOLS/bin/fd"
+fi
+
+# ── 项目依赖 ─────────────────────────────────────────────────────────────
+step "安装项目依赖"
+CI=1 .agents/run pnpm install --frozen-lockfile
+
+# 日常命令从干净的 shell 经 .agents/run 执行,自检走同一条路,不沿用这个进程里改过的 PATH。
+actual=$(env -i HOME="$HOME" USER="${USER:-$(id -un)}" bash -lc \
+  '.agents/run bash -c '\''echo "$(node -v) $(pnpm -v) $(fd --version)"'\''')
+if [[ "$actual" != "v$NODE_VERSION $PNPM_VERSION fd $FD_VERSION" ]]; then
+  echo "经 .agents/run 执行时工具版本不对:$actual" >&2
+  exit 1
+fi
+step "完成:$actual,$(/usr/lib/postgresql/17/bin/postgres --version)${can_build:+,$(docker buildx version)}"
