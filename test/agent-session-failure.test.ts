@@ -23,7 +23,9 @@ import {
   test,
   engine,
 } from "./support/agent-session.ts";
+import { withTestDb } from "./support/git-fixture.ts";
 import type { StubTurn } from "./support/model-stub.ts";
+import { HARNESS_SPEC } from "./support/panel-harness.ts";
 
 const NONE = { input: 0, output: 0 };
 const OK = { input: 10, output: 2 };
@@ -94,6 +96,27 @@ test("不可重试的错误:写一条;之后照常开跑,重建后它还在,且�
     for (const request of requests) {
       assert.ok(!bodyOf(request).includes("这一步失败"), "失败那一句进了模型请求");
     }
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+test("供应商的报错里带着模型密钥:库里一处都没有", async () => {
+  const key = `secret-${HARNESS_SPEC.provider}`;
+  const { h, cookie, sessionId, close } = await startSessionHarness([
+    { ...refused, text: `insufficient_quota for ${key}` },
+  ]);
+  try {
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await idle(h, cookie, sessionId);
+    assert.match(failures(await records(h, cookie, sessionId))[0]!, /insufficient_quota/);
+    await withTestDb(h.db.url, async (sql) => {
+      const rows = await sql(
+        "SELECT entry::text AS held FROM agent_session_entry UNION ALL SELECT data FROM agent_session_log",
+      );
+      assert.deepEqual(rows.filter((row) => String(row["held"]).includes(key)), []);
+    });
   } finally {
     await disposeAgentSessions();
     await close();

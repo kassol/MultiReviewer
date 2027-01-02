@@ -148,7 +148,9 @@ function mirrorEntries(): void {
   if (session === undefined) return;
   const entries = session.sessionManager.getEntries();
   if (entries.length <= mirrored) return;
-  send({ kind: "entries", entries: entries.slice(mirrored) });
+  // 供应商的报错可能回显请求凭据,它随失败的那条回复进会话记录。
+  const added = redactModelCredential(JSON.stringify(entries.slice(mirrored)), apiKey);
+  send({ kind: "entries", entries: JSON.parse(added) as unknown[] });
   mirrored = entries.length;
 }
 
