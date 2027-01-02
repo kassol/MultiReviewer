@@ -580,7 +580,14 @@ function syncQueue(
   // 文本全等摘的,两条同文的消息因此可能换了张图——停止之后重投时图不会凭空消失,这就够了。
   const previous = entry.queue;
   const carried = (mode: AgentSessionMessageMode, text: string): AgentSessionQueuedMessage => {
-    const at = previous.findIndex((old) => old.mode === mode && old.text === text);
+    // 带文本附件的那条,报来的文本后面接着附件段,段里有每个附件的 id。
+    const at = previous.findIndex(
+      (old) =>
+        old.mode === mode &&
+        (old.files === undefined
+          ? old.text === text
+          : text.startsWith(old.text) && old.files.every((file) => text.includes(file.fileId))),
+    );
     return at === -1 ? { mode, text } : previous.splice(at, 1)[0]!;
   };
   entry.queue = [

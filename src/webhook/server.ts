@@ -262,6 +262,7 @@ import {
   MAX_AGENT_SESSION_FILE_BYTES,
   MAX_AGENT_SESSION_FILES,
   storeAgentSessionFile,
+  stripFileAttachments,
   type AgentSessionFileRef,
 } from "../reviewer/session-files.ts";
 import {
@@ -3163,14 +3164,17 @@ async function handleCreateAgentSession(
 }
 
 /**
- * 排队列表回给面板的那一份(issue #334、#336):只有模式与正文。图片引用是服务端的事——
- * 路径不出这台机器。
+ * 排队列表回给面板的那一份(issue #334、#336):只有模式与人写的那几句。图片引用是服务端的事——
+ * 路径不出这台机器;附件段是给模型看的。一个字都没写的那条说明它只有附件。
  */
 async function visibleQueue(
   deps: WebhookServerDeps,
   sessionId: number,
 ): Promise<{ mode: AgentSessionMessageMode; text: string }[]> {
-  return (await agentSessionQueue(deps.store, sessionId)).map(({ mode, text }) => ({ mode, text }));
+  return (await agentSessionQueue(deps.store, sessionId)).map(({ mode, text }) => ({
+    mode,
+    text: stripFileAttachments(text) || "(只有附件)",
+  }));
 }
 
 /**

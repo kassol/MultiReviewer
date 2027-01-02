@@ -16,14 +16,17 @@ import {
   bodyOf,
   idle,
   messagesAtLeast,
+  NEVER,
   queueOf,
   requestsAtLeast,
   startSessionHarness,
+  stop,
   systemMessageMatching,
   test,
 } from "./support/agent-session.ts";
 import type { StubTurn } from "./support/model-stub.ts";
 import type { PanelHarness } from "./support/panel-harness.ts";
+import { pngBytes } from "./support/png.ts";
 
 const MESSAGE = "按这份说明改";
 
@@ -56,11 +59,12 @@ function send(
   clientMessageId: string,
   text: string,
   files: readonly string[],
+  images: readonly string[] = [],
 ): Promise<Response> {
   return fetch(`${h.serverUrl}/api/agent-sessions/${sessionId}/messages`, {
     method: "POST",
     headers: { cookie, "content-type": "application/json" },
-    body: JSON.stringify({ clientMessageId, text, files }),
+    body: JSON.stringify({ clientMessageId, text, files, images }),
   });
 }
 
@@ -269,3 +273,44 @@ for (const how of ["启动失败", "发版排空"]) {
     }
   });
 }
+
+test("排着的一条同时带图片与附件:列表里只有人写的话,停止后再开跑两样都还在", async () => {
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness(
+    [
+      { text: "没机会说完", usage: { input: 40, output: 8 }, release: NEVER },
+      { text: "第二次回答", usage: { input: 40, output: 8 } },
+      { text: "第三次回答", usage: { input: 40, output: 8 } },
+    ],
+    { input: ["text", "image"] },
+  );
+  try {
+    const file = await upload(h, cookie, sessionId, "notes.md", "INLINE-NEEDLE\n");
+    const uploaded = await fetch(`${h.serverUrl}/api/agent-sessions/${sessionId}/images`, {
+      method: "POST",
+      headers: { cookie, "content-type": "image/png" },
+      body: pngBytes(24, 16),
+    });
+    const { image } = (await uploaded.json()) as { image: { imageId: string } };
+    assert.equal((await send(h, cookie, sessionId, "c1", "第一句", [])).status, 202);
+    await requestsAtLeast(requests, 1);
+    const queued = await send(h, cookie, sessionId, "c2", MESSAGE, [file.fileId], [image.imageId]);
+    assert.equal(queued.status, 202);
+    // 子进程报过一次队列现状之后再读。
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.deepEqual(await queueOf(h, cookie, sessionId), [{ mode: "followUp", text: MESSAGE }]);
+
+    await stop(h, cookie, sessionId);
+    await idle(h, cookie, sessionId);
+    await disposeAgentSessions();
+    assert.deepEqual(await queueOf(h, cookie, sessionId), [{ mode: "followUp", text: MESSAGE }]);
+    assert.equal((await send(h, cookie, sessionId, "c3", "第三句", [])).status, 202);
+    await requestsAtLeast(requests, 3);
+    await idle(h, cookie, sessionId);
+    const carried = requests[1]!.messages.find((message) => message.content.includes(MESSAGE));
+    assert.equal(carried?.images?.length, 1, "图片丢了");
+    assert.equal(carried.content.split("INLINE-NEEDLE").length, 2, "附件该恰好出现一次");
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
