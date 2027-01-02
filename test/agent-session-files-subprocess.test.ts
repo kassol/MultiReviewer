@@ -314,3 +314,42 @@ test("排着的一条同时带图片与附件:列表里只有人写的话,停止
     await close();
   }
 });
+
+test("两条排着的消息带同一个附件、前一条的话是后一条的开头:前一条投出去之后,留下的是后一条", async () => {
+  const first = Promise.withResolvers<void>();
+  const usage = { input: 40, output: 8 };
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness([
+    { text: "第一次回答", usage, release: first.promise },
+    { text: "没机会说完", usage, release: NEVER },
+    { text: "第三次回答", usage },
+    { text: "第四次回答", usage },
+  ]);
+  try {
+    const file = await upload(h, cookie, sessionId, "notes.md", "INLINE-NEEDLE\n");
+    const start = MESSAGE.slice(0, 1);
+    assert.equal((await send(h, cookie, sessionId, "c1", "第一句", [])).status, 202);
+    await requestsAtLeast(requests, 1);
+    assert.equal((await send(h, cookie, sessionId, "c2", start, [file.fileId])).status, 202);
+    assert.equal((await send(h, cookie, sessionId, "c3", MESSAGE, [file.fileId])).status, 202);
+    // 子进程报过两条都在排队之后再放行。
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    first.resolve();
+    await requestsAtLeast(requests, 2);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.deepEqual(await queueOf(h, cookie, sessionId), [{ mode: "followUp", text: MESSAGE }]);
+
+    await stop(h, cookie, sessionId);
+    await idle(h, cookie, sessionId);
+    await disposeAgentSessions();
+    assert.equal((await send(h, cookie, sessionId, "c4", "最后一句", [])).status, 202);
+    await requestsAtLeast(requests, 4);
+    await idle(h, cookie, sessionId);
+    const said = requests[3]!.messages.filter((message) => message.role === "user").map(({ content }) => content);
+    assert.deepEqual(said.map((content) => content.split("\n")[0]), ["第一句", start, MESSAGE, "最后一句"]);
+    assert.ok(said[2]!.includes("INLINE-NEEDLE"));
+  } finally {
+    first.resolve();
+    await disposeAgentSessions();
+    await close();
+  }
+});

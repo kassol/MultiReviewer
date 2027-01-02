@@ -3165,7 +3165,7 @@ async function handleCreateAgentSession(
 
 /**
  * 排队列表回给面板的那一份(issue #334、#336):只有模式与人写的那几句。图片引用是服务端的事——
- * 路径不出这台机器;附件段是给模型看的。一个字都没写的那条说明它只有附件。
+ * 路径不出这台机器;附件段是给模型看的。
  */
 async function visibleQueue(
   deps: WebhookServerDeps,
@@ -3173,7 +3173,7 @@ async function visibleQueue(
 ): Promise<{ mode: AgentSessionMessageMode; text: string }[]> {
   return (await agentSessionQueue(deps.store, sessionId)).map(({ mode, text }) => ({
     mode,
-    text: stripFileAttachments(text) || "(只有附件)",
+    text: stripFileAttachments(text),
   }));
 }
 
