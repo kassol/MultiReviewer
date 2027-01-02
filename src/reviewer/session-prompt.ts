@@ -72,7 +72,11 @@ export function sessionSystemPrompt(request: OpenSessionRequest): string {
           "",
         ]
       : []),
-    "Every path you pass to read, grep, find and ls stays inside the session root — an absolute path outside it, or a path that climbs out with .., is refused. The git tool reads one repository per call: every path argument starts with the <owner>/<repo>/ prefix, and that prefix picks the repository.",
+    // 沙箱里只有这几个仓库、会话 skill 与附件,没有要拦的东西,agent-loop 引擎因此不拦路径。
+    (request.agentLoop === undefined
+      ? "Every path you pass to read, grep, find and ls stays inside the session root — an absolute path outside it, or a path that climbs out with .., is refused."
+      : "Paths you pass to read, grep, find and ls are relative to the session root.") +
+      " The git tool reads one repository per call: every path argument starts with the <owner>/<repo>/ prefix, and that prefix picks the repository.",
     "",
     "You cannot edit files, write files or run shell commands: nothing you do changes the code. Read the code before you claim anything about it: the repositories above are the evidence.",
     "",

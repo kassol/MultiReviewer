@@ -242,7 +242,7 @@ Single-context 布局:根目录 `CONTEXT.md` + `docs/adr/`。见 `docs/agents/do
 
 ## 变更日志
 
-- 2027-01-02: **Agent 会话多一个引擎,默认关闭**(agent-loop,试点;有 schema 变更:迁移 `drizzle/0007_wooden_quicksilver.sql` 只加一张 `agent_session_log`;新增四个可选环境变量)。在分支 `agent-loop-sessions` 上,未合并、未部署。只有 `MULTIREVIEWER_L3_USERS` 里的账号走它:进程被杀或发版之后接着跑完,不再中止;读代码改在 Deskbox 沙箱里。没设这一格时行为不变。两个引擎跑同一批会话用例。真实模型与真实 Deskbox 上的接入没有验过。细节见 `src/AGENTS.md`、ADR 0004 与 0031 的附记。
+- 2027-01-02: **Agent 会话多一个引擎,默认关闭**(agent-loop,试点;有 schema 变更:迁移 `drizzle/0007_wooden_quicksilver.sql` 只加一张 `agent_session_log`;新增四个可选环境变量)。在分支 `agent-loop-sessions` 上,未合并、未部署。只有 `MULTIREVIEWER_L3_USERS` 里的账号走它:进程被杀或发版之后接着跑完,不再中止;读代码改在 Deskbox 沙箱里。没设这一格时行为不变。两个引擎跑同一批会话用例。独立评审的九条缺陷已修;其中写库前换掉半个 emoji、失败原文里抹掉模型密钥,Pi 引擎同样生效。生产依赖比主干多约 36 MB。真实模型与真实 Deskbox 上的接入没有验过。细节见 `src/AGENTS.md`、ADR 0004 与 0031 的附记。
 
 - 2026-12-30: **仓库能在 Amp Orb 里开发与发版**(只改开发工具与规程,服务代码、schema 与配置不变)。新增 `.agents/setup`、`.agents/run` 与 `.amp/services.yaml`,装好项目工具链并托管测试库;`scripts/build-push.sh` 的版本日期固定按东八区取。Mac 上的 OpenChamber 照旧开发与发版,两端怎么配合见「两端开发与发布」。
 

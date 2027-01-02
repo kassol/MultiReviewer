@@ -41,14 +41,20 @@ export function toIso(value: string): string {
 export const jsonText = customType<{ data: string; driverData: string }>({
   dataType: () => "jsonb",
   fromDriver: (value) => value,
-  toDriver: withoutNul,
+  toDriver: storableJson,
 });
 
 /**
- * PostgreSQL 的 `text` 与 `jsonb` 都收不了 NUL(`\u0000`,报 22P05):Reviewer 读到二进制味的
- * 文件时,Finding 的代码片段里就会带一个。00-test 的彩排在 `review_trace.payload` 上真撞到过。
- * 写入侧一律换成 U+FFFD,JSON 文本里它是转义形式 `\u0000`,裸字符串里是字符本身。
+ * PostgreSQL 的 `jsonb` 收不了 NUL(22P05),也收不了半个代理对(22P02)。Reviewer 读到二进制味的
+ * 文件时,Finding 的代码片段里就会带一个 NUL;工具按长度截断时会把一个 emoji 切成两半。两种一律
+ * 换成 U+FFFD。JSON 文本里它们是转义形式,因此逐个转义地认:`\\\\u0000` 是人写下的字面量,不动。
  */
-export function withoutNul(value: string): string {
-  return value.replace(/\\u0000/g, "\\ufffd").replace(/\0/g, "\ufffd");
+function storableJson(value: string): string {
+  return value
+    .replace(
+      /\\u(?:d[89ab]..\\ud[c-f]..|(0000|d[89a-f]..))|\\./gi,
+      (escape, unstorable?: string) => (unstorable === undefined ? escape : "\\ufffd"),
+    )
+    .replaceAll("\0", "\ufffd")
+    .toWellFormed();
 }

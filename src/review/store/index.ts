@@ -1823,6 +1823,15 @@ type SyncStore = {
     rows: readonly { seq: number; data: string }[],
     entries: readonly { type: string; at: string; entry: { id: string }; usage: ReviewerUsage }[],
   ): AgentSessionEntryRecord[];
+  /**
+   * 一个 agent-loop 子进程停稳之后,把不在日志里的消息接到落库的排队消息后面;`keepLog` 为假时连同
+   * 日志一起删掉。一个事务:分两步的话中间断开,同一条消息会在两边各留一份。
+   */
+  settleAgentSessionLog(
+    sessionId: number,
+    keepLog: boolean,
+    messages: readonly AgentSessionPendingMessage[],
+  ): void;
   /** 删掉这个会话的提交日志。之后再打开它,从会话记录重建。 */
   deleteAgentSessionLog(sessionId: number): void;
   /**

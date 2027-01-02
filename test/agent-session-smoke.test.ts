@@ -127,6 +127,7 @@ async function runSession(
           opened = true;
           child.send({
             kind: "prompt",
+            id: "m1",
             text,
             mode: "followUp",
             ...(images.length === 0 ? {} : { images }),

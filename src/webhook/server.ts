@@ -200,6 +200,7 @@ import {
   agentSessionSlot,
   agentSessionStatus,
   clearAgentSessionQueue,
+  deleteAgentSessionSandbox,
   deliverAgentSessionMessage,
   productSurveyIncomplete,
   queueAgentSessionMessage,
@@ -2604,7 +2605,10 @@ async function handleDeleteProduct(
   // 删之前把会话 id 记下来:级联删完就查不到它们了,而图片文件要按 id 删(issue #336)。
   const sessions = await deps.store.listAgentSessions(productId, null);
   // 每个会话的常驻子进程先收掉(评审复核),理由与删会话那一处相同。
-  for (const session of sessions) await reclaimAgentSession(session.id);
+  for (const session of sessions) {
+    await reclaimAgentSession(session.id);
+    void deleteAgentSessionSandbox(deps.agentLoop, session);
+  }
   const cascade = await deps.store.deleteProduct(productId);
   if (cascade !== undefined) {
     for (const session of sessions) removeAgentSessionImages(deps.dataDir, session.id);
@@ -3296,6 +3300,7 @@ async function handleDeleteAgentSession(
   if (allowed === undefined) return;
   // 常驻子进程先收掉(评审复核):只删库里的行会留下一个挂着工作树、还在计时的子进程。
   await reclaimAgentSession(sessionId);
+  void deleteAgentSessionSandbox(deps.agentLoop, allowed);
   await deps.store.deleteAgentSession(sessionId);
   // 记录、产出、图片与文本附件一并消失(spec #329 的 US 25):库里的行在上一句,文件目录在
   // 这一句——图片与附件落在同一个会话目录下,删目录即两样都清掉。
@@ -3798,6 +3803,8 @@ async function handleUpdateAgentSessionBaseline(
   }
   // 基点整列从库里重读再换这一行:取 head 那段时间里别的仓库的基点不该被这份旧快照盖回去。
   const current = (await deps.store.getAgentSession(sessionId))?.baselines ?? [];
+  // 沙箱的名字跟着 commit 走:换掉之后就再也找不到旧的那台了。
+  void deleteAgentSessionSandbox(deps.agentLoop, session);
   await deps.store.setAgentSessionBaselines(
     sessionId,
     current.map((one) =>

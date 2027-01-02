@@ -4,26 +4,24 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { CREDENTIAL_MASTER_KEY_ENV } from "../src/panel/credential-crypto.ts";
 import { openStore } from "../src/review/store/index.ts";
 import { disposeAgentSessions } from "../src/webhook/agent-session.ts";
-import { testCleanups } from "./support/git-fixture.ts";
+import { testCleanups, withTestDb } from "./support/git-fixture.ts";
 import { spawnMain } from "./support/main-process.ts";
 import type { StubTurn } from "./support/model-stub.ts";
 import { GITEA_REPO, PANEL_CREDENTIAL_MASTER_KEY } from "./support/panel-harness.ts";
 import {
   bodyOf,
-  engine,
   idle,
   MESSAGE,
   messageRoles,
   NEVER,
+  queueOf,
   POLL_ATTEMPTS,
   POLL_MS,
   type Record,
@@ -31,14 +29,14 @@ import {
   requestsAtLeast,
   send,
   startSessionHarness,
-  test as bothEngines,
+  stop,
+  systemMessageMatching,
+  test as onEngines,
 } from "./support/agent-session.ts";
 
 /** 只在 agent-loop 引擎上跑的用例。 */
 function test(name: string, run: () => Promise<void>): void {
-  bothEngines(name, async () => {
-    if (engine() === "agent-loop") await run();
-  });
+  onEngines(name, run, ["agent-loop"]);
 }
 
 const OK = { input: 10, output: 2 };
@@ -175,14 +173,233 @@ test("同一段日志被两个进程写:后写的那个失败,记录不交错", 
   }
 });
 
-/** 内核挑一个空闲端口再还回去。 */
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
+/** 这几张表上的写全部报错,到 `restore` 为止:数据库一时写不进去。 */
+async function refuseWrites(url: string, when: "INSERT" | "DELETE", tables: readonly string[]) {
+  await withTestDb(url, async (sql) => {
+    await sql("CREATE FUNCTION refuse() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'db blip'; END $$ LANGUAGE plpgsql");
+    for (const table of tables) {
+      await sql(`CREATE TRIGGER refuse BEFORE ${when} ON ${table} FOR EACH ROW EXECUTE FUNCTION refuse()`);
+    }
+  });
+  return {
+    restore: () =>
+      withTestDb(url, async (sql) => {
+        for (const table of tables) await sql(`DROP TRIGGER refuse ON ${table}`);
+      }),
+  };
 }
+
+/** 人说过的话,按落库的顺序。 */
+function said(landed: readonly Record[]): string[] {
+  return landed
+    .filter((record) => record.entry.message?.role === "user")
+    .map((record) => String(record.entry.message!.content));
+}
+
+test("一时写不进库:已经回了 202 的消息留在排队里,记录里说明原因,下次开跑时只投一遍", async () => {
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness([
+    { text: "没机会说完", usage: OK, release: NEVER },
+    { text: "答一", usage: OK },
+    { text: "答二", usage: OK },
+    { text: "答三", usage: OK },
+  ]);
+  try {
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 1);
+    const blip = await refuseWrites(h.db.url, "INSERT", [
+      "agent_session_log",
+      "agent_session_entry",
+      "agent_session_pending_message",
+    ]);
+    assert.equal((await send(h, cookie, sessionId, "c2", "不能丢的一句")).status, 202);
+    await until("子进程还在", () => sessionWorkers(process.pid).length === 0);
+    await blip.restore();
+    await systemMessageMatching(h, cookie, sessionId, /意外退出/);
+    assert.deepEqual(await queueOf(h, cookie, sessionId), [{ mode: "followUp", text: "不能丢的一句" }]);
+
+    assert.equal((await send(h, cookie, sessionId, "c3", "第三句")).status, 202);
+    await requestsAtLeast(requests, 4);
+    await idle(h, cookie, sessionId);
+    assert.deepEqual(said(await records(h, cookie, sessionId)), [MESSAGE, "不能丢的一句", "第三句"]);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+test("照日志接着开的时候写不进库:日志不丢,先前排着的与刚发的都只投一遍", async () => {
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness([
+    { text: "没机会说完", usage: OK, release: NEVER },
+    { text: "答一", usage: OK },
+    { text: "答二", usage: OK },
+    { text: "答三", usage: OK },
+    { text: "答四", usage: OK },
+  ]);
+  try {
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 1);
+    assert.equal((await send(h, cookie, sessionId, "c2", "排着的一句")).status, 202);
+    await until("没排上", async () => (await queueOf(h, cookie, sessionId)).length === 1);
+    for (const worker of sessionWorkers(process.pid)) process.kill(worker, "SIGKILL");
+    await systemMessageMatching(h, cookie, sessionId, /意外退出/);
+
+    const blip = await refuseWrites(h.db.url, "INSERT", ["agent_session_log"]);
+    assert.equal((await send(h, cookie, sessionId, "c3", "第三句")).status, 202);
+    await systemMessageMatching(h, cookie, sessionId, /启动失败/);
+    await blip.restore();
+    assert.deepEqual(
+      (await queueOf(h, cookie, sessionId)).map((one) => one.text),
+      ["排着的一句", "第三句"],
+    );
+
+    assert.equal((await send(h, cookie, sessionId, "c4", "第四句")).status, 202);
+    await until("第四句没答", async () => said(await records(h, cookie, sessionId)).includes("第四句"));
+    await idle(h, cookie, sessionId);
+    assert.deepEqual(said(await records(h, cookie, sessionId)), [MESSAGE, "排着的一句", "第三句", "第四句"]);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+test("收会话时日志没删掉:排队的消息只投一遍", async () => {
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness([
+    { text: "没机会说完", usage: OK, release: NEVER },
+    { text: "答一", usage: OK },
+    { text: "答二", usage: OK },
+    { text: "多出来的", usage: OK },
+  ]);
+  try {
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 1);
+    assert.equal((await send(h, cookie, sessionId, "c2", "排着的一句")).status, 202);
+    await until("没排上", async () => (await queueOf(h, cookie, sessionId)).length === 1);
+    await stop(h, cookie, sessionId);
+    await idle(h, cookie, sessionId);
+    const blip = await refuseWrites(h.db.url, "DELETE", ["agent_session_log"]);
+    await disposeAgentSessions();
+    await blip.restore();
+    assert.deepEqual(await queueOf(h, cookie, sessionId), [{ mode: "followUp", text: "排着的一句" }]);
+
+    assert.equal((await send(h, cookie, sessionId, "c3", "第三句")).status, 202);
+    await until("第三句没答完", async () =>
+      said(await records(h, cookie, sessionId)).includes("第三句"),
+    );
+    await idle(h, cookie, sessionId);
+    assert.deepEqual(said(await records(h, cookie, sessionId)), [MESSAGE, "排着的一句", "第三句"]);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+test("子进程被强杀:排队的消息看得见、清得掉,清掉的不再投", async () => {
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness([
+    { text: "没机会说完", usage: OK, release: NEVER },
+    { text: "答一", usage: OK },
+    { text: "答二", usage: OK },
+  ]);
+  try {
+    const store = openStore(h.db.url);
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 1);
+    assert.equal((await send(h, cookie, sessionId, "c2", "要清掉的一句")).status, 202);
+    await until("排队那条没进日志", async () =>
+      (await store.loadAgentSessionLog(sessionId)).some((row) => row.data.includes("要清掉的一句")),
+    );
+    for (const worker of sessionWorkers(process.pid)) process.kill(worker, "SIGKILL");
+    await idle(h, cookie, sessionId);
+    await systemMessageMatching(h, cookie, sessionId, /意外退出/);
+    assert.deepEqual(await queueOf(h, cookie, sessionId), [{ mode: "followUp", text: "要清掉的一句" }]);
+
+    const cleared = await fetch(`${h.serverUrl}/api/agent-sessions/${sessionId}/queue`, {
+      method: "DELETE",
+      headers: { cookie },
+    });
+    assert.deepEqual(await cleared.json(), { queue: [] });
+    assert.equal((await send(h, cookie, sessionId, "c3", "第三句")).status, 202);
+    await requestsAtLeast(requests, 3);
+    await idle(h, cookie, sessionId);
+    assert.deepEqual(said(await records(h, cookie, sessionId)), [MESSAGE, "第三句"]);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+test("子进程被强杀之后删会话:沙箱也删掉", async () => {
+  const { h, cookie, sessionId, deskbox, requests, close } = await startSessionHarness([
+    { text: "先读", toolCall: READ, usage: OK },
+    { text: "没机会说完", usage: OK, release: NEVER },
+  ]);
+  try {
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 2);
+    for (const worker of sessionWorkers(process.pid)) process.kill(worker, "SIGKILL");
+    await idle(h, cookie, sessionId);
+    assert.equal(deskbox!.boxes().length, 1);
+    const deleted = await fetch(`${h.serverUrl}/api/agent-sessions/${sessionId}`, {
+      method: "DELETE",
+      headers: { cookie },
+    });
+    assert.equal(deleted.status, 204);
+    await until("沙箱还在", () => deskbox!.boxes().length === 0);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+test("工具结果里有半个 emoji:照样落库,会话接着答", async () => {
+  const path = `${GITEA_REPO.owner}/${GITEA_REPO.repo}`;
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness([
+    { text: "搜", toolCall: { name: "grep", args: { pattern: "needle", path } }, usage: OK },
+    { text: "答完", usage: OK },
+  ]);
+  try {
+    // grep 在第 500 个 UTF-16 单元处截断,正好切开这个 emoji。
+    const start = `${path}/src/emoji.ts:1:`;
+    writeFileSync(
+      join(h.repo.dir, "src/emoji.ts"),
+      `${"a".repeat(499 - start.length)}😀 needle ${"b".repeat(50)}\n`,
+    );
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", h.repo.dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        encoding: "utf8",
+      }).trim();
+    git("add", ".");
+    git("commit", "-qm", "emoji");
+    await openStore(h.db.url).setAgentSessionBaselines(sessionId, [
+      { ...GITEA_REPO, sha: git("rev-parse", "HEAD"), branch: "main", kind: "branch" },
+    ]);
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 2);
+    await idle(h, cookie, sessionId);
+    const landed = await records(h, cookie, sessionId);
+    assert.equal(messageRoles(landed).at(-1), "assistant");
+    assert.match(JSON.stringify(landed), /a\ufffd… \[cut\]/);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+test("旧版本服务只更新过基点:日志同样作废", async () => {
+  const { h, sessionId, close } = await startSessionHarness([]);
+  try {
+    const store = openStore(h.db.url);
+    const usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 };
+    const at = "2027-01-02T00:00:00.000Z";
+    await store.appendAgentSessionLog(sessionId, [{ seq: 1, data: "一" }], []);
+    // 主进程自己落的系统消息不算数:日志照样有效。
+    await store.appendAgentSessionEntry(sessionId, { type: "custom", at, entry: { id: "a" }, usage });
+    assert.equal((await store.loadAgentSessionLog(sessionId)).length, 1);
+    await store.appendAgentSessionEntry(sessionId, { type: "custom_message", at, entry: { id: "b" }, usage });
+    assert.deepEqual(await store.loadAgentSessionLog(sessionId), []);
+  } finally {
+    await close();
+  }
+});
 
 test("真进程:SIGTERM 停在半路,重启后不用人发消息就答完,排着的那条也投出去;切回 Pi 之后清掉日志", async () => {
   const { h, cookie, sessionId, deskbox, requests, close } = await startSessionHarness([
@@ -194,14 +411,13 @@ test("真进程:SIGTERM 停在半路,重启后不用人发消息就答完,排着
   testCleanups().push(() => rmSync(dir, { recursive: true, force: true }));
   const store = openStore(h.db.url);
   const start = async (users: string) => {
-    const port = await freePort();
     const main = spawnMain(dir, {
       ...process.env,
       MULTIREVIEWER_DATABASE_URL: h.db.url,
       MULTIREVIEWER_DATA_DIR: h.db.dataDir,
       MULTIREVIEWER_CACHE_DIR: join(dir, "worktrees"),
-      MULTIREVIEWER_BASE_URL: `http://localhost:${port}`,
-      MULTIREVIEWER_PORT: String(port),
+      MULTIREVIEWER_BASE_URL: "http://localhost:3000",
+      MULTIREVIEWER_PORT: "0",
       MULTIREVIEWER_GITEA_URL: h.gitea.url,
       MULTIREVIEWER_GITEA_TOKEN: "bot-pat",
       MULTIREVIEWER_L3_USERS: users,

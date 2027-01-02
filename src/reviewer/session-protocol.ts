@@ -204,6 +204,8 @@ export type SessionCommand =
    */
   | {
       kind: "prompt";
+      /** 这条消息的标识。agent-loop 引擎把它写进提交日志,主进程据此认出哪几条还没落库。 */
+      id: string;
       text: string;
       mode: AgentSessionMessageMode;
       images?: readonly AgentSessionImageRef[];

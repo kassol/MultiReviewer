@@ -8,4 +8,9 @@ allowBuilds:
   esbuild: true
   protobufjs: false
   # 装的时候把 TypeScript 编译成 JS(Node 不运行 node_modules 里的 TypeScript)。键里带 commit,升级时与 package.json 一起改。
-  "agent-loop@https://codeload.github.com/kassol/agent-loop/tar.gz/7d613f34f47a407bd01d018000cf620a02326db5": true
+  "agent-loop@https://codeload.github.com/kassol/agent-loop/tar.gz/c6813ee2d08a2fe85e150be426cfa5996a1a30e8": true
+
+# chord 只在打包前端时用 esbuild,本项目用不到,而 pnpm 会把 Vite 那一份接成它的 peer,连同安装脚本带进
+# 生产依赖。版本写成不存在的 0.0.0,这个可选 peer 就空着。
+overrides:
+  "@earendil-works/chord>esbuild": "0.0.0"

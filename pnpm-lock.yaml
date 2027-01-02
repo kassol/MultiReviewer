@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@earendil-works/chord>esbuild': 0.0.0
+
 importers:
 
   .:
@@ -15,8 +18,8 @@ importers:
         specifier: ^1.11.0
         version: 1.11.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(ws@8.23.4)
       agent-loop:
-        specifier: github:kassol/agent-loop#7d613f34f47a407bd01d018000cf620a02326db5
-        version: https://codeload.github.com/kassol/agent-loop/tar.gz/7d613f34f47a407bd01d018000cf620a02326db5(@smithy/signature-v4@5.6.12)(esbuild@0.28.2)(google-auth-library@10.9.1)(undici@8.12.4)
+        specifier: github:kassol/agent-loop#c6813ee2d08a2fe85e150be426cfa5996a1a30e8
+        version: https://codeload.github.com/kassol/agent-loop/tar.gz/c6813ee2d08a2fe85e150be426cfa5996a1a30e8(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4)
       drizzle-orm:
         specifier: 0.45.2
         version: 0.45.2(@types/pg@8.23.1)(pg@8.23.0)
@@ -319,7 +322,7 @@ packages:
     resolution: {integrity: sha512-kwUoDBw6HjViPe3fcKn3Pkz4V0Hd0Su10juUu6qEm2m6HDnI8iJ22++GQKe6gQGJmb0CjR4p7Hvx+epXVqaTEg==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      esbuild: ^0.28.2
+      esbuild: 0.0.0
       react: ^19.3.0
       ws: ^8.21.0
     peerDependenciesMeta:
@@ -2127,8 +2130,8 @@ packages:
     resolution: {integrity: sha512-TQf59BsZnytt8GdJKLPfUZ54g/iaUL2OWDSFCCvMOhsHduDQxO8xC4PNeyIkVcA5KwL2phPSv0douC0fgWzmnA==}
     engines: {node: '>= 20'}
 
-  agent-loop@https://codeload.github.com/kassol/agent-loop/tar.gz/7d613f34f47a407bd01d018000cf620a02326db5:
-    resolution: {gitHosted: true, integrity: sha512-CG8t1KKZDYyeGyValNW53kCJXu3xcjbLXUoFaI43hVswugl+g6MItnBVlNgnf45qTHFzvfsULfFdjtWt3EIihg==, tarball: https://codeload.github.com/kassol/agent-loop/tar.gz/7d613f34f47a407bd01d018000cf620a02326db5}
+  agent-loop@https://codeload.github.com/kassol/agent-loop/tar.gz/c6813ee2d08a2fe85e150be426cfa5996a1a30e8:
+    resolution: {gitHosted: true, integrity: sha512-wolR+jTsbZAw1ryesODlMM29jxnubWvOAVNtrDj+llFxlWw9F6vV36soCyk/lGdXR3exJBdUY3XARb0wj4GquQ==, tarball: https://codeload.github.com/kassol/agent-loop/tar.gz/c6813ee2d08a2fe85e150be426cfa5996a1a30e8}
     version: 0.0.0
     engines: {node: '>=24.7.0'}
 
@@ -3906,12 +3909,11 @@ snapshots:
 
   '@drizzle-team/brocli@0.10.2': {}
 
-  '@earendil-works/chord@1.12.0(esbuild@0.28.2)(ws@8.23.4)':
+  '@earendil-works/chord@1.12.0(ws@8.23.4)':
     dependencies:
       '@earendil-works/pi-schema': 1.12.0
       '@earendil-works/pi-telemetry': 1.12.0
     optionalDependencies:
-      esbuild: 0.28.2
       ws: 8.23.4
 
   '@earendil-works/pi-agent-core@1.11.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)':
@@ -4028,9 +4030,9 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-durable@1.12.0(@smithy/signature-v4@5.6.12)(esbuild@0.28.2)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)':
+  '@earendil-works/pi-durable@1.12.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)':
     dependencies:
-      '@earendil-works/chord': 1.12.0(esbuild@0.28.2)(ws@8.23.4)
+      '@earendil-works/chord': 1.12.0(ws@8.23.4)
       '@earendil-works/pi-ai': 1.12.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)
       '@earendil-works/pi-codemode': 1.12.0
       '@earendil-works/pi-images': 0.1.1
@@ -4053,10 +4055,10 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-env@1.12.0(@smithy/signature-v4@5.6.12)(esbuild@0.28.2)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)':
+  '@earendil-works/pi-env@1.12.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)':
     dependencies:
-      '@earendil-works/chord': 1.12.0(esbuild@0.28.2)(ws@8.23.4)
-      '@earendil-works/pi-durable': 1.12.0(@smithy/signature-v4@5.6.12)(esbuild@0.28.2)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)
+      '@earendil-works/chord': 1.12.0(ws@8.23.4)
+      '@earendil-works/pi-durable': 1.12.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'
       - '@smithy/hash-node'
@@ -5608,12 +5610,12 @@ snapshots:
 
   agent-base@9.0.0: {}
 
-  agent-loop@https://codeload.github.com/kassol/agent-loop/tar.gz/7d613f34f47a407bd01d018000cf620a02326db5(@smithy/signature-v4@5.6.12)(esbuild@0.28.2)(google-auth-library@10.9.1)(undici@8.12.4):
+  agent-loop@https://codeload.github.com/kassol/agent-loop/tar.gz/c6813ee2d08a2fe85e150be426cfa5996a1a30e8(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4):
     dependencies:
-      '@earendil-works/chord': 1.12.0(esbuild@0.28.2)(ws@8.23.4)
+      '@earendil-works/chord': 1.12.0(ws@8.23.4)
       '@earendil-works/pi-ai': 1.12.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)
-      '@earendil-works/pi-durable': 1.12.0(@smithy/signature-v4@5.6.12)(esbuild@0.28.2)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)
-      '@earendil-works/pi-env': 1.12.0(@smithy/signature-v4@5.6.12)(esbuild@0.28.2)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)
+      '@earendil-works/pi-durable': 1.12.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)
+      '@earendil-works/pi-env': 1.12.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)
       ws: 8.23.4
     transitivePeerDependencies:
       - '@modelcontextprotocol/sdk'

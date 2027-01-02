@@ -349,7 +349,7 @@ test("两个连接并发往同一轮次追加事件:序号不撞,一条不丢", 
   assert.equal((await writers[0]!.listTrace(runId)).length, before + 12);
 });
 
-test("payload 里带 NUL 的事件照样落库:PostgreSQL 收不了 \\u0000,写入侧换成 U+FFFD", async () => {
+test("payload 里带 NUL 或半个 emoji 的事件照样落库:PostgreSQL 收不了,写入侧换成 U+FFFD", async () => {
   const { cache, db, forge } = (await setup());
 
   await runReview(EVENT, {
@@ -365,10 +365,14 @@ test("payload 里带 NUL 的事件照样落库:PostgreSQL 收不了 \\u0000,写�
   const event = await store.appendTrace(runId, {
     scope: "run",
     kind: "batch_started",
-    payload: { snippet: "a\u0000b" },
+    payload: { snippet: "a\u0000b\ud83dc\ude00d", whole: "😀", typed: "\\u0000 \\ud83d" },
   });
   const stored = (await store.listTrace(runId)).find((entry) => entry.seq === event.seq);
-  assert.deepEqual(stored?.payload, { snippet: "a\ufffdb" });
+  assert.deepEqual(stored?.payload, {
+    snippet: "a\ufffdb\ufffdc\ufffdd",
+    whole: "😀",
+    typed: "\\u0000 \\ud83d",
+  });
 });
 
 test("afterSeq 只回它之后的那些事件", async () => {

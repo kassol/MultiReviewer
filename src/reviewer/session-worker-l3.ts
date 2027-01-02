@@ -14,15 +14,13 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import {
-  Deskbox,
+  type Entry,
   type LogRow,
   MAX_RETRIES,
-  openSandbox,
   readOnlyTools,
   type Sandbox,
   SANDBOX_ROOT,
   type SandboxFile,
-  secretUrl,
   Session,
   type SessionState,
   singleModel,
@@ -42,6 +40,7 @@ import {
 } from "./session-files.ts";
 import { resolveFindingQuery, sessionFindingTool } from "./session-finding-tool.ts";
 import { imageBlock } from "./session-images.ts";
+import { queueOf, sessionSandbox } from "./session-l3.ts";
 import {
   resolveKnowledgeQuery,
   resolveKnowledgeWrite,
@@ -97,12 +96,12 @@ function send(message: SessionWorkerMessage): void {
 
 /* ─────────────── 提交日志 ─────────────── */
 
-const appends = new Map<number, (failure?: string) => void>();
+const appends = new Map<number, () => void>();
 let appendCount = 0;
 /** 派出去的子代理各是什么任务。瞬时帧上的卡片要它。 */
 const subagentTasks = new Map<string, string>();
 
-function append(rows: readonly LogRow[], entries: Parameters<typeof toSessionEntries>[0][]): Promise<void> {
+function append(rows: readonly LogRow[], entries: readonly Entry[]): Promise<void> {
   for (const message of entries.flatMap((entry) => entry.model ?? [])) {
     if (message.role !== "assistant") continue;
     for (const part of message.content) {
@@ -112,25 +111,15 @@ function append(rows: readonly LogRow[], entries: Parameters<typeof toSessionEnt
   }
   const id = ++appendCount;
   const now = Date.now();
-  return new Promise((resolve, reject) => {
-    appends.set(id, (failure) => (failure === undefined ? resolve() : reject(new Error(failure))));
+  return new Promise((resolve) => {
+    appends.set(id, resolve);
     send({
       kind: "log",
       id,
       rows,
-      entries: entries.flatMap((entry) =>
-        toSessionEntries(
-          entry.data === undefined ? entry : { ...entry, data: redacted(entry.data) },
-          now,
-        ),
-      ),
+      entries: entries.flatMap((entry) => toSessionEntries(entry, now)),
     });
   });
-}
-
-/** 失败原因里可能回显请求凭据。 */
-function redacted<T>(data: T): T {
-  return JSON.parse(redactModelCredential(JSON.stringify(data), apiKey)) as T;
 }
 
 /* ─────────────── 会话现状 ─────────────── */
@@ -184,7 +173,7 @@ function publish(seq: number, state: SessionState): void {
       attempt: state.retry.attempt,
       maxAttempts: MAX_RETRIES,
       delayMs: Math.max(0, state.retry.at - Date.now()),
-      errorMessage: redactModelCredential(state.retry.error, apiKey),
+      errorMessage: state.retry.error,
     });
   }
   if (state.retry === undefined && before?.retry !== undefined) {
@@ -195,15 +184,7 @@ function publish(seq: number, state: SessionState): void {
     kind: "state",
     seq,
     status: state.status,
-    queue: state.queued.map(({ mode, content }) => {
-      if (typeof content === "string") return { mode, text: content };
-      const images = content.flatMap((part) => (part.type === "image" ? [imageRefOf(part)] : []));
-      return {
-        mode,
-        text: content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
-        ...(images.length === 0 ? {} : { images }),
-      };
-    }),
+    queue: queueOf(state.queued),
   };
   const key = JSON.stringify(message);
   if (key !== reportedState) send(message);
@@ -213,18 +194,14 @@ function publish(seq: number, state: SessionState): void {
 /* ─────────────── 开会话 ─────────────── */
 
 function openDeskbox(request: OpenSessionRequest, skillsDir: string): Sandbox {
-  const { url, key, target, files, root = SANDBOX_ROOT } = request.agentLoop!.sandbox;
+  const { files, ...at } = request.agentLoop!.sandbox;
+  const root = at.root ?? SANDBOX_ROOT;
   for (const file of files) if (isLargeAttachment(file)) attachments.set(file.fileId, file);
-  return openSandbox({
-    deskbox: new Deskbox(url, process.env[DESKBOX_TOKEN_ENV] ?? ""),
-    key,
-    targets: [target],
-    repos: request.repos.map(({ owner, repo, headSha }) => ({
-      path: `${owner}/${repo}`,
-      url: secretUrl(target, `${owner}/${repo}`),
-      commit: headSha,
-    })),
-    files: async () => [
+  return sessionSandbox(
+    at,
+    process.env[DESKBOX_TOKEN_ENV] ?? "",
+    request.repos.map(({ owner, repo, headSha }) => ({ owner, repo, sha: headSha })),
+    async () => [
       ...readdirSync(skillsDir, { recursive: true, withFileTypes: true })
         .filter((entry) => entry.isFile())
         .map((entry) => join(entry.parentPath, entry.name))
@@ -234,8 +211,7 @@ function openDeskbox(request: OpenSessionRequest, skillsDir: string): Sandbox {
         })),
       ...[...attachments.values()].flatMap((file) => attachmentFile(file) ?? []),
     ],
-    root,
-  });
+  );
 }
 
 /** 源文件丢了的那一份读不到就是读不到,不影响别的附件与这次会话。 */
@@ -304,7 +280,7 @@ async function open(request: OpenSessionRequest): Promise<void> {
   const question = sessionQuestionRoundTool({ post: () => {} });
   const { runtimeModel } = request;
   session = await Session.open({
-    log: { load: async () => request.agentLoop!.log, append: (rows, entries) => append(rows, [...entries]) },
+    log: { load: async () => request.agentLoop!.log, append },
     history: toHistory(request.entries ?? []),
     models: singleModel(chatModel(runtimeModel), apiKey),
     model: { provider: runtimeModel.provider, modelId: runtimeModel.id },
@@ -333,18 +309,14 @@ async function open(request: OpenSessionRequest): Promise<void> {
       name: SUBAGENT_TOOL,
       description:
         "Send a read-only investigator into the repositories of this session with one question. It sees nothing of this conversation. It reads the code and comes back with file:line evidence.",
-      instructions: sessionSubagentPrompt(repos),
+      instructions: sessionSubagentPrompt(repos, true),
       tools: fileTools,
       timeoutMs: SUBAGENT_TIMEOUT_MS,
     },
     env: box.env,
     loadImage: async (image) => imageBlock(imageRefOf(image)),
     onState: () => void report(),
-    onReport: (problem) => {
-      console.error(`[agent-session] ${problem.kind}:`, problem.error);
-      // 内存里的状态已经走在日志前面,不能再用。下一个进程从日志接着跑。
-      if (problem.kind === "storage_failed") process.exit(1);
-    },
+    onReport: (problem) => console.error(`[agent-session] ${problem.kind}:`, problem.error),
   });
   send({ kind: "ready" });
   await report();
@@ -367,7 +339,7 @@ async function prompt(command: Extract<SessionCommand, { kind: "prompt" }>): Pro
   const text = withFileAttachments(command.text, files);
   const images = (command.images ?? []).map(imagePart);
   await session!.send({
-    id: crypto.randomUUID(),
+    id: command.id,
     content: images.length === 0 ? text : [{ type: "text", text }, ...images],
     mode: command.mode,
   });
@@ -409,7 +381,9 @@ process.on("message", (command: SessionCommand) => {
   switch (command.kind) {
     // 回应不排队:正在跑的那条指令等的就是它们。
     case "log-stored":
-      appends.get(command.id)?.(command.failure);
+      // 内存里的状态已经走在日志前面,不能再用。下一个进程从日志接着跑。
+      if (command.failure !== undefined) process.exit(1);
+      appends.get(command.id)?.();
       appends.delete(command.id);
       return;
     case "finding-query-result":

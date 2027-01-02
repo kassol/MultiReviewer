@@ -13,6 +13,7 @@ import type {
   SessionProductKnowledge,
 } from "../src/reviewer/session-protocol.ts";
 import { sessionSystemPrompt } from "../src/reviewer/session-prompt.ts";
+import { sessionSubagentPrompt } from "../src/reviewer/session-subagent.ts";
 
 /** 一条产品知识的桩。三种条目共用一份默认,各自只覆盖用得上的那几格。 */
 function entry(one: Partial<SessionProductKnowledge> & { id: number }): SessionProductKnowledge {
@@ -96,6 +97,15 @@ test("系统提示写出产品名,有职责的仓库带破折号那一段,没有
   );
   // pi-subagents 的工具描述叫模型先 {action:"list"},会话里那一次同样必被拦下。
   assert.match(prompt, /Do not pass tasks: one call sends one task to that one agent/);
+});
+
+test("agent-loop 引擎的工具不拦根目录外的路径,提示与子代理的提示都不说会拒绝", () => {
+  const refused = /is refused\. The git tool|climbs out/;
+  assert.match(sessionSystemPrompt(REQUEST), refused);
+  assert.match(sessionSubagentPrompt(["acme/api"]), /climbs out/);
+  const sandbox = { url: "", key: "", target: "", files: [] };
+  assert.doesNotMatch(sessionSystemPrompt({ ...REQUEST, agentLoop: { log: [], sandbox } }), refused);
+  assert.doesNotMatch(sessionSubagentPrompt(["acme/api"], true), /climbs out/);
 });
 
 test("没有一个仓库写过职责时,不写那句说破折号的话", () => {

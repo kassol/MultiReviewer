@@ -43,9 +43,13 @@ export function engine(): Engine {
   return current;
 }
 
-/** 一条用例在两个引擎上各跑一遍。同一个文件里的用例顺序执行,因此记一格就够。 */
-export function test(name: string, run: () => void | Promise<void>): void {
-  for (const which of ["pi", "agent-loop"] as const) {
+/** 一条用例默认在两个引擎上各跑一遍。同一个文件里的用例顺序执行,因此记一格就够。 */
+export function test(
+  name: string,
+  run: () => void | Promise<void>,
+  engines: readonly Engine[] = ["pi", "agent-loop"],
+): void {
+  for (const which of engines) {
     nodeTest(which === "pi" ? name : `${name}[agent-loop]`, async () => {
       current = which;
       try {

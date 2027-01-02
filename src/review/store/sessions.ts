@@ -209,6 +209,7 @@ type SessionsMethods = Pick<
   | "loadAgentSessionLog"
   | "appendAgentSessionLog"
   | "deleteAgentSessionLog"
+  | "settleAgentSessionLog"
 >;
 
 export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMethods {
@@ -281,6 +282,27 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
         .where(eq(agentSessionPendingMessage.sessionId, sessionId))
         .orderBy(asc(agentSessionPendingMessage.seq))
     ).map(pendingMessage);
+
+  /** 整段换掉排队消息。调用方已经锁住会话那一行。 */
+  const replacePending = async (
+    sessionId: number,
+    messages: readonly AgentSessionPendingMessage[],
+  ): Promise<void> => {
+    await orm
+      .delete(agentSessionPendingMessage)
+      .where(eq(agentSessionPendingMessage.sessionId, sessionId));
+    if (messages.length === 0) return;
+    await orm.insert(agentSessionPendingMessage).values(
+      messages.map((message, index) => ({
+        sessionId,
+        seq: index + 1,
+        mode: message.mode,
+        text: message.text,
+        images: message.images ?? null,
+        files: message.files ?? null,
+      })),
+    );
+  };
 
   return {
     async listAgentSessions(productId, createdBy) {
@@ -482,20 +504,7 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
     async putAgentSessionPendingMessages(sessionId, messages) {
       await transaction(async () => {
         await lockSession(sessionId);
-        await orm
-          .delete(agentSessionPendingMessage)
-          .where(eq(agentSessionPendingMessage.sessionId, sessionId));
-        if (messages.length === 0) return;
-        await orm.insert(agentSessionPendingMessage).values(
-          messages.map((message, index) => ({
-            sessionId,
-            seq: index + 1,
-            mode: message.mode,
-            text: message.text,
-            images: message.images ?? null,
-            files: message.files ?? null,
-          })),
-        );
+        await replacePending(sessionId, messages);
       });
     },
 
@@ -552,7 +561,8 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
           .where(
             and(
               eq(agentSessionEntry.sessionId, sessionId),
-              eq(agentSessionEntry.type, "message"),
+              // 基点更新是一条 `custom_message`,模型同样看得到它。
+              inArray(agentSessionEntry.type, ["message", "custom_message"]),
               gt(agentSessionEntry.seq, last.entrySeq),
             ),
           )
@@ -587,6 +597,16 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
           .insert(agentSessionLog)
           .values(rows.map(({ seq, data }) => ({ sessionId, seq, data, entrySeq })));
         return records;
+      });
+    },
+
+    async settleAgentSessionLog(sessionId, keepLog, messages) {
+      await transaction(async () => {
+        await lockSession(sessionId);
+        if (!keepLog) await orm.delete(agentSessionLog).where(eq(agentSessionLog.sessionId, sessionId));
+        if (messages.length === 0) return;
+        const waiting = await pendingOf(sessionId);
+        await replacePending(sessionId, [...waiting, ...messages]);
       });
     },
 

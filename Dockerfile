@@ -66,7 +66,10 @@ WORKDIR /app
 # 解析得开,--filter 限定只装服务端的运行时依赖——react 全家不进运行镜像。
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY web/package.json web/
+#
+# pi-env 带着八个平台的程序,用到的只有传进 Deskbox 沙箱的那一个(沙箱恒为 linux-x64),其余约 45 MB 删掉。
 RUN pnpm install --prod --frozen-lockfile --filter multireviewer \
+ && find node_modules/.pnpm -path '*/pi-env/bin/pi-env-*' -prune ! -name pi-env-linux-x64 -exec rm -rf {} + \
  && rm -rf "$(pnpm store path)" /root/.cache /root/.npm
 
 # 源码由 Node 直接运行,无构建步骤,拷进去就能跑。前端只要构建产物。
