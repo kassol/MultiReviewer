@@ -601,3 +601,19 @@ export interface Reviewer {
   readonly model: string;
   review(input: ReviewerInput): Promise<ReviewerOutcome>;
 }
+
+/**
+ * 票的五个 triage 标签(CONTEXT.md 票,ADR 0035)。固定字段值,不按产品改名也没有配置实体;
+ * 库里由 `product_ticket.label` 的 CHECK 表达同一份。
+ *
+ * 会话子进程也要用它们,因此不放在 `store/` 里:从那里取会把整个库层加载进每一个子进程。
+ */
+export const PRODUCT_TICKET_LABELS = [
+  "needs-triage",
+  "needs-info",
+  "ready-for-agent",
+  "ready-for-human",
+  "wontfix",
+] as const;
+
+export type ProductTicketLabel = (typeof PRODUCT_TICKET_LABELS)[number];

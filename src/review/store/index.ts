@@ -57,6 +57,7 @@ import type {
   KnowledgeEntry,
   KnowledgeType,
   PendingProposal,
+  ProductTicketLabel,
   ProjectFact,
   ReviewerUsage,
   ReviewRule,
@@ -94,6 +95,7 @@ import type {
 
 /** 最低报告等级的系统默认住在 `finding.ts`,这里转出:既有的引用方不必改到那边去。 */
 export { DEFAULT_MIN_REPORT_SEVERITY };
+export { PRODUCT_TICKET_LABELS, type ProductTicketLabel } from "../finding.ts";
 
 
 
@@ -1298,20 +1300,6 @@ type ProductKnowledgeWrite = {
   /** 这条决策取代的那一条。它随这一次写入落成「被取代」。 */
   supersedes?: number;
 };
-
-/**
- * 票的五个 triage 标签(CONTEXT.md 票,ADR 0035)。固定字段值,不按产品改名也没有配置实体;
- * 库里由 `product_ticket.label` 的 CHECK 表达同一份。
- */
-export const PRODUCT_TICKET_LABELS = [
-  "needs-triage",
-  "needs-info",
-  "ready-for-agent",
-  "ready-for-human",
-  "wontfix",
-] as const;
-
-export type ProductTicketLabel = (typeof PRODUCT_TICKET_LABELS)[number];
 
 /** spec 与票共用的状态(CONTEXT.md spec、票):开或关。 */
 export type ProductTrackerState = "open" | "closed";
