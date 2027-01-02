@@ -8,7 +8,7 @@
  * 重建)四个文件之后它们并行跑,壁钟由最长的那一个说(issue #399)。断言一格未动。
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test as nodeTest } from "node:test";
@@ -27,7 +27,7 @@ import {
   type PanelHarness,
   type PanelHarnessOptions,
 } from "./panel-harness.ts";
-import { testCleanups } from "./git-fixture.ts";
+import { removeTempDir, testCleanups } from "./git-fixture.ts";
 import { seedReviewRule } from "./store-seed.ts";
 import { startModelStub, type StubRequest, type StubTurn } from "./model-stub.ts";
 
@@ -77,7 +77,7 @@ export async function startTestDeskbox(): Promise<{
   const dir = mkdtempSync(join(tmpdir(), "multireviewer-deskbox-"));
   testCleanups().push(() => {
     fake.close();
-    rmSync(dir, { recursive: true, force: true });
+    removeTempDir(dir);
   });
   const root = (sessionId: number) => join(dir, String(sessionId));
   return {

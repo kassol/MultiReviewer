@@ -55,7 +55,7 @@ after(() => runCleanups(fileCleanups));
  * 删一个临时目录。**要重试**:后台任务(工作副本准备的 `git clone`)
  * 可能正往里写,`rmSync` 走到一半目录又多出文件就抛 ENOTEMPTY。
  */
-function removeTempDir(dir: string): void {
+export function removeTempDir(dir: string): void {
   rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }
 
