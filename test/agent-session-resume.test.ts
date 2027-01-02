@@ -264,6 +264,70 @@ onEngines("受理一条消息的写库途中子进程没了:这条留在排队�
   }
 });
 
+test("子进程没了、收尾还没写成时又受理一条:先说的排在前面", async () => {
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness([
+    { text: "没机会说完", usage: OK, release: NEVER },
+  ]);
+  try {
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 1);
+    // 停住子进程:先说的这一条交出去了,进不了日志。
+    const [worker] = sessionWorkers(process.pid);
+    process.kill(worker!, "SIGSTOP");
+    assert.equal((await send(h, cookie, sessionId, "c2", "先说的")).status, 202);
+    const sending = await withTestDb(h.db.url, async (sql) => {
+      await sql("BEGIN");
+      await sql("LOCK TABLE agent_session_message IN SHARE ROW EXCLUSIVE MODE");
+      const sent = send(h, cookie, sessionId, "c3", "后说的");
+      await until("受理那一笔没在等锁", async () => {
+        const waiting = await sql("SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'agent_session_message'::regclass");
+        return waiting.length > 0;
+      });
+      const blip = await refuseWrites(h.db.url, "INSERT", ["agent_session_pending_message"]);
+      process.kill(worker!, "SIGKILL");
+      await until("子进程还在", () => sessionWorkers(process.pid).length === 0);
+      // 第一次收尾写不进去,一秒之后才再试。读会话会等它收完,这里因此只等一小会儿。
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await blip.restore();
+      await sql("COMMIT");
+      return { sent };
+    });
+    assert.equal((await sending.sent).status, 202);
+    await until("两条没都在排队里", async () => (await queueOf(h, cookie, sessionId)).length === 2);
+    assert.deepEqual((await queueOf(h, cookie, sessionId)).map((one) => one.text), ["先说的", "后说的"]);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+test("排空收前一个会话时,后一个的子进程自己没了:它排着的消息只留一份", async () => {
+  const { h, cookie, sessionId, extraSessionIds, requests, close } = await startSessionHarness(
+    [1, 2].map(() => ({ text: "没机会说完", usage: OK, release: NEVER })),
+    { extraSessions: 1 },
+  );
+  const later = extraSessionIds[0]!;
+  try {
+    assert.equal((await send(h, cookie, sessionId, "a1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 1);
+    const [first] = sessionWorkers(process.pid);
+    assert.equal((await send(h, cookie, later, "b1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 2);
+    const second = sessionWorkers(process.pid).find((worker) => worker !== first)!;
+    // 前一个停住,排空要等满宽限期;后一个手上有一条没进日志的消息。
+    process.kill(first!, "SIGSTOP");
+    process.kill(second, "SIGSTOP");
+    assert.equal((await send(h, cookie, later, "b2", "只该有一份")).status, 202);
+    const disposed = disposeAgentSessions();
+    process.kill(second, "SIGKILL");
+    await disposed;
+    assert.deepEqual(await queueOf(h, cookie, later), [{ mode: "followUp", text: "只该有一份" }]);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
 test("照日志接着开的时候写不进库:日志不丢,先前排着的与刚发的都只投一遍", async () => {
   const { h, cookie, sessionId, requests, close } = await startSessionHarness([
     { text: "没机会说完", usage: OK, release: NEVER },

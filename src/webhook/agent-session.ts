@@ -1939,6 +1939,8 @@ export async function queueAgentSessionMessage(
     ...(images.length === 0 ? {} : { images }),
     ...(files.length === 0 ? {} : { files }),
   };
+  // 上一个子进程还在收尾时等它:它手上的消息是先说的。
+  if (!registry.has(sessionId)) await closing.get(sessionId);
   const entry = registry.get(sessionId);
   if (entry === undefined) return store.settleAgentSessionLog(sessionId, true, [pendingMessage(message)]);
   entry.lastActiveAt = at;
@@ -2039,6 +2041,12 @@ function exited(child: ChildProcess, timeoutMs: number): Promise<boolean> {
 export async function disposeAgentSessions(): Promise<void> {
   const entries = [...registry.entries()];
   registry.clear();
+  // 先全部记成已收拢:轮到之前自己没了的那个不另收一次尾,它的消息只由下面那一处落库。
+  for (const [, entry] of entries) {
+    if (!entry.agentLoop) continue;
+    entry.disposed = "keep";
+    clearTimers(entry);
+  }
   for (const [sessionId, entry] of entries) {
     entry.disposed = "keep";
     clearTimers(entry);
