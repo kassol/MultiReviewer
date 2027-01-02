@@ -794,7 +794,7 @@ function serviceFields(
     },
     // 自己列档位的服务收标准的 `reasoning_effort`。目录里的 compat 是别家接口的写法(DeepSeek 的
     // `thinking` 开关、只收 `max_tokens`),因此不抄。
-    ownLevels: listed !== undefined,
+    ownLevels: known,
   };
 }
 

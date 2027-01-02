@@ -1011,6 +1011,15 @@ test("服务接口列出档位时,Chat Completions 请求只用标准的 reasoni
   assert.equal(Object.hasOwn(asked, "thinking"), false);
   assert.equal(Object.hasOwn(asked, "max_tokens"), false);
 
+  // 没列出认得的档位时,思考映射来自目录,发法也要跟着目录:否则选「关闭」发不出去。
+  for (const levels of [[], ["turbo"]]) {
+    const unlisted = magpieRow("sub2api-deepseek/deepseek-v4-pro", windowOf(1_048_576), levels);
+    const off = await requestOf(unlisted, undefined);
+    assert.deepEqual(off["thinking"], { type: "disabled" });
+    assert.equal(Object.hasOwn(off, "reasoning_effort"), false);
+    assert.deepEqual((await requestOf(unlisted, "high"))["thinking"], { type: "enabled" });
+  }
+
   // 别的接口协议照旧整份取 Pi:Claude 走 Messages 时要靠 compat 才用自适应思考。
   const messages = await discoverRows([magpieRow("x/claude-opus-5-6", {}, ["low"])], "anthropic-messages");
   const claude = messages.get("x/claude-opus-5-6")!;
