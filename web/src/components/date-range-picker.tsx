@@ -44,15 +44,14 @@ export function DateRangePicker({ value, onChange }: DateRangePickerProps) {
         <Button
           variant="outline"
           color="gray"
-          size="3"
-          // v8 描边型控件(§7.14):白底 + 输入框描边 + 控件阴影,不是 Radix outline 默认的灰底块。
-          className="min-w-0 max-w-full gap-[7px] rounded-md border border-input bg-surface px-[15px] py-[7px] text-md font-medium text-text shadow-control"
+          size={{ initial: "3", sm: "2" }}
+          className="min-w-0 max-w-full font-normal tabular-nums"
           aria-label={`选择日期范围，当前为${fromLabel}至${toLabel}`}
         >
           <CalendarIcon aria-hidden className="text-text-secondary" />
-          <span className={value.from === "" ? "text-text-muted" : "font-mono"}>{fromLabel}</span>
+          <span className={value.from === "" ? "text-text-muted" : ""}>{fromLabel}</span>
           <span className="text-text-muted">至</span>
-          <span className={value.to === "" ? "text-text-muted" : "font-mono"}>{toLabel}</span>
+          <span className={value.to === "" ? "text-text-muted" : ""}>{toLabel}</span>
           <ChevronDownIcon aria-hidden className="text-text-muted" />
         </Button>
       </Popover.Trigger>

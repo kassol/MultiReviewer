@@ -28,7 +28,7 @@ import { Collapsible, Dialog } from "radix-ui";
 import { CommitChip } from "@/components/commit-chip";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { EmptyState } from "@/components/empty-state";
-import { FeedbackCallout } from "@/components/feedback-callout";
+import { FeedbackCallout, LoadError } from "@/components/feedback-callout";
 import { FilePath } from "@/components/file-path";
 import { PageBody } from "@/components/page-body";
 import { PageHeader } from "@/components/page-header";
@@ -71,7 +71,7 @@ import {
   runStatus,
   stageLabel,
   StageAlertBadge,
-  StageSourceBadge,
+  stageRef,
   StageStatusBadge,
   type RunItem,
   type StageItem,
@@ -352,12 +352,12 @@ export function StageDetailPage({
 
   const body = detail.data;
   return (
-    <PageBody>
+    <PageBody className="gap-3">
       <div>
         <Link
           to="/"
           search={location.filters}
-          className="touch-link inline-flex items-center gap-1 text-base text-primary outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="touch-link inline-flex items-center gap-1 text-base text-text-secondary outline-none hover:text-text focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           <ArrowLeftIcon aria-hidden />
           评审记录
@@ -365,15 +365,19 @@ export function StageDetailPage({
       </div>
 
       {detail.isError ? (
-        <Callout.Root role="alert" color="red" size="1">
-          <Callout.Icon><CrossCircledIcon aria-hidden /></Callout.Icon>
-          <Callout.Text>{(detail.error as Error).message}</Callout.Text>
-        </Callout.Root>
+        <LoadError
+          error={detail.error as Error}
+          retrying={detail.isFetching}
+          onRetry={() => void detail.refetch()}
+        />
       ) : null}
       {detail.isPending ? (
         <div className="flex flex-col gap-3" role="status" aria-label="正在加载审查阶段" aria-busy="true">
-          <Skeleton aria-hidden className="h-11 w-72 max-w-full" />
-          <Skeleton aria-hidden className="h-56 w-full" />
+          <Skeleton aria-hidden className="h-7 w-80 max-w-full" />
+          <Skeleton aria-hidden className="h-4 w-56" />
+          <Skeleton aria-hidden className="mt-5 h-4 w-full" />
+          <Skeleton aria-hidden className="h-4 w-5/6" />
+          <Skeleton aria-hidden className="h-4 w-2/3" />
         </div>
       ) : null}
 
@@ -386,8 +390,16 @@ export function StageDetailPage({
             // 窄屏上也就排在动作格子之前,不被四颗按钮隔到下面去。
             description={
               <span className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                <span className="mr-1">{body.stage.owner}/{body.stage.repo}</span>
-                <StageSourceBadge stage={body.stage} />
+                <span>{body.stage.owner}/{body.stage.repo}</span>
+                {/* 分隔点跟着后面那一项折行,行尾不剩孤立的点。 */}
+                {[stageRef(body.stage), body.stage.creator].map((part) =>
+                  part === null ? null : (
+                    <span key={part} className="tabular-nums">
+                      <span aria-hidden className="mr-2 text-text-faint">·</span>
+                      {part}
+                    </span>
+                  ),
+                )}
                 <StageStatusBadge stage={body.stage} />
                 {body.stage.latestRunAlert === null ? null : (
                   <StageAlertBadge alert={body.stage.latestRunAlert} />
@@ -540,10 +552,16 @@ function StageActions({
   const pending = useStageSummary(scopeOf(stage)).data?.counts.pending ?? stage.counts.pending;
 
   return (
-    // 窄屏上动作两个一行、等宽(每日增量占整行):按各自文字宽度折行时是三排参差的按钮。
+    // 窄屏上范围审查的动作两个一行、等宽(每日增量占整行);pull request 只有一两颗,按字宽排:按各自文字宽度折行时是三排参差的按钮。
     // 用会撑满的 flex 而不是两列 grid:落单的那一颗(只有重跑、或排在每日增量前面)撑满
     // 整行,不留半行空格。`sm` 起这层是 `contents`,按钮照旧是页头那条 flex 的直接子项。
-    <div className="contents max-sm:flex max-sm:w-full max-sm:flex-wrap max-sm:gap-2 max-sm:[&>button]:grow max-sm:[&>button]:basis-[calc(50%-0.25rem)]">
+    <div
+      // 只有一两颗键的 pull request 阶段:手机上跟在标题右边,不另占一行。
+      {...(rangeReview === undefined ? { "data-inline-actions": "" } : {})}
+      className={`contents max-sm:flex max-sm:w-full max-sm:flex-wrap max-sm:gap-2 ${
+        rangeReview === undefined ? "" : "max-sm:[&>button]:grow max-sm:[&>button]:basis-[calc(50%-0.25rem)]"
+      }`}
+    >
       {/* 一条低等级项都没有时不摆一颗点不动的按钮:它只在阈值抬高后留下旧条目时才有事做。 */}
       {canDisposeBatch && minReportSeverity !== "P2" ? (
         <DisposeBelowThresholdAction
@@ -867,7 +885,7 @@ function RerunAction({
               type="submit"
               variant="solid"
               size={{ initial: "3", sm: "2" }}
-              className="w-full shadow-accent sm:w-auto"
+              className="w-full sm:w-auto"
               disabled={rerun.isPending}
             >
               {rerun.isPending ? "触发中…" : "重跑"}
@@ -1054,7 +1072,7 @@ function TimelineGroup({
           </>
         )}
       </div>
-      <div className="mt-2 overflow-hidden rounded-lg border border-overlay-line bg-surface shadow-control">
+      <div className="mt-2 overflow-hidden rounded-lg border border-card-line bg-surface">
         {group.runs.length === 0 ? (
           <p className="px-4 py-3 text-base text-text-secondary">
             {stage.source === "range-review" ? "该比较项尚未运行审查" : "该 commit 尚未运行审查"}
@@ -1209,7 +1227,7 @@ function StageDrawer({
       }}
     >
       <Dialog.Portal container={portalHost}>
-        <Dialog.Overlay className="fixed inset-0 z-40 bg-scrim" />
+        <Dialog.Overlay className="fade-motion fixed inset-0 z-40 bg-scrim" />
         <Dialog.Content
           aria-describedby={undefined}
           // 打开时焦点落在正文滚动区:默认落到第一个可聚焦元素(「下一条 Finding」),每次开
@@ -1232,16 +1250,15 @@ function StageDrawer({
             }
           }}
           onCloseAutoFocus={onCloseAutoFocus}
-          style={{ backdropFilter: "var(--v8-drawer-blur)" }}
           // 用 clip 不用 hidden:hidden 的盒子仍能被脚本滚动,diff 滚到锚定行那一下会把外壳
           // 一起推上去,窄屏上标题就被裁掉一截。
-          className="fixed inset-x-0 bottom-0 z-50 flex h-[86dvh] w-full flex-col overflow-clip rounded-t-3xl bg-[color:var(--v8-drawer-bg)] shadow-overlay outline-none md:inset-y-3.5 md:right-3.5 md:left-auto md:h-auto md:w-[min(920px,calc(100vw-28px))] md:rounded-3xl"
+          className="drawer-motion fixed inset-x-0 bottom-0 z-50 flex h-[92dvh] w-full flex-col overflow-clip rounded-t-3xl bg-surface shadow-modal outline-none md:inset-y-0 md:right-0 md:left-auto md:h-auto md:w-[min(960px,calc(100vw-120px))] md:rounded-none"
         >
           {/* 标题与动作一行,headline 另起一行铺满:文件路径与右侧那排键并排时,390px 上路径
               只剩半宽、折成五行。 */}
-          <div className="flex flex-col gap-1 border-b border-overlay-line px-4 py-3 sm:px-5 sm:py-4">
+          <div className="flex flex-col gap-1 border-b border-overlay-line px-4 py-3 sm:px-5">
             <div className="flex items-center justify-between gap-3">
-              <Dialog.Title className="min-w-0 break-all text-3xl font-semibold">
+              <Dialog.Title className="min-w-0 break-all text-2xl font-semibold">
                 {title}
               </Dialog.Title>
               <div className="flex shrink-0 items-center gap-2">
@@ -1662,9 +1679,7 @@ function RunFacts({ run }: { run: RunItem }) {
 function RunPill({ run }: { run: RunItem }) {
   const status = runStatus(run);
   const badge = (
-    <StatusBadge tone={status.tone} {...(status.tone === "neutral" ? { icon: CheckCircledIcon } : {})}>
-      {status.label}
-    </StatusBadge>
+    <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
   );
   const down = run.models.filter((entry) => entry.failure !== null);
   if (down.length === 0) return badge;

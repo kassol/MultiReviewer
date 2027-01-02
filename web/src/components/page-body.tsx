@@ -9,7 +9,7 @@ export function PageBody({ className, ...props }: React.ComponentProps<"div">) {
     <div
       className={cn(
         // 底部留白比顶部厚:滚到底时最后一张卡不该贴着窗沿。
-        "flex w-full min-w-0 flex-col gap-4 px-[18px] pt-6 pb-20 sm:px-7",
+        "flex w-full min-w-0 flex-col gap-4 px-4 pt-4 pb-10 sm:px-7 sm:pt-6 sm:pb-20",
         className,
       )}
       {...props}

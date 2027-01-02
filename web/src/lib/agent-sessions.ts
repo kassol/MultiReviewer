@@ -1,6 +1,6 @@
 /**
  * Agent 会话的取值、文案与查询键(CONTEXT.md Agent 会话 / 会话用途)。产品页左栏、会话页与
- * 顶栏面包屑读的是同一份:文案摊在三处会让同一个会话在三个地方叫三个名字。
+ * 产品页读的是同一份:文案摊在三处会让同一个会话在三个地方叫三个名字。
  */
 
 /** 会话用途(CONTEXT.md 会话用途)。与服务端同一份取值。 */
@@ -81,7 +81,7 @@ export function sessionsQueryKey(productId: number): readonly unknown[] {
   return ["products", productId, "sessions"];
 }
 
-/** 一个会话那一份读缓存的键。会话页与顶栏面包屑读的是同一个。 */
+/** 一个会话那一份读缓存的键。左栏与会话页共用。 */
 export function agentSessionQueryKey(sessionId: number): readonly unknown[] {
   return ["agent-sessions", sessionId];
 }

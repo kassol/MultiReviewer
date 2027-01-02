@@ -5,7 +5,7 @@ import {
   Cross2Icon,
   CrossCircledIcon,
   DotsHorizontalIcon,
-  UpdateIcon,
+  PlusIcon,
 } from "@radix-ui/react-icons";
 import {
   Callout,
@@ -240,12 +240,12 @@ function SegmentButton({
 export function RegisterRepo({
   onRegistered,
   className,
-  quiet = false,
+  placement = "empty",
 }: {
   onRegistered: (repo: { owner: string; repo: string }) => void;
   className?: string;
-  /** 评审记录页上它是次要动作:那一页的主按钮是「发起范围审查」,一屏不放两颗实心蓝。 */
-  quiet?: boolean;
+  /** 空状态里它是主按钮;左栏栏头与动作行里都是次要动作,长相跟着同一排的邻居走。 */
+  placement?: "empty" | "rail" | "toolbar";
 }) {
   const queryClient = useQueryClient();
   const setup = useSetupStatus();
@@ -257,12 +257,13 @@ export function RegisterRepo({
       <Dialog.Trigger>
         <Button
           data-register-repo-trigger
-          variant={quiet ? "soft" : "solid"}
-          {...(quiet ? { color: "gray" as const } : {})}
-          size={{ initial: "4", sm: "2" }}
+          variant={placement === "rail" ? "ghost" : placement === "toolbar" ? "soft" : "solid"}
+          {...(placement === "empty" ? {} : { color: "gray" as const })}
+          size={placement === "rail" ? "1" : { initial: "3", sm: "2" }}
           disabled={!registrationReady}
-          className={cn(!quiet && "shadow-accent", className)}
+          className={cn(placement === "rail" && "m-0", className)}
         >
+          {placement === "rail" ? <PlusIcon aria-hidden /> : null}
           注册仓库
         </Button>
       </Dialog.Trigger>
@@ -1132,7 +1133,7 @@ function ConfigureDialogContent({
           }
           action={
             check.isPending ? (
-              <StatusBadge tone="neutral" icon={UpdateIcon}>核对中…</StatusBadge>
+              <StatusBadge tone="running">核对中…</StatusBadge>
             ) : check.isError ? (
               <StatusBadge tone="error">核对失败</StatusBadge>
             ) : issues.length === 0 ? (
@@ -1155,7 +1156,7 @@ function ConfigureDialogContent({
           <Button
             variant="soft"
             color="gray"
-            size={{ initial: "4", sm: "2" }}
+            size={{ initial: "3", sm: "2" }}
             className="mt-0.5 self-start"
             disabled={rotate.isPending}
             onClick={() => rotate.mutate()}
@@ -1168,7 +1169,7 @@ function ConfigureDialogContent({
         <Section title="工作副本">
           <div>
             {repo.worktree.state === "preparing" ? (
-              <StatusBadge tone="neutral" icon={UpdateIcon}>工作副本准备中…</StatusBadge>
+              <StatusBadge tone="running">工作副本准备中…</StatusBadge>
             ) : repo.worktree.state === "ready" ? (
               <StatusBadge tone="success">工作副本就绪</StatusBadge>
             ) : repo.worktree.state === "failed" ? (
@@ -1189,8 +1190,8 @@ function ConfigureDialogContent({
               </p>
               <Button
                 variant="solid"
-                size={{ initial: "4", sm: "2" }}
-                className="self-start shadow-accent"
+                size={{ initial: "3", sm: "2" }}
+                className="self-start"
                 disabled={prepareWorktree.isPending}
                 onClick={() => prepareWorktree.mutate()}
               >
@@ -1210,7 +1211,7 @@ function ConfigureDialogContent({
           <Button
             variant="soft"
             color="gray"
-            size={{ initial: "4", sm: "2" }}
+            size={{ initial: "3", sm: "2" }}
             disabled={save.isPending}
             onClick={onRequestClose}
           >
@@ -1218,8 +1219,7 @@ function ConfigureDialogContent({
           </Button>
           <Button
             variant="solid"
-            size={{ initial: "4", sm: "2" }}
-            className="shadow-accent"
+            size={{ initial: "3", sm: "2" }}
             disabled={!dirty || save.isPending || modelsBlocked || autoBranches?.length === 0}
             onClick={() => save.mutate()}
           >
@@ -1534,10 +1534,10 @@ function RegisterDialogContent({
             </p>
           )}
           <Flex gap="3" mt="1" justify="end" direction={{ initial: "column-reverse", sm: "row" }}>
-            <Dialog.Close><Button type="button" variant="soft" color="gray" size={{ initial: "4", sm: "2" }}>
+            <Dialog.Close><Button type="button" variant="soft" color="gray" size={{ initial: "3", sm: "2" }}>
               取消
             </Button></Dialog.Close>
-            <Button type="submit" variant="solid" className="shadow-accent" size={{ initial: "4", sm: "2" }} disabled={busy || picked === null}>
+            <Button type="submit" variant="solid" size={{ initial: "3", sm: "2" }} disabled={busy || picked === null}>
               {busy ? "注册中…" : picked === null ? "注册" : `注册 ${picked.owner}/${picked.repo}`}
             </Button>
           </Flex>

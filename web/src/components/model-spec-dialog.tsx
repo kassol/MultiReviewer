@@ -325,12 +325,17 @@ export function ModelSpecDialog({ model, canWrite }: { model: ModelServiceModel;
       }}
     >
       <Dialog.Trigger>
-        <Button type="button" variant="ghost" color="gray" size={{ initial: "3", sm: "1" }}>
+        <Button type="button" variant="ghost" color="gray" size="1">
           编辑规格
         </Button>
       </Dialog.Trigger>
       <Dialog.Content
         aria-describedby={undefined}
+        // 默认焦点会落在标题旁的说明图标上,把它的提示气泡顶出来。
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          (event.currentTarget as HTMLElement).focus();
+        }}
         maxWidth="680px"
         maxHeight="calc(100dvh - 2rem)"
         size={{ initial: "2", sm: "3" }}

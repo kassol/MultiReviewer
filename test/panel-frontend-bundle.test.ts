@@ -98,12 +98,12 @@ test("生产面板包含局部滚动、模型增量展示与路由弹窗返回�
       assert.match(source, /wrap-anywhere font-mono/);
     }
     assert.match(stylesheet, /\.wrap-anywhere\{overflow-wrap:anywhere\}/);
-    // 窄屏顶靠(issue #380):居中会把页脚推进软键盘盖住的那一段。规则按 `data-dock-top`
-    // 这个 opt-in 属性认,不按某个组件的 DOM id 认;配置模型服务向导是目前唯一挂它的浮层。
+    // 窄屏弹窗贴底升起;带长表单的那几个挂 `data-dock-top` 铺满整屏(issue #380),
+    // 否则软键盘会盖住页脚。规则按这个 opt-in 属性认,不按某个组件的 DOM id 认。
     // 与 44px 地板同在未分层的那一段,Themes 的居中写在 radix 层里,盖得过。
     assert.match(
       coarse,
-      /\(min-width:40rem\)\{\.rt-BaseDialogScrollPadding:has\(>\[data-dock-top\]\)\{margin-top:0\}/,
+      /\.rt-BaseDialogContent\[data-dock-top\]\{[^}]*min-height:100dvh/,
     );
     assert.match(javascript, /"data-dock-top":!0/);
     // 主屏安装(面板可安装,见 web/AGENTS.md):manifest 与四个图标放 public/,Vite 原样

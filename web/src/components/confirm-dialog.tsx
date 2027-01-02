@@ -90,7 +90,7 @@ export function ConfirmDialog({
     type: "button",
     variant: cancelVariant,
     color: "gray",
-    size: { initial: "4", sm: "2" },
+    size: { initial: "3", sm: "2" },
     ...(cancelDisabled === undefined ? {} : { disabled: cancelDisabled }),
   };
 
@@ -98,7 +98,7 @@ export function ConfirmDialog({
     <Button
       type="button"
       variant="solid"
-      size={{ initial: "4", sm: "2" }}
+      size={{ initial: "3", sm: "2" }}
       onClick={confirm.onClick}
       {...(confirm.color === undefined ? {} : { color: confirm.color })}
       {...(confirm.highContrast === undefined ? {} : { highContrast: confirm.highContrast })}

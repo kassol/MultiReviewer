@@ -135,6 +135,30 @@ export const SOURCE_LABEL: Record<ModelSource, string> = {
   "migration-retention": "迁移保留",
 };
 
+/** 一个 token 数的短写:200K、1M。表格与选择器里扫读用,精确值放在 `title` 上。 */
+export function compactTokens(value: number): string {
+  return value >= 1_000_000
+    ? `${Number((value / 1_000_000).toFixed(1))}M`
+    : `${Math.round(value / 1_000)}K`;
+}
+
+/** 一个模型能做什么,一行读完:图片、推理、上下文。 */
+export function modelTraits(runtime: ModelServiceModel["runtime"]): string {
+  return [
+    runtime.input.includes("image") ? "图片" : null,
+    runtime.reasoning ? "推理" : null,
+    `${compactTokens(runtime.contextWindow)} 上下文`,
+  ]
+    .filter((part) => part !== null)
+    .join(" · ");
+}
+
+/** 搜索词按空格拆开,每一段都要命中:服务标识、model id 与显示名一起搜。 */
+export function matchesModel(model: ModelServiceModel, query: string): boolean {
+  const haystack = `${model.identity} ${model.discovery.name ?? ""}`.toLowerCase();
+  return query.toLowerCase().split(/\s+/).every((term) => haystack.includes(term));
+}
+
 export function useModelServices(enabled = true) {
   return useQuery({
     queryKey: ["model-services"],

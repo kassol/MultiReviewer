@@ -62,7 +62,7 @@ export function SetupChecklist({ session }: { session: PanelSession }) {
           type="button"
           variant="outline"
           color="gray"
-          size={{ initial: "4", sm: "1" }}
+          size={{ initial: "3", sm: "1" }}
           disabled={status.isFetching}
           onClick={() => void status.refetch()}
         >

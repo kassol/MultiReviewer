@@ -90,12 +90,11 @@ export function SummaryRate() {
   return (
     <Link
       to="/stats"
-      className="flex items-baseline gap-1.5 rounded-sm border border-card-line bg-surface px-2.5 py-1.5 outline-none transition-colors pointer-coarse:min-h-11 hover:border-primary/50 hover:text-primary focus-visible:ring-3 focus-visible:ring-ring/50"
+      className="flex items-baseline gap-1.5 rounded-sm px-1 text-base text-text-muted outline-none transition-colors pointer-coarse:min-h-11 pointer-coarse:items-center hover:text-text focus-visible:ring-2 focus-visible:ring-ring/40"
     >
-      <b className="font-mono text-base font-semibold tabular-nums">{percent(all)}%</b>
-      <span className="text-xs text-text-muted">
-        全部仓库近 30 天处置率 {all.resolved}/{all.total}
-      </span>
+      全部仓库近 30 天处置率
+      <b className="font-semibold tabular-nums text-text">{percent(all)}%</b>
+      <span className="tabular-nums">{all.resolved}/{all.total}</span>
     </Link>
   );
 }

@@ -1,12 +1,9 @@
-/**
- * 元信息的一行:左边一格定宽的标签,右边是值。几行标签对齐成一列,读的人先扫标签
- * 再读值,不用逐行找冒号。
- */
+/** 元信息的一项:灰标签加值。几项排成一行、放不下再折,一条 Finding 的归属因此只占一两行高。 */
 export function MetaRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-baseline gap-2 text-sm text-text-secondary">
-      <span className="w-14 shrink-0">{label}</span>
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-text">{children}</div>
+    <div className="flex min-w-0 items-baseline gap-1.5 text-sm text-text-muted">
+      <span className="shrink-0">{label}</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-text-secondary">{children}</div>
     </div>
   );
 }

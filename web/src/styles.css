@@ -4,12 +4,10 @@
 @import "@radix-ui/themes/styles.css" layer(radix);
 
 /*
- * MultiReviewer 面板设计令牌。视觉基准是 DESIGN.md 定稿的 v8「毛玻璃控制台」:
- * 结构承 GitHub(信息密度、underline 导航、状态先行),材质承 Apple(半透明顶栏、
- * 蓝 accent、SF 可变字重)。只做亮色一套(issue #46);要加暗色那天,在这里补一段
- * 媒体块重定义变量即可,不预留任何东西。
+ * MultiReviewer 面板设计令牌(DESIGN.md)。底是中性石墨灰,彩色只给动作与状态。只做亮色一套
+ * (issue #46);要加暗色那天,在这里补一段媒体块重定义变量即可,不预留任何东西。
  *
- * 分工没变:Radix Themes 负责常规组件外观与交互行为,这里把它的令牌拉到 v8 的值上,
+ * 分工:Radix Themes 负责常规组件外观与交互行为,这里把它的令牌拉到这一套值上,
  * 所以组件不用逐个改样式就跟着走;Tailwind 只处理页面布局、响应式结构与产品专有
  * 组件边界。颜色只有一份事实来源——本文件。
  *
@@ -17,51 +15,51 @@
  * 分层样式,天然盖过 layer(radix)。
  */
 
-/* ── v8 原始令牌:与设计稿逐值对应,下游一律引用这里,不再出现字面色值 ───────── */
+/* ── 原始令牌:下游一律引用这里,不再出现字面色值(`v8` 是沿用的前缀)───────── */
 :root {
   /* 表面。页面底比卡片面暗一档,这是整套设计"卡片浮在灰底上"的基础。 */
-  --v8-bg: #f5f6f8;
+  --v8-bg: #f5f5f7;
   --v8-surface: #ffffff;
   /* 次级面:表头、合计行、分区底。设计稿有 0.03/0.04/0.05 三档,语义完全重叠,收敛成一档。 */
-  --v8-surface-sunken: rgba(118, 118, 128, 0.05);
+  --v8-surface-sunken: #f9f9fb;
 
   /*
    * 文字四档。次文字是"读得到的说明",弱文字是"扫得到的元信息",两档同值:弱文字在灰底、
    * 选中底与灰徽章上都要过 4.5:1,压到那一档就与次文字分不出深浅了。名字留着,说的是用处。
    */
-  --v8-text: #1d1d1f;
-  --v8-text-secondary: #66666b;
+  --v8-text: #1c1c21;
+  --v8-text-secondary: #62626a;
   --v8-text-muted: var(--v8-text-secondary);
   --v8-text-disabled: #a1a1a6;
   /* 极弱:chevron、未选控件描边、表格空值「—」。设计稿混用 #c7c7cc/#d2d2d7,收敛成前者。 */
   --v8-text-faint: #c7c7cc;
 
   /* 边框三档。卡描边比行分隔重一点点,让卡片边界在同色系里仍站得住。 */
-  --v8-border-card: rgba(0, 0, 0, 0.055);
-  --v8-border-line: rgba(0, 0, 0, 0.05);
-  --v8-border-chrome: rgba(0, 0, 0, 0.07);
-  --v8-border-overlay: rgba(0, 0, 0, 0.06);
+  --v8-border-card: #e4e4e9;
+  --v8-border-line: #ededf1;
+  --v8-border-chrome: #e4e4e9;
+  --v8-border-overlay: #e4e4e9;
   /* 输入框描边比分隔线重一档:输入框要让人看出"这里能点进去打字"。 */
-  --v8-border-input: rgba(0, 0, 0, 0.1);
-
-  /* Accent。主操作是 Apple 蓝,不是上一版的近黑。 */
-  --v8-accent: #0071e3;
-  --v8-accent-hover: #0077ed;
-  /* 蓝色的字与图标。比实底深一档:原色压在 tint 与灰底上不到 4.5:1。 */
-  --v8-accent-text: #0062c4;
-  --v8-accent-gradient-from: #6e9bf0;
-  /* 两档 tint:选中面 0.07,chip/徽章面 0.09。设计稿的 0.05/0.10 收敛进这两档。 */
-  --v8-accent-tint: rgba(0, 113, 227, 0.07);
-  --v8-accent-tint-strong: rgba(0, 113, 227, 0.09);
-  --v8-accent-track: rgba(0, 113, 227, 0.14);
-  --v8-accent-focus: rgba(0, 113, 227, 0.12);
-  --v8-accent-shadow: rgba(0, 113, 227, 0.35);
+  --v8-border-input: #d9d9e0;
 
   /*
-   * iOS systemFill:次要按钮、计数徽章、进度条轨道、键帽共用同一族叠加色。设计稿的
-   * 0.10/0.12/0.14 语义相同,收敛到 0.12。
+   * Accent:靛蓝,与中性石墨灰同一冷暖。只给四样东西用:一屏一个的主按钮、链接、焦点、
+   * 正在跑。导航与列表的当前项一律用中性色,彩色因此总是「可以点」或「正在发生」。
    */
-  --v8-fill: rgba(118, 118, 128, 0.12);
+  --v8-accent: #4f46e5;
+  --v8-accent-hover: #4338ca;
+  /* 靛蓝的字与图标:比实底深一档,压在 tint 与灰底上也过 4.5:1。 */
+  --v8-accent-text: #453cd0;
+  /* 两档 tint:选中面 0.07,chip/徽章面 0.09。设计稿的 0.05/0.10 收敛进这两档。 */
+  --v8-accent-tint: rgba(79, 70, 229, 0.07);
+  --v8-accent-tint-strong: rgba(79, 70, 229, 0.09);
+  --v8-accent-track: rgba(79, 70, 229, 0.14);
+  --v8-accent-focus: rgba(79, 70, 229, 0.12);
+
+  /* 填充:分段控件的轨道、次要按钮、行内代码、键帽。 */
+  --v8-fill: rgba(28, 28, 40, 0.07);
+  /* 列表当前项与会话里自己发的消息:比悬停(sunken)深一档,仍是中性灰。 */
+  --v8-selected: #ececf1;
 
   /*
    * 语义色。绿与琥珀都是双色对:图标和实心底用设计稿的原色保持辨识度,文字另压深
@@ -82,7 +80,7 @@
   /* 红色的字与图标,同 accent-text 的道理:原色压在 tint 叠灰底、选中底上不到 4.5:1。 */
   --v8-danger-text: #b91d28;
   --v8-danger-tint: rgba(207, 34, 46, 0.09);
-  --v8-neutral-dot: #d2d2d7;
+  --v8-neutral-dot: #c4c4cc;
   /* diff 语法高亮:GitHub 亮色主题(Primer)的七色,每一种在白底与增删行的半档 tint 上都过 4.5:1。 */
   --v8-code-keyword: #cf222e;
   --v8-code-entity: #6639ba;
@@ -92,37 +90,18 @@
   --v8-code-tag: #116329;
   --v8-code-comment: #59636e;
 
-  /*
-   * 材质。层级越高,模糊半径越大、底色越不透明——这是浮层深度的唯一表达方式,
-   * 不靠加深阴影。
-   */
-  --v8-chrome-bg: rgba(255, 255, 255, 0.72);
-  --v8-chrome-blur: blur(30px);
-  --v8-drawer-bg: rgba(255, 255, 255, 0.94);
-  --v8-drawer-blur: blur(40px);
-  --v8-palette-bg: rgba(255, 255, 255, 0.9);
-  --v8-palette-blur: blur(50px);
-  --v8-tabbar-bg: rgba(255, 255, 255, 0.78);
-  /* 遮罩收敛成一个值:设计稿的 0.20 与 0.24 是同一语义。 */
-  --v8-scrim: rgba(0, 0, 0, 0.24);
+  /* 材质。半透明只有顶栏与移动端 Tab 栏两处:内容从它们底下滚过。浮层一律白色实底。 */
+  --v8-chrome-bg: rgba(255, 255, 255, 0.86);
+  --v8-chrome-blur: blur(20px);
+  --v8-tabbar-bg: rgba(255, 255, 255, 0.92);
+  --v8-scrim: rgba(20, 20, 26, 0.32);
 
-  /* 阴影三层:卡片 → 控件 → 浮层。主按钮用同色系蓝阴影,不用中性灰。 */
-  --v8-shadow-card: 0 1px 6px rgba(0, 0, 0, 0.04);
-  --v8-shadow-control: 0 1px 4px rgba(0, 0, 0, 0.05);
-  --v8-shadow-accent: 0 1px 4px var(--v8-accent-shadow);
-  --v8-shadow-mark: 0 1px 3px rgba(0, 0, 0, 0.22);
-  --v8-shadow-overlay: 0 24px 80px rgba(0, 0, 0, 0.3);
-  --v8-shadow-modal: 0 30px 90px rgba(0, 0, 0, 0.32);
-  /* 命令面板是唯一带 inset 高光边的浮层:它悬在最上层,一道内高光才把它和背后的
-   * 毛玻璃分开。 */
-  --v8-shadow-palette: 0 30px 90px rgba(0, 0, 0, 0.35), inset 0 0 0 0.5px rgba(255, 255, 255, 0.6);
-  /* 蓝色实底选中项自己的投影,比按钮那道重一档。 */
-  --v8-shadow-accent-strong: 0 1px 4px rgba(0, 113, 227, 0.4);
+  /* 阴影两档:贴在底上的面靠描边,不投影;只有浮起来的东西才有影子。 */
+  --v8-shadow-card: 0 1px 2px rgba(20, 20, 30, 0.03);
+  --v8-shadow-control: 0 1px 2px rgba(20, 20, 30, 0.08);
+  --v8-shadow-overlay: 0 0 0 1px rgba(20, 20, 30, 0.05), 0 12px 32px rgba(20, 20, 30, 0.14);
+  --v8-shadow-modal: 0 0 0 1px rgba(20, 20, 30, 0.05), 0 20px 60px rgba(20, 20, 30, 0.2);
   --v8-shadow-focus: 0 0 0 3px var(--v8-accent-focus);
-
-  /* 品牌方块与头像的两道渐变。 */
-  --v8-mark-gradient: linear-gradient(180deg, #3c3c41 0%, #1d1d1f 100%);
-  --v8-avatar-gradient: linear-gradient(180deg, var(--v8-accent-gradient-from) 0%, var(--v8-accent) 100%);
 
   /*
    * 字体栈。Display 栈只用在页标题与 KPI 数字上——SF Pro Display 的字腔在 25px 以上
@@ -136,16 +115,16 @@
   --v8-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 
   /*
-   * 圆角随容器尺寸递增,这是这套设计唯一的圆角规则:控件 9 → 卡片 12 → 移动卡 14 →
-   * 登录卡/命令面板 16 → 模态/抽屉 18。
+   * 圆角随容器尺寸递增,这是这套设计唯一的圆角规则:控件 8 → 卡片 12 → 移动卡 14 →
+   * 浮层 16。
    */
   --v8-radius-chip: 5px;
-  --v8-radius-mark: 8px;
-  --v8-radius-control: 9px;
+  --v8-radius-mark: 7px;
+  --v8-radius-control: 8px;
   --v8-radius-card: 12px;
   --v8-radius-card-mobile: 14px;
   --v8-radius-panel: 16px;
-  --v8-radius-overlay: 18px;
+  --v8-radius-overlay: 16px;
 
   /*
    * 窄屏底边被占掉的那一条:移动端 Tab 栏 51.5px 加 iOS Home 指示条。51.5px 是 Tab 栏
@@ -171,7 +150,7 @@
    * (`pointer-coarse` 的 44px 命中区)与字体加载而变,写死哪一个都有一档是错的。外壳
    * 在 `main.tsx` 的 `TopBar` 里用 ResizeObserver 量它的实高写回这一格,那是唯一事实来源。
    */
-  --v8-top-chrome: 88px;
+  --v8-top-chrome: 56px;
 
   /* 旧语义名。页面仍在用 bg-background / text-muted-foreground 这类 Tailwind 类,
    * 迁移期保留映射;新组件直接用 --v8-* 或 Radix 令牌,不再新增这些名字。 */
@@ -218,30 +197,41 @@
   --gray-a4: var(--v8-fill);
   --gray-a5: var(--v8-border-line);
   --gray-a6: var(--v8-border-card);
+  --gray-a7: var(--v8-border-input);
+  --gray-a8: var(--v8-border-input);
   --gray-a11: var(--v8-text-secondary);
   --gray-a12: var(--v8-text);
 
-  /* accent。9 是实心底,10 是 hover,11 是文字,a3/a4 是 tint 面。 */
-  --accent-1: #f5f9ff;
-  --accent-2: #eef6ff;
-  --accent-3: var(--v8-accent-tint);
-  --accent-4: var(--v8-accent-tint-strong);
-  --accent-5: var(--v8-accent-track);
-  --accent-6: rgba(0, 113, 227, 0.2);
-  --accent-7: rgba(0, 113, 227, 0.28);
-  --accent-8: rgba(0, 113, 227, 0.45);
-  --accent-9: var(--v8-accent);
-  --accent-10: var(--v8-accent-hover);
-  --accent-11: var(--v8-accent-text);
-  --accent-12: #0a2540;
-  --accent-a3: var(--v8-accent-tint);
-  --accent-a4: var(--v8-accent-tint-strong);
-  --accent-a5: var(--v8-accent-track);
-  --accent-a11: var(--v8-accent-text);
-  --accent-a12: #0a2540;
-  /* 显式写 color="blue" 的组件改读 --blue-*,上面那组管不到;只接文字这一档。 */
+  /*
+   * accent。9 是实心底,10 是 hover,11 是文字,a3/a4 是 tint 面。覆写的是 `--blue-*` 而不是
+   * `--accent-*`:Themes 在每个写了 `color="blue"` 的元素上把后者重新指到前者,覆写前者
+   * 一处就全到。
+   */
+  --blue-1: #fafaff;
+  --blue-2: #f5f5ff;
+  --blue-3: var(--v8-accent-tint);
+  --blue-4: var(--v8-accent-tint-strong);
+  --blue-5: var(--v8-accent-track);
+  --blue-6: rgba(79, 70, 229, 0.2);
+  --blue-7: rgba(79, 70, 229, 0.28);
+  --blue-8: rgba(79, 70, 229, 0.45);
+  --blue-9: var(--v8-accent);
+  --blue-10: var(--v8-accent-hover);
   --blue-11: var(--v8-accent-text);
+  --blue-12: #1e1b4b;
+  --blue-a2: var(--v8-accent-tint);
+  --blue-a3: var(--v8-accent-tint);
+  --blue-a4: var(--v8-accent-tint-strong);
+  --blue-a5: var(--v8-accent-track);
+  --blue-a6: rgba(79, 70, 229, 0.2);
+  --blue-a7: rgba(79, 70, 229, 0.28);
+  --blue-a8: rgba(79, 70, 229, 0.45);
+  --blue-a9: var(--v8-accent);
   --blue-a11: var(--v8-accent-text);
+  --blue-a12: #1e1b4b;
+  --blue-surface: #fafaff;
+  --blue-indicator: var(--v8-accent);
+  --blue-track: var(--v8-accent);
 
   /*
    * 语义色三族。Radix 自带的绿/琥珀/红比这套设计艳一档,直接覆写组件真正读的几档,
@@ -269,15 +259,14 @@
 
   /* 焦点环跟 accent 走,不留系统蓝。 */
   --focus-8: var(--v8-accent);
-  --focus-a8: rgba(0, 113, 227, 0.45);
+  --focus-a8: rgba(79, 70, 229, 0.45);
 
-  /* 表面与面板。卡片是纯白实底,浮层的毛玻璃各自在组件里写。 */
+  /* 表面与面板。卡片是纯白实底,顶栏的半透明在组件里写。 */
   --color-background: var(--v8-bg);
   --color-panel-solid: var(--v8-surface);
   /*
    * Radix 的浮层(下拉、Select、Popover)一律实底白,不跟着 panelBackground 走半透明:
-   * 菜单浮在列表上时,底下的文字会从半透明面里透出来,菜单项跟着变得读不准。真正要
-   * 毛玻璃的三处——顶栏、详情面板、命令面板——各自用 --v8-*-bg,不经过这条。
+   * 菜单浮在列表上时,底下的文字会从半透明面里透出来,菜单项跟着变得读不准。
    */
   --color-panel-translucent: var(--v8-surface);
   --color-surface: var(--v8-surface);
@@ -322,13 +311,13 @@
   --letter-spacing-9: -0.03em;
 
   /*
-   * 字重。SF 的可变刻度里 590 与 650 是这套设计的两个主力,标准的 500/700 都偏了:
-   * 500 压不住一行,700 在 14px 上糊成一团。
+   * 字重只有三档:400 正文、500 控件与次级强调、600 标题。中文字体没有可变刻度,写 590 这类
+   * 中间值会一律落到 600,按钮与标题就分不出轻重。
    */
   --font-weight-light: 400;
   --font-weight-regular: 400;
-  --font-weight-medium: 590;
-  --font-weight-bold: 650;
+  --font-weight-medium: 500;
+  --font-weight-bold: 600;
 
   --default-font-family: var(--v8-font-text);
   --heading-font-family: var(--v8-font-display);
@@ -373,6 +362,7 @@
   --color-overlay-line: var(--v8-border-overlay);
   --color-scrim: var(--v8-scrim);
   --color-fill: var(--v8-fill);
+  --color-selected: var(--v8-selected);
   --color-accent-tint: var(--v8-accent-tint);
   --color-accent-tint-strong: var(--v8-accent-tint-strong);
   --color-accent-track: var(--v8-accent-track);
@@ -394,11 +384,11 @@
    * base 13    元数据行、状态徽章、KPI 标签、表格单元格
    * md   14    按钮、搜索框、链接、Select
    * lg   15    正文基准:根容器与列表行主标题
-   * xl   16    面包屑当前页、命令面板结果项、登录表单
+   * xl   16    区块标题、命令面板输入、登录表单
    * 2xl  17    卡片区块标题
    * 3xl  19    抽屉与模态标题
    * 4xl  22    登录页品牌标题
-   * 5xl  26    桌面页标题,一页一个
+   * 5xl  24    桌面页标题,一页一个
    * 6xl  30    KPI 主数字
    */
   --text-xs: 12px;
@@ -419,17 +409,16 @@
   --text-3xl--line-height: 1.35;
   --text-4xl: 22px;
   --text-4xl--line-height: 1.25;
-  --text-5xl: 26px;
-  --text-5xl--line-height: 1.2;
+  --text-5xl: 24px;
+  --text-5xl--line-height: 1.25;
   --text-6xl: 30px;
   --text-6xl--line-height: 1.15;
 
-  /* 字重:590 与 650 没有 Tailwind 标准名,挂在 medium / semibold 上。 */
+  /* 字重三档,与上面 Radix 那一组同值。 */
   --font-weight-normal: 400;
   --font-weight-medium: 500;
-  --font-weight-semibold: 590;
-  --font-weight-bold: 650;
-  --font-weight-extrabold: 700;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 600;
 
   --radius-chip: var(--v8-radius-chip);
   --radius-sm: var(--v8-radius-mark);
@@ -441,12 +430,8 @@
 
   --shadow-card: var(--v8-shadow-card);
   --shadow-control: var(--v8-shadow-control);
-  --shadow-accent: var(--v8-shadow-accent);
-  --shadow-mark: var(--v8-shadow-mark);
   --shadow-overlay: var(--v8-shadow-overlay);
   --shadow-modal: var(--v8-shadow-modal);
-  --shadow-palette: var(--v8-shadow-palette);
-  --shadow-accent-strong: var(--v8-shadow-accent-strong);
 
   --font-sans: var(--v8-font-text);
   --font-display: var(--v8-font-display);
@@ -465,6 +450,59 @@
 .radix-themes :where(.rt-SelectTrigger):focus-visible {
   outline: 3px solid var(--v8-accent-focus);
   outline-offset: 0;
+}
+
+/*
+ * 次要按钮只有一种样子:白底、发丝边、正文色。Themes 的 soft 与 outline 是两种灰,同一行里
+ * 混着用就分不出谁主谁次;页面照常写 `variant` 与 `color="gray"`,外观在这里统一。
+ */
+.radix-themes :is(.rt-Button, .rt-IconButton):is(.rt-variant-soft, .rt-variant-outline)[data-accent-color="gray"] {
+  background-color: var(--v8-surface);
+  box-shadow: inset 0 0 0 1px var(--v8-border-input);
+  color: var(--v8-text);
+}
+@media (hover: hover) {
+  .radix-themes :is(.rt-Button, .rt-IconButton):is(.rt-variant-soft, .rt-variant-outline)[data-accent-color="gray"]:hover {
+    background-color: var(--v8-surface-sunken);
+  }
+}
+.radix-themes :is(.rt-Button, .rt-IconButton):is(.rt-variant-soft, .rt-variant-outline)[data-accent-color="gray"]:is([data-disabled], :disabled) {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--v8-border-line);
+  color: var(--v8-text-disabled);
+}
+.radix-themes .rt-Button.rt-variant-solid:is([data-disabled], :disabled) {
+  background-color: var(--v8-fill);
+  color: var(--v8-text-disabled);
+}
+.radix-themes :is(.rt-Button, .rt-IconButton) {
+  transition: background-color 120ms ease-out, box-shadow 120ms ease-out, color 120ms ease-out;
+}
+
+/* 分段控件与 Tab 的当前项都是中性的:白色滑块与石墨指示条。彩色留给能点的动作。 */
+.radix-themes .rt-SegmentedControlRoot {
+  background: var(--v8-fill);
+}
+.radix-themes .rt-SegmentedControlItemSeparator {
+  display: none;
+}
+.radix-themes .rt-SegmentedControlIndicator::before {
+  inset: 2px;
+  background: var(--v8-surface);
+  box-shadow: var(--v8-shadow-control);
+}
+.radix-themes :where(.rt-BaseTabListTrigger):is([data-state="active"], [data-active])::before {
+  background-color: var(--v8-text);
+}
+
+/* ghost 键默认不算内边距进宽度,写了 `w-full` 就会比容器宽出一截。 */
+.radix-themes .rt-Button.rt-variant-ghost {
+  box-sizing: border-box;
+}
+
+/* 占位块只比底色深一点:它说明「这里会有内容」,不该比内容本身更抢眼。 */
+.radix-themes .rt-Skeleton {
+  border-radius: 6px;
 }
 
 /* 输入框的占位文字。Radix 默认的灰在白底上只有 3.79:1,换成次要文字色过 4.5:1。 */
@@ -620,20 +658,85 @@
 }
 
 /*
- * 配置模型服务向导在窄屏顶靠视口上沿(issue #380)。Themes 把 Dialog.Content 放进一个
- * 可滚动的居中容器里(`.rt-BaseDialogScrollPadding` 靠 `margin: auto` 居中),向导只有
- * 三四个字段时整块吊在屏幕中段,底部的「返回 / 发现模型」正好落进软键盘升起后被盖住的
- * 那一段;顶靠之后页脚紧跟正文,停在键盘上沿之上。命令面板在 issue #375 上按同一个道理
- * 改过。这是 Themes 的 `align="start"`,但那个 prop 不是响应式的,断点只能自己写一次;
- * 宽屏没有软键盘,仍然居中。
- *
- * 按 `data-dock-top` 认而不按某个组件的 DOM id 认:下一个被软键盘挡住页脚的浮层给
- * `Dialog.Content` 挂上这个属性就行,不用再往这里加一条选择器。
+ * 手机上的弹窗是贴着屏幕底边升起来的面板,不是缩小的桌面卡:全宽、上边两个圆角、动作落在
+ * 拇指够得着的地方。带长表单的那几个挂 `data-dock-top`,铺满整屏——底部面板里的输入框会被
+ * 软键盘顶得只剩一条缝。命令面板自己用 `!` 定位,不受这一段影响。
  */
 @media (width < 40rem) {
-  .rt-BaseDialogScrollPadding:has(> [data-dock-top]) {
-    margin-top: 0;
+  .rt-BaseDialogOverlay {
+    bottom: 0;
   }
+  .rt-BaseDialogScrollPadding {
+    padding: 0;
+    margin: auto 0 0;
+  }
+  .rt-BaseDialogContent {
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(100dvh - 40px - env(safe-area-inset-top));
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
+    border-radius: var(--v8-radius-overlay) var(--v8-radius-overlay) 0 0;
+  }
+  .rt-BaseDialogScrollPadding:has(> [data-dock-top]) {
+    margin: 0;
+  }
+  .rt-BaseDialogContent[data-dock-top] {
+    min-height: 100dvh;
+    max-height: 100dvh;
+    padding-top: calc(20px + env(safe-area-inset-top));
+    border-radius: 0;
+  }
+}
+
+/*
+ * 手机上把一行表格摊成一块(访问控制的用户表):首列当标题,其余各格自带 `data-label` 的标签
+ * 往下排。横向滚的宽表在手机上一次只看得到两列。
+ */
+@media (width < 40rem) {
+  .stacked-table .rt-TableRootTable,
+  .stacked-table .rt-TableBody {
+    display: block;
+    min-width: 0;
+    /* Themes 给 table 写了 height: 0(表格布局里会被内容撑开),换成块级就真的塌成 0。 */
+    height: auto;
+  }
+  .stacked-table .rt-ScrollAreaViewport > * {
+    width: 100%;
+  }
+  .stacked-table .rt-TableHeader {
+    display: none;
+  }
+  .stacked-table .rt-TableRow {
+    position: relative;
+    display: grid;
+    gap: 2px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--v8-border-line);
+  }
+  .stacked-table .rt-TableRow:last-child {
+    border-bottom: 0;
+  }
+  .stacked-table .rt-TableCell {
+    display: flex;
+    align-items: center;
+    height: auto;
+    min-height: 28px;
+    max-width: none;
+    padding: 0;
+    box-shadow: none;
+  }
+  .stacked-table .rt-TableCell[data-label]::before {
+    content: attr(data-label);
+    flex: 0 0 5rem;
+    color: var(--v8-text-muted);
+  }
+}
+
+/* 等宽字体里 `!==`、`=>` 会连成一个符号,而评审要看的正是每一个字符。 */
+code,
+pre,
+.font-mono {
+  font-variant-ligatures: none;
 }
 
 @layer base {
@@ -674,8 +777,7 @@
     font-family: var(--v8-font-text);
     font-size: 15px;
     line-height: 1.5;
-    /* 这套设计的字重靠 590/650 这类可变刻度分层,不开抗锯齿的话它们在
-     * 非 Retina 屏上会糊成同一档。 */
+    /* 不开抗锯齿的话 500 与 600 在非 Retina 屏上会糊成同一档。 */
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -701,6 +803,15 @@
   input,
   textarea {
     caret-color: var(--v8-accent);
+  }
+
+  /* 滚动条槽位露出的是滚动容器自己的底:上面那一截画成顶栏的白与下边线,顶栏才贯通整屏。 */
+  #panel-main-scroll {
+    background: linear-gradient(
+      var(--v8-surface) calc(var(--v8-top-chrome) - 1px),
+      var(--v8-border-chrome) calc(var(--v8-top-chrome) - 1px) var(--v8-top-chrome),
+      transparent var(--v8-top-chrome)
+    );
   }
 
   /* 数字一律等宽:分数、百分比与计数会随刷新变化,不等宽的话每次跳一下。
@@ -799,7 +910,42 @@
     overflow: hidden;
   }
 }
+/* 生成中的光标跟在最后一段文字后面:单独放一个元素的话,文字一折行它就被推到最右边。 */
+.streaming-caret > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.12em;
+  background: var(--v8-accent);
+}
+
+@keyframes drawer-in {
+  from {
+    opacity: 0;
+    translate: var(--drawer-from, 24px 0);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
 @media (prefers-reduced-motion: no-preference) {
+  .drawer-motion {
+    animation: drawer-in 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .fade-motion {
+    animation: fade-in 160ms ease-out;
+  }
+  @media (width < 40rem) {
+    .drawer-motion,
+    .rt-BaseDialogContent[data-state="open"] {
+      --drawer-from: 0 32px;
+      animation: drawer-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+  }
   .collapsible-motion[data-state="open"] {
     animation: collapsible-open 160ms cubic-bezier(0.16, 1, 0.3, 1);
   }

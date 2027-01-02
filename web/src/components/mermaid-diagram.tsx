@@ -291,8 +291,7 @@ function DiagramPreview({ svg, title }: { svg: string; title: string }) {
       <Dialog.Overlay className="fixed inset-0 z-40 bg-scrim" />
       <Dialog.Content
         aria-describedby={undefined}
-        style={{ backdropFilter: "var(--v8-drawer-blur)" }}
-        className="fixed top-1/2 left-1/2 z-50 flex h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-3xl bg-[color:var(--v8-drawer-bg)] shadow-overlay outline-none"
+        className="fixed top-1/2 left-1/2 z-50 flex h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-3xl bg-surface shadow-overlay outline-none"
       >
         <DiagramStage svg={svg} title={title} />
       </Dialog.Content>

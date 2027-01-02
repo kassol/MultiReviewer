@@ -16,7 +16,6 @@ import {
   FileTextIcon,
   GearIcon,
   ImageIcon,
-  InfoCircledIcon,
   ListBulletIcon,
   MagnifyingGlassIcon,
   PaperPlaneIcon,
@@ -398,7 +397,7 @@ const FOLLOW_THRESHOLD = 80;
  * 对话流与输入区共用的居中限宽列。限宽加在滚动容器**里面**的内容上、不加在滚动容器上:
  * 滚动条因此落在中栏卡片的边上,不贴着消息卡片。
  */
-const CHAT_TRACK = "mx-auto w-full max-w-[920px]";
+const CHAT_TRACK = "mx-auto w-full max-w-[860px]";
 
 /** 对话流那份查询缓存的键。页面取它读发送那一刻的最后一个 seq(待上屏的配对起点)。 */
 const recordsQueryKey = (sessionId: number) => ["agent-session-records", sessionId];
@@ -421,7 +420,7 @@ const Conversation = memo(function Conversation({
   running,
   onAnswerRound,
   canSend,
-  hasBaselines,
+  repoCount,
   pending,
 }: {
   sessionId: number;
@@ -432,7 +431,8 @@ const Conversation = memo(function Conversation({
   onAnswerRound: (text: string, roundSeq: number) => Promise<void>;
   /** 空态教学文案只对发得出消息的人说;发不了的人看到的是一句陈述。答不答得了提问也按它。 */
   canSend: boolean;
-  hasBaselines: boolean;
+  /** 这个会话读几个仓库:空态与准备中那两句都要说。 */
+  repoCount: number;
 }) {
   const [live, setLive] = useState<LiveStream | null>(null);
   /**
@@ -493,6 +493,9 @@ const Conversation = memo(function Conversation({
   const groups = useMemo(() => groupConversation(conversation(events)), [events]);
   const days = useMemo(() => dayBreaks(groups), [groups]);
   const pendingState = pendingView(pending, events, running);
+  // 刷新或换设备打开一场刚起步的会话时没有待上屏的那条,但一条记录都没有就说明还在准备。
+  const preparing =
+    pendingState === "preparing" || (running && !query.isPending && events.length === 0 && live === null);
   // 落库条目到了就把临时块清掉:它说的那段话已经在对话流里。
   useEffect(() => setLive(null), [events.length]);
 
@@ -558,7 +561,7 @@ const Conversation = memo(function Conversation({
           trackTurn();
         }}
       >
-        <div className={`flex min-h-full flex-col gap-3 ${CHAT_TRACK}`}>
+        <div className={`flex min-h-full flex-col gap-4 ${CHAT_TRACK}`}>
         {query.isError ? (
           <Callout.Root role="alert" color="red" size="1">
             <Callout.Icon>
@@ -594,22 +597,22 @@ const Conversation = memo(function Conversation({
               <Skeleton key={slot} aria-hidden className="h-16" />
             ))}
           </div>
-        ) : groups.length === 0 && live === null && pendingState === "hidden" ? (
+        ) : groups.length === 0 && live === null && pendingState === "hidden" && !preparing ? (
           <div className="flex flex-1 items-center justify-center">
             <EmptyState
               align="center"
               title="还没有消息"
               description={
                 canSend
-                  ? hasBaselines
-                    ? "发第一条消息开始。agent 按上面列出的提交读代码。"
+                  ? repoCount > 0
+                    ? `agent 会读 ${repoCount} 个仓库的代码回答。首条消息发出后要准备约半分钟。`
                     : "发第一条消息开始。"
                   : "这个会话还没人说过话。"
               }
             />
           </div>
         ) : (
-          <ol className="flex min-w-0 flex-col gap-3" aria-label="对话">
+          <ol className="flex min-w-0 flex-col gap-3.5" aria-label="对话">
             {groups.map((item, index) => (
               <Fragment key={`${item.seq}-${item.kind}`}>
                 {/* 消息上只有「时:分:秒」,跨天那一处用一行日期隔开。 */}
@@ -672,31 +675,30 @@ const Conversation = memo(function Conversation({
         {/* 在跑的子代理(issue #358):跑完那一版由条目接手,这里只画还没落库的这一刻。 */}
         {liveSubagents === undefined ? null : <SubagentCards runs={liveSubagents} />}
         {live === null || live.text === "" ? null : (
-          <div className="flex min-w-0 items-end gap-1">
+          <div className="min-w-0 px-1">
             <span className="sr-only">agent 正在回</span>
-            <Markdown text={live.text} />
-            <span
-              aria-hidden
-              className="mb-1 ml-0.5 inline-block h-[1em] w-0.5 shrink-0 animate-pulse bg-current"
-            />
+            <Markdown text={live.text} className="streaming-caret" />
           </div>
         )}
-        {running || pendingState === "preparing" ? (
-          // 「在跑」与流的连接状态并成一行:两行小字上下叠着像两条互不相干的提示。空闲时发出
-          // 的那条还没有任何记录回来时,服务端在备工作树、起子进程,这一行先说这件事。
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <p className="flex items-center gap-1.5 px-1 text-sm text-text-muted" aria-live="polite">
+        {preparing ? (
+          <PreparingLine repoCount={repoCount} timed={pendingState === "preparing"} />
+        ) : running ? (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1" aria-live="polite">
+            <p className="flex items-center gap-2 px-1 text-base text-text-secondary">
               <Spinner size="1" />
-              {pendingState === "preparing" ? (
-                "正在准备工作树…"
-              ) : retry !== null ? (
+              {retry !== null ? (
                 // 错误原文放在 title 上:一整段上游报错摊在流式区里比重试本身还吵。
                 <span title={retry.errorMessage}>{retryNotice(retry)}</span>
+              ) : live !== null && live.text !== "" ? (
+                "正在回答"
+              ) : liveTool !== undefined ? (
+                "正在调用工具"
               ) : (
-                "agent 在跑"
+                "正在思考"
               )}
             </p>
-            <StreamStatus stream={stream} />
+            {/* 连着是常态,不说;断了重连才说一句。 */}
+            {stream === "retry" ? <StreamStatus stream={stream} /> : null}
           </div>
         ) : null}
         </div>
@@ -708,7 +710,7 @@ const Conversation = memo(function Conversation({
         <button
           type="button"
           onClick={toBottom}
-          className="absolute right-5 bottom-3 flex min-h-11 items-center gap-1 rounded-full border border-card-line bg-surface px-4 text-md font-medium text-text-secondary shadow-card transition-colors hover:text-text focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+          className="absolute right-5 bottom-3 flex min-h-11 items-center gap-1 rounded-full border border-card-line bg-surface px-4 text-md font-medium text-text-secondary transition-colors hover:text-text focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
         >
           <ArrowDownIcon aria-hidden />
           最新
@@ -717,6 +719,40 @@ const Conversation = memo(function Conversation({
     </div>
   );
 });
+
+/**
+ * 首条消息发出到 agent 开口之间的那半分钟:服务端在取代码、起 agent,这段时间没有任何事件
+ * 可推。说清在做什么、大约多久、已经等了多久;超出估计时改口,不让人对着同一句话猜。
+ *
+ * 会话的进程还在时这一段只有一瞬,说明晚一秒半再出,免得闪一下。
+ */
+function PreparingLine({ repoCount, timed }: { repoCount: number; timed: boolean }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.round((Date.now() - started) / 1000)), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const what = repoCount === 0 ? "正在启动 agent" : `正在准备 ${repoCount} 个仓库的代码`;
+  return (
+    <div className="flex items-start gap-2 px-1 text-base">
+      <Spinner size="1" className="mt-1" />
+      <div className="min-w-0">
+        <p className="text-text" role="status">
+          {what}
+          {timed && seconds > 1 ? (
+            <span aria-hidden className="ml-2 tabular-nums text-text-muted">{seconds} 秒</span>
+          ) : null}
+        </p>
+        {timed && seconds < 2 ? null : (
+          <p className="fade-motion text-sm text-text-muted">
+            {seconds < 45 ? "通常约 30 秒，完成后开始回答。可以离开本页，结果会保留。" : "比平时久，仓库较大时会这样。仍在进行，不需要重发。"}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
 
 /**
  * 对话流里的一行:人的气泡、agent 的正文、一组工具调用、系统一句、子代理卡片、提问卡片。
@@ -750,17 +786,19 @@ const ConversationRow = memo(function ConversationRow({
     return <ToolGroup calls={item.calls} liveTool={liveTool} open={open} />;
   }
   if (item.kind === "system") {
-    /* 系统消息(停止、中止、静默死亡、切模型)不是对话的一方,胶囊居中一行(ADR 0031)。 */
+    /* 系统消息(停止、中止、静默死亡、切模型)不是对话的一方,居中一行小字(ADR 0031)。失败
+       那几种人要动手,换成红字加图标。 */
+    const failed = /失败|中止|没有响应/.test(item.text);
     return (
-      <div className="flex justify-center">
-        {/* 失败原因是上游原样的报错,可能很长、也可能整段没有空格:在对话列里折行,折行后
-            圆角仍是一行时那一档,不拉成一个大椭圆。 */}
-        <span className="inline-flex max-w-full items-center gap-1.5 rounded-2xl bg-sunken px-3 py-1 text-sm text-text-secondary">
-          <InfoCircledIcon aria-hidden className="shrink-0" />
-          <span className="min-w-0 [overflow-wrap:anywhere]">
-            {localSecond(item.at)} · {item.text}
-          </span>
-        </span>
+      <div className="flex justify-center py-1">
+        {/* 失败原因是上游原样的报错,可能很长、也可能整段没有空格:在对话列里折行。 */}
+        <p
+          className={`flex max-w-[46em] items-start gap-1.5 text-sm ${failed ? "text-danger" : "text-text-muted"}`}
+          title={localSecond(item.at)}
+        >
+          {failed ? <CrossCircledIcon aria-hidden className="mt-0.5 shrink-0" /> : null}
+          <span className="min-w-0 [overflow-wrap:anywhere]">{item.text}</span>
+        </p>
       </div>
     );
   }
@@ -844,7 +882,7 @@ function QuestionRoundCard({
   const answerable = settled === undefined && !expired && canAnswer;
 
   return (
-    <div className="flex flex-col gap-4 rounded-lg border border-overlay-line bg-surface px-4 py-3">
+    <div className="flex flex-col gap-4 rounded-lg border border-card-line bg-surface px-4 py-3">
       <div className="flex items-center gap-2 text-sm text-text-muted">
         <QuestionMarkCircledIcon aria-hidden />
         <span>提问轮次 · {questions.length} 题</span>
@@ -1055,7 +1093,7 @@ function AssistantReply({
         className={
           long && !expanded
             ? "mt-1 flex min-h-6 items-center justify-between gap-2 text-sm text-text-muted"
-            : "mt-1 flex min-h-6 items-center justify-between gap-2 text-sm text-text-muted pointer-fine:md:absolute pointer-fine:md:-top-3 pointer-fine:md:right-0 pointer-fine:md:mt-0 pointer-fine:md:gap-4 pointer-fine:md:rounded-md pointer-fine:md:border pointer-fine:md:border-overlay-line pointer-fine:md:bg-surface pointer-fine:md:px-3 pointer-fine:md:opacity-0 pointer-fine:md:shadow-control pointer-fine:md:transition-opacity pointer-fine:md:group-focus-within:opacity-100 pointer-fine:md:group-hover:opacity-100"
+            : "flex min-h-6 items-center justify-between gap-2 text-sm text-text-muted pointer-coarse:-mt-1 pointer-coarse:-mb-3 pointer-fine:mt-1 pointer-fine:md:absolute pointer-fine:md:-top-3 pointer-fine:md:right-0 pointer-fine:md:mt-0 pointer-fine:md:gap-4 pointer-fine:md:rounded-md pointer-fine:md:border pointer-fine:md:border-overlay-line pointer-fine:md:bg-surface pointer-fine:md:px-3 pointer-fine:md:opacity-0 pointer-fine:md:shadow-control pointer-fine:md:transition-opacity pointer-fine:md:group-focus-within:opacity-100 pointer-fine:md:group-hover:opacity-100"
         }
       >
         {/* 折叠态:「展开」贴正文左缘(它接着被截断的那一段),时刻与其余动作靠右。 */}
@@ -1147,7 +1185,7 @@ function UserMessage({
     >
       <div
         className={cn(
-          "max-w-[80%] rounded-2xl rounded-br-md bg-accent-tint px-4 py-2.5",
+          "max-w-[80%] rounded-2xl rounded-br-md bg-selected px-4 py-2.5 max-sm:max-w-[88%]",
           pendingLabel === undefined ? null : "opacity-60",
         )}
       >
@@ -1286,7 +1324,7 @@ function SubagentCard({ run }: { run: SubagentRun }) {
       <Collapsible.Trigger asChild>
         <button
           type="button"
-          className="flex min-w-0 items-center gap-1.5 rounded-lg px-4 py-2.5 text-left text-base transition-colors hover:bg-sunken focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+          className="flex min-w-0 items-center gap-1.5 rounded-lg px-4 py-2.5 text-left text-base transition-colors pointer-coarse:min-h-11 hover:bg-sunken focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
         >
           {run.status === "running" ? (
             <Spinner size="1" className="shrink-0" />
@@ -1414,13 +1452,6 @@ function ToolGroup({
           ) : (
             <Spinner size="1" className="shrink-0" />
           )}
-          {/* 总步数只在一组里有几种动作时才有用;只有一种时摘要已经写着「派子代理 1 次」,
-              前面再挂一颗「1」是同一个数说两遍。 */}
-          {new Set(calls.map((call) => call.step.kind)).size < 2 ? null : (
-            <span className="rounded-full bg-fill px-1.5 text-xs tabular-nums text-text-secondary">
-              {calls.length}
-            </span>
-          )}
           <span className="truncate">{summary === "" ? "正在调用工具" : summary}</span>
           {failed === 0 ? null : (
             <span className="flex shrink-0 items-center gap-1 text-danger">
@@ -1449,13 +1480,13 @@ function ToolRow({ step, error, live = false }: { step: ToolStep; error?: string
     <li className="flex min-w-0 flex-col py-0.5">
       <span className="flex min-w-0 items-center gap-2">
         {live ? <Spinner size="1" className="shrink-0" /> : <Icon aria-hidden className="shrink-0 text-text-muted" />}
-        <span className="shrink-0 text-text-secondary">{step.label}</span>
+        <span className="shrink-0 text-text-muted">{step.label}</span>
         {step.target === "" ? null : (
           <span className="min-w-0 truncate font-mono text-sm text-text" title={step.target}>
             {step.target}
           </span>
         )}
-        {live ? <span className="shrink-0 text-text-muted">在跑</span> : null}
+
       </span>
       {error === undefined ? null : (
         <span className="flex min-w-0 items-center gap-2 pl-6 text-sm text-danger">
@@ -1591,7 +1622,7 @@ function WrotePanel({ productId, wrote }: { productId: number; wrote: AgentSessi
   ];
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      {/* 与左栏 `RailCard` 的卡头同一份字样:两侧都是栏,不该一边小灰字一边大黑字。 */}
+      {/* 与左栏 `RailSection` 的栏头同一份字样:两侧都是栏,不该一边小灰字一边大黑字。 */}
       <h2 className="flex items-baseline gap-2 text-base font-bold text-text-muted">
         本会话写的 spec 与票
         <span className="font-mono text-xs font-normal tabular-nums">{rows.length}</span>
@@ -1606,9 +1637,7 @@ function WrotePanel({ productId, wrote }: { productId: number; wrote: AgentSessi
               search={{ spec: row.spec }}
               className="flex min-w-0 items-start gap-2 rounded-md px-2 py-2.5 transition-colors hover:bg-sunken focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
             >
-              <Badge color="gray" variant="soft" className="shrink-0">
-                {row.label}
-              </Badge>
+              <span className="w-8 shrink-0 font-mono text-sm leading-[1.6] text-text-muted">{row.label}</span>
               <span className="min-w-0 break-words text-base">{row.title}</span>
             </Link>
           </li>
@@ -1697,7 +1726,7 @@ function Composer({
         if (canSend) onSend();
       }}
     >
-      <div className="flex flex-col rounded-lg border border-input bg-surface shadow-control transition-shadow focus-within:[box-shadow:var(--v8-shadow-focus)]">
+      <div className="flex flex-col rounded-2xl border border-input bg-surface transition-[border-color,box-shadow] focus-within:border-primary/50 focus-within:[box-shadow:var(--v8-shadow-focus)]">
         <AttachmentStrip attachments={attachments} onRemove={onRemove} />
         <FileStrip files={files} onRemove={onRemoveFile} />
         <textarea
@@ -1705,9 +1734,9 @@ function Composer({
           aria-label="发消息"
           rows={1}
           value={draft}
-          placeholder={running ? "在跑：这一条按所选模式投" : "给 agent 发消息"}
+          placeholder={running ? mode === "steer" ? "补充一句，下一步就会看到" : "排队，这一轮结束后发送" : "给 agent 发消息"}
           // 发送中不禁用输入框:禁用会丢焦点,发完还得再点一次才能接着打;重复发送由 canSend 挡。
-          className="max-h-48 w-full resize-none overflow-y-auto bg-transparent px-3 pt-3 pb-1 text-lg outline-none placeholder:text-text-disabled"
+          className="max-h-48 w-full resize-none overflow-y-auto bg-transparent px-4 pt-3 pb-1 text-lg outline-none pointer-coarse:min-h-11 placeholder:text-text-muted"
           onChange={(event) => {
             setPasteHint(null);
             onDraft(event.target.value);
@@ -1724,7 +1753,7 @@ function Composer({
             if (canSend) onSend();
           }}
         />
-        <div className="flex flex-wrap items-center gap-1 px-2 pb-2">
+        <div className="flex flex-wrap items-center gap-1 px-2 pb-2 [&_.rt-IconButton]:m-0 [&_.rt-IconButton]:size-8 pointer-coarse:[&_.rt-IconButton]:size-11">
           <ImageButton
             count={attachments.length}
             imageInput={imageInput}
@@ -1749,7 +1778,7 @@ function Composer({
               <IconButton
                 type="button"
                 variant="soft"
-                color="red"
+                color="gray"
                 size="2"
                 aria-label="停止"
                 disabled={stopping}
@@ -1760,16 +1789,13 @@ function Composer({
             </Tooltip>
           ) : null}
           <Tooltip content={`${sendLabel}（回车）`}>
-            {/* 禁用态换成淡蓝 tint 底加弱文字色:Themes 给实心键的禁用态是 12% 灰底加
-                `--v8-text-faint` 的图标,在白底的输入框里几乎看不出还有这么一颗键,空着的
-                会话因此像没有发送入口。这是唯一一处覆写 Themes 的禁用态(DESIGN.md 7.5)。 */}
             <IconButton
               type="submit"
               variant="solid"
               size="2"
               aria-label={sendLabel}
               disabled={!canSend}
-              className="disabled:bg-accent-tint disabled:text-text-muted"
+              className="disabled:bg-fill disabled:text-text-muted"
             >
               <PaperPlaneIcon aria-hidden />
             </IconButton>
@@ -1782,11 +1808,11 @@ function Composer({
           {pasteHint}
         </p>
       )}
-      <p className="text-right text-sm text-text-disabled max-sm:hidden">
+      <p className="text-center text-sm text-text-muted max-sm:hidden">
         {running
           ? mode === "steer"
-            ? "插话在下一个回合边界生效，不会打断正在跑的工具调用。"
-            : "排队的消息等这一轮跑完按顺序投递。"
+            ? "插话在下一个回合边界生效，不打断正在跑的工具调用"
+            : "排队的消息等这一轮跑完按顺序投递"
           : "Enter 发送 · Shift+Enter 换行"}
       </p>
     </form>
@@ -1846,7 +1872,7 @@ function BaselinesSummary({
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger>
         {/* ghost 键的负外边距会让它在 flex 列里居中,钉回左边与元信息行对齐。 */}
-        <Button type="button" variant="ghost" color="gray" size="1" className="self-start lg:shrink-0 lg:self-center">
+        <Button type="button" variant="ghost" color="gray" size="1" className="m-0 self-start px-0 hover:bg-transparent hover:text-text">
           <CommitIcon aria-hidden />
           {baselineLabel(baselines)}
         </Button>
@@ -2032,9 +2058,9 @@ export function AgentSessionPage({
   // 每一段留白都从对话流里扣(issue #384)。sm 起照常 24px。底部留白也收一档:输入区自己
   // 是这一页的底,`PageBody` 默认那段为滚到底的最后一张卡留的空在这里只是把输入区顶上去。
   return (
-    <PageBody className="h-full pt-4 pb-4 sm:pt-6">
+    <PageBody className="h-full pt-3 pb-3 sm:pt-5 sm:pb-3">
       <FeedbackCallout feedback={feedback.sessionId === sessionId ? feedback.value : null} />
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 lg:flex-row lg:gap-[18px]">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 lg:flex-row lg:gap-6">
         {/* 左栏与产品页是同一个组件、同一个位置(spec #349):整屏不滚,左栏自己滚。 */}
         <ProductRail
           productId={productId}
@@ -2402,9 +2428,7 @@ function SessionWorkspace({
             {product === undefined ? (
               <Skeleton aria-hidden className="h-4 w-24 shrink-0 lg:hidden" />
             ) : (
-              // 顶栏面包屑在 lg 起已经带出产品名(DESIGN.md 7.4),这一颗只在窄屏
-              // 补一个回产品的入口——那一档左栏不显示,切会话就靠它(DESIGN.md 7.5)。
-              // 原先是一行 17px 高的面包屑文字,按不准也占一行;换成头部起始的键,触屏上
+              // 只在窄屏画:那一档左栏不显示,回产品页切会话就靠它(DESIGN.md 7.5)。触屏上
               // 由 coarse 块撑到 44px,sm 以下只剩箭头,标题与徽章因此收在同一行(issue #384)。
               <Button
                 asChild
@@ -2420,22 +2444,21 @@ function SessionWorkspace({
                 </Link>
               </Button>
             )}
-            {/* 头部只占一行。lg 以下元信息收进 disclosure:时刻、建立人、用量与基点摊开吃掉
-                三行,390px 上对话流只剩 57% 的屏(issue #384);lg 起标题、元信息与基点排成
-                一行,开关不出现。 */}
+            {/* 标题一行、元信息一行。lg 以下元信息收进 disclosure:摊开吃掉三行,390px 上对话流只剩
+                57% 的屏(issue #384);lg 起常显在标题下面,标题因此用得上整行宽度。 */}
             <Collapsible.Root
               open={metaOpen}
               onOpenChange={setMetaOpen}
-              className="group/meta flex min-w-0 flex-1 flex-col gap-0.5 lg:flex-row lg:items-center lg:gap-4"
+              className="group/meta flex min-w-0 flex-1 flex-col gap-0.5"
             >
               {/* 这一行不许折:标题、徽章与开关一旦换行,头部就从一行涨到两三行。标题让位
                   截断,徽章与开关保持整颗(issue #384)。 */}
-              <div className="flex min-w-0 flex-nowrap items-center gap-2 lg:min-w-[45%] lg:flex-1">
+              <div className="flex min-w-0 flex-nowrap items-center gap-2">
                 {/* 标题优先说这个会话在聊什么(`title`,服务端从首条用户消息派生);没有
                     标题的旧会话与开放对话退回用途名。单行截断,`title=` 补全文——头部
                     只占一行,屏幕留给对话流。 */}
                 <h1
-                  className="min-w-0 truncate text-2xl font-bold tracking-[-0.015em]"
+                  className="min-w-0 truncate text-2xl font-semibold tracking-[-0.01em]"
                   title={
                     session === undefined
                       ? undefined
@@ -2467,22 +2490,19 @@ function SessionWorkspace({
                   </Collapsible.Trigger>
                 )}
               </div>
-              {/* `forceMount` 让这一段一直挂着,显隐交给断点:lg 起不管开合都摊开在标题右侧,
+              {/* `forceMount` 让这一段一直挂着,显隐交给断点:lg 起不管开合都摊开在标题下面,
                   lg 以下才听上面那颗开关。用 JS 按屏宽算开合的话,转屏那一下还要再算一次。 */}
               <Collapsible.Content
                 forceMount
-                className="flex min-w-0 flex-col gap-0.5 max-lg:data-[state=closed]:hidden lg:flex-row lg:items-center lg:gap-3"
+                className="flex min-w-0 flex-col gap-0.5 max-lg:data-[state=closed]:hidden lg:flex-row lg:items-center lg:gap-4"
               >
                 {session === undefined ? null : (
-                  // 有右栏时中栏窄,标题至少留 45%,这一行放不下就截断(会话号在最前,截不掉)。
                   <p className="text-sm text-text-muted lg:truncate">
-                    {/* 用途平时由顶栏面包屑说;`lg` 以下面包屑不出现,才在这里补一句。没有标题时
-                        h1 本身就是用途名,不再写一遍。 */}
-                    {/* 日志、数据库与 API 都按会话的全局 id 索引,口头排障报的号要在
-                        面板上找得到,因此放在元信息的第一项。 */}
+                    {/* 日志、数据库与 API 都按会话的全局 id 索引,口头排障报的号要在面板上找得到。
+                        没有标题时 h1 本身就是用途名,不再写一遍。 */}
                     会话 <span className="font-mono tabular-nums">#{session.id}</span> ·{" "}
                     {session.title === null ? null : (
-                      <span className="lg:hidden">{PURPOSE_LABEL[session.purpose]} · </span>
+                      <>{PURPOSE_LABEL[session.purpose]} · </>
                     )}
                     {session.createdBy} · {localMinute(session.createdAt)} ·{" "}
                     <span className="whitespace-nowrap">
@@ -2587,7 +2607,7 @@ function SessionWorkspace({
                 sessionId={sessionId}
                 running={running}
                 canSend={session.createdBy === username}
-                hasBaselines={session.baselines.length > 0}
+                repoCount={session.baselines.length}
                 onAnswerRound={onAnswerRound}
                 pending={pendingMessage}
               />

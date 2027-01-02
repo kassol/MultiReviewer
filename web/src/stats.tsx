@@ -56,7 +56,7 @@ function Bar({ pct }: { pct: number }) {
 /** 比率永远带原始分子分母,读者自己判断样本够不够(ADR 0006)。 */
 function Rate({ resolved, total }: { resolved: number; total: number }) {
   if (total === 0) {
-    return <span className="font-mono text-xs tabular-nums text-text-muted">0/0</span>;
+    return <span className="text-sm tabular-nums text-text-muted">0/0</span>;
   }
   const pct = Math.round((resolved / total) * 100);
   return (
@@ -85,17 +85,49 @@ function RateText({
 }) {
   if (total === 0) {
     return (
-      <span className="font-mono tabular-nums text-text-disabled">
+      <span className="tabular-nums text-text-disabled">
         0/0 <span>(—)</span>
       </span>
     );
   }
   const pct = Math.round((resolved / total) * 100);
   return (
-    <span className={cn("font-mono tabular-nums", emphasis ? "font-bold text-primary" : undefined)}>
+    <span className={cn("tabular-nums", emphasis ? "font-semibold text-text" : undefined)}>
       {resolved}/{total}{" "}
       <span className={emphasis ? undefined : "text-text-muted"}>({pct}%)</span>
     </span>
+  );
+}
+
+/** 一种用途的用量:次数、总数与四个分项各占一列,两行上下可比;窄屏折成一段。 */
+function UsageRow({
+  name,
+  count,
+  unit,
+  usage,
+}: {
+  name: string;
+  count: number | undefined;
+  unit: string;
+  usage: UsageSummary | null;
+}) {
+  const n = (value: number): string => value.toLocaleString("zh-CN");
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-6 gap-y-1 px-5 py-3 md:grid-cols-[minmax(0,16rem)_9rem_minmax(0,1fr)]">
+      <span className="text-md">
+        {name}
+        <span className="ml-2 text-sm text-text-muted tabular-nums">
+          {count === undefined ? "没有用量" : `${n(count)} ${unit}`}
+        </span>
+      </span>
+      <span className="text-right text-md font-semibold tabular-nums">{usage === null ? "—" : n(usage.totalTokens)}</span>
+      {usage === null ? null : (
+        <span className="text-sm text-text-muted tabular-nums max-md:col-span-full md:text-right">
+          输入 {n(usage.inputTokens)} · 输出 {n(usage.outputTokens)} · 缓存读 {n(usage.cacheReadTokens)} · 缓存写{" "}
+          {n(usage.cacheWriteTokens)}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -155,119 +187,52 @@ export function StatsPage() {
         ) : null}
 
         {stats.isPending ? (
-          <div className="space-y-5" role="status" aria-label="正在读取处置率统计" aria-busy="true">
-            <Skeleton aria-hidden className="h-20" />
-            <Skeleton aria-hidden className="h-40" />
-            <Skeleton aria-hidden className="h-64" />
+          <div
+            className="flex flex-col gap-5 rounded-lg border border-card-line bg-surface px-5 py-5"
+            role="status"
+            aria-label="正在读取处置率统计"
+            aria-busy="true"
+          >
+            <Skeleton aria-hidden className="h-9 w-28" />
+            {[0, 1, 2, 3, 4].map((slot) => <Skeleton key={slot} aria-hidden className="h-4" />)}
           </div>
         ) : null}
-
-        {stats.data === undefined ? null : (
-          // KPI 卡同款读数(§7.6):token 是本页主读数走 29px,运行次数与明细压小一档。
-          <section
-            aria-label="时间窗用量"
-            className="flex flex-col gap-4 rounded-lg border border-card-line bg-surface px-[19px] py-[17px] shadow-card sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div className="flex flex-col gap-[5px]">
-              <span className="text-base font-semibold text-text-muted">Token 用量</span>
-              <b className="font-mono text-6xl font-extrabold leading-[1.15] tracking-[-0.03em] tabular-nums">
-                {stats.data.usage === null
-                  ? "—"
-                  : stats.data.usage.totalTokens.toLocaleString("zh-CN")}
-              </b>
-              {stats.data.usage === null ? null : (
-                <span className="text-base text-text-muted tabular-nums">
-                  输入 {stats.data.usage.inputTokens.toLocaleString("zh-CN")} · 输出{" "}
-                  {stats.data.usage.outputTokens.toLocaleString("zh-CN")} · 缓存读{" "}
-                  {stats.data.usage.cacheReadTokens.toLocaleString("zh-CN")} · 缓存写{" "}
-                  {stats.data.usage.cacheWriteTokens.toLocaleString("zh-CN")}
-                </span>
-              )}
-            </div>
-            <div className="flex flex-col gap-[5px] sm:items-end sm:text-right">
-              <span className="text-base font-semibold text-text-muted">运行次数</span>
-              <div className="font-mono text-2xl font-bold tabular-nums">
-                {stats.data.usage === null ? "—" : stats.data.usage.runs.toLocaleString("zh-CN")}
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* Agent 会话单列一行,不混进上面那格 Review Run 的读数(issue #333)。 */}
-        {stats.data === undefined ? null : (
-          <section
-            aria-label="Agent 会话用量"
-            className="flex flex-col gap-2 rounded-lg border border-card-line bg-surface px-[19px] py-[17px] shadow-card sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div className="flex flex-col gap-[5px]">
-              <span className="text-base font-semibold text-text-muted">Agent 会话用量</span>
-              <b className="font-mono text-2xl font-bold tabular-nums">
-                {stats.data.agentSessions === null
-                  ? "—"
-                  : stats.data.agentSessions.totalTokens.toLocaleString("zh-CN")}
-              </b>
-              {stats.data.agentSessions === null ? null : (
-                <span className="text-base text-text-muted tabular-nums">
-                  输入 {stats.data.agentSessions.inputTokens.toLocaleString("zh-CN")} · 输出{" "}
-                  {stats.data.agentSessions.outputTokens.toLocaleString("zh-CN")} · 缓存读{" "}
-                  {stats.data.agentSessions.cacheReadTokens.toLocaleString("zh-CN")} · 缓存写{" "}
-                  {stats.data.agentSessions.cacheWriteTokens.toLocaleString("zh-CN")}
-                </span>
-              )}
-            </div>
-            <div className="flex flex-col gap-[5px] sm:items-end sm:text-right">
-              <span className="text-base font-semibold text-text-muted">会话数</span>
-              <div className="font-mono text-2xl font-bold tabular-nums">
-                {stats.data.agentSessions === null
-                  ? "—"
-                  : stats.data.agentSessions.sessions.toLocaleString("zh-CN")}
-              </div>
-            </div>
-          </section>
-        )}
 
         {repos.length > 0 ? (
           <section
             aria-labelledby="repo-rate-heading"
-            className="overflow-hidden rounded-lg border border-card-line bg-surface shadow-card"
+            className="overflow-hidden rounded-lg border border-card-line bg-surface"
           >
-            <div className="border-b border-line px-5 py-3.5">
-              <h2 id="repo-rate-heading" className="text-2xl font-bold tracking-[-0.015em]">
-                按仓库统计
-              </h2>
+            <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-1 border-b border-line px-5 py-4">
+              <div>
+                <h2 id="repo-rate-heading" className="text-base font-medium text-text-muted">全部仓库</h2>
+                <p className="text-6xl font-semibold tracking-[-0.02em] tabular-nums">{percent(grandTotal)}%</p>
+              </div>
+              <p className="text-base text-text-muted tabular-nums">
+                {grandTotal.resolved}/{grandTotal.total} 条已处置 · 人工 {grandTotal.manual} · 自动 {grandTotal.auto}
+              </p>
             </div>
-            <div className="divide-y divide-line">
+            <ul className="divide-y divide-line">
               {repos.map((repo) => {
                 const total = repoTotal(repo);
                 const pct = percent(total);
                 return (
-                  <div
+                  <li
                     key={repo}
-                    className="grid gap-2 px-5 py-3 sm:grid-cols-[minmax(0,1fr)_auto_minmax(10rem,1fr)] sm:items-center sm:gap-4"
+                    className="grid grid-cols-[minmax(0,1fr)_3rem] items-center gap-x-4 gap-y-1.5 px-5 py-2.5 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)_3rem_15rem]"
                   >
-                    <span className="break-all font-mono text-xs text-text-muted">{repo}</span>
-                    <span className="font-mono text-6xl font-bold leading-[1.15] tracking-[-0.03em] tabular-nums">
-                      {pct}%
+                    <span className="wrap-anywhere text-md">{repo}</span>
+                    <div className="max-md:order-3 max-md:col-span-full"><Bar pct={pct} /></div>
+                    <span className="text-right text-md font-semibold tabular-nums">{pct}%</span>
+                    {/* 人工与自动分列(ADR 0016):resolve 衡量「人看过」的口径只对人工那一列
+                        成立,合成一个数字会把两件事读成一件。 */}
+                    <span className="text-sm text-text-muted tabular-nums max-md:order-4 max-md:col-span-full md:text-right">
+                      {total.resolved}/{total.total} 条 · 人工 {total.manual} · 自动 {total.auto}
                     </span>
-                    <div className="flex min-w-0 flex-col gap-1.5">
-                      <span className="text-xs text-text-muted">
-                        <span className="font-mono tabular-nums">
-                          {total.resolved}/{total.total}
-                        </span>{" "}
-                        条已处置
-                      </span>
-                      <Bar pct={pct} />
-                      {/* 人工与自动分列(ADR 0016):resolve 衡量「人看过」的口径只对
-                          人工那一列成立,合成一个数字会把两件事读成一件。 */}
-                      <span className="text-xs text-text-muted">
-                        人工 <span className="font-mono tabular-nums">{total.manual}</span>
-                        {" · "}自动 <span className="font-mono tabular-nums">{total.auto}</span>
-                      </span>
-                    </div>
-                  </div>
+                  </li>
                 );
               })}
-            </div>
+            </ul>
           </section>
         ) : null}
 
@@ -276,17 +241,17 @@ export function StatsPage() {
             title="当前时间范围暂无可统计的 Finding"
             titleAs="h2"
             description="统计只包含带行级评论的 Finding。当前时间范围可能没有评审记录，或 Finding 无法关联到变更行。请扩大时间范围后重试。"
-            className="rounded-lg border border-card-line bg-surface p-4 shadow-card"
+            className="rounded-lg border border-card-line bg-surface p-4"
           />
         ) : null}
 
         {repos.length > 0 ? (
           <section aria-labelledby="rate-matrix-heading" className="flex flex-col gap-2">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 id="rate-matrix-heading" className="text-2xl font-bold tracking-[-0.015em]">
+              <h2 id="rate-matrix-heading" className="text-xl font-semibold">
                 仓库与分类
               </h2>
-              <p className="text-xs text-text-muted">每格显示已处置数量 / 分母（百分比）</p>
+              <p className="text-sm text-text-muted">每格显示已处置数量 / 分母（百分比）</p>
             </div>
             <div className="flex flex-col gap-2 lg:hidden">
               {repos.map((repo) => {
@@ -294,18 +259,18 @@ export function StatsPage() {
                 return (
                   <Collapsible.Root
                     key={repo}
-                    className="group/repo-rate overflow-hidden rounded-lg border border-card-line bg-surface shadow-card"
+                    className="group/repo-rate overflow-hidden rounded-lg border border-card-line bg-surface"
                   >
                     <Collapsible.Trigger
                       type="button"
                       className="flex min-h-11 w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-left outline-none hover:bg-sunken focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
                     >
                       <div className="min-w-0 flex-1">
-                        <p className="break-all font-mono text-xs font-medium">{repo}</p>
-                        <p className="mt-0.5 text-xs text-text-muted">展开查看全部分类</p>
+                        <p className="wrap-anywhere text-md font-medium">{repo}</p>
+                        <p className="mt-0.5 text-sm text-text-muted">展开查看全部分类</p>
                       </div>
                       <div className="w-32 shrink-0">
-                        <span className="mb-1 block text-xs text-text-muted">合计</span>
+                        <span className="mb-1 block text-sm text-text-muted">合计</span>
                         <Rate resolved={total.resolved} total={total.total} />
                       </div>
                       <ChevronDownIcon
@@ -322,7 +287,7 @@ export function StatsPage() {
                               <dt className="break-words text-text-muted">{category}</dt>
                               <dd>
                                 {cell === undefined ? (
-                                  <span className="font-mono text-xs tabular-nums text-text-muted">—</span>
+                                  <span className="text-sm tabular-nums text-text-muted">—</span>
                                 ) : (
                                   <Rate resolved={disposed(cell)} total={denominator(cell)} />
                                 )}
@@ -336,7 +301,7 @@ export function StatsPage() {
                 );
               })}
             </div>
-            {/* 桌面矩阵表(§7.8):首列 220px 粘性,「合计」列走 accent tint,合计行(全部仓库)走次级面。 */}
+            {/* 桌面矩阵表(§7.8):首列 220px 粘性,合计行(全部仓库)走次级面。 */}
             <Card size="1" className="hidden min-w-0 max-w-full overflow-hidden lg:block">
               <div className="-m-3">
                 <Table.Root size="2">
@@ -353,7 +318,7 @@ export function StatsPage() {
                           {category}
                         </Table.ColumnHeaderCell>
                       ))}
-                      <Table.ColumnHeaderCell className="w-[130px] min-w-[130px] bg-accent-tint text-right">
+                      <Table.ColumnHeaderCell className="w-[130px] min-w-[130px] text-right">
                         合计
                       </Table.ColumnHeaderCell>
                     </Table.Row>
@@ -365,7 +330,7 @@ export function StatsPage() {
                         <Table.Row key={repo} className="group">
                           {/* 行首是这一行的表头:屏幕阅读器念单元格时会带上仓库名。 */}
                           <Table.RowHeaderCell
-                            className="sticky left-0 z-10 border-r border-line bg-surface font-mono font-bold whitespace-nowrap group-hover:bg-sunken"
+                            className="sticky left-0 z-10 border-r border-line bg-surface font-medium whitespace-nowrap group-hover:bg-sunken"
                           >
                             {repo}
                           </Table.RowHeaderCell>
@@ -374,7 +339,7 @@ export function StatsPage() {
                             return (
                               <Table.Cell key={category} className="min-w-32 text-right text-base">
                                 {cell === undefined ? (
-                                  <span className="font-mono text-xs tabular-nums text-text-muted">
+                                  <span className="text-sm tabular-nums text-text-muted">
                                     —
                                   </span>
                                 ) : (
@@ -383,7 +348,7 @@ export function StatsPage() {
                               </Table.Cell>
                             );
                           })}
-                          <Table.Cell className="min-w-32 bg-accent-tint text-right text-base font-bold">
+                          <Table.Cell className="min-w-32 text-right text-base font-bold">
                             <RateText resolved={total.resolved} total={total.total} />
                           </Table.Cell>
                         </Table.Row>
@@ -402,7 +367,7 @@ export function StatsPage() {
                           </Table.Cell>
                         );
                       })}
-                      <Table.Cell className="min-w-32 bg-accent-tint text-right text-md">
+                      <Table.Cell className="min-w-32 text-right text-md">
                         <RateText resolved={grandTotal.resolved} total={grandTotal.total} emphasis />
                       </Table.Cell>
                     </Table.Row>
@@ -418,16 +383,16 @@ export function StatsPage() {
         {participation.length > 0 ? (
           <section
             aria-labelledby="model-participation-heading"
-            className="overflow-hidden rounded-lg border border-card-line bg-surface shadow-card"
+            className="overflow-hidden rounded-lg border border-card-line bg-surface"
           >
-            <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line px-5 py-3.5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line px-5 py-3">
               <h2
                 id="model-participation-heading"
-                className="text-2xl font-bold tracking-[-0.015em]"
+                className="text-xl font-semibold"
               >
                 模型参与条数
               </h2>
-              <p className="text-xs text-text-muted">该模型的参与条数；同一处 Finding 仅统计一次</p>
+              <p className="text-sm text-text-muted">该模型的参与条数；同一处 Finding 仅统计一次</p>
             </div>
             <dl className="divide-y divide-line">
               {participation.map((entry) => (
@@ -435,10 +400,10 @@ export function StatsPage() {
                   key={entry.model}
                   className="flex items-baseline justify-between gap-4 px-5 py-2.5"
                 >
-                  <dt className="min-w-0 break-all font-mono text-xs text-text-muted">
+                  <dt className="min-w-0 wrap-anywhere text-md">
                     {entry.model}
                   </dt>
-                  <dd className="shrink-0 font-mono text-base font-bold tabular-nums">
+                  <dd className="shrink-0 text-md font-semibold tabular-nums">
                     {entry.findings}
                   </dd>
                 </div>
@@ -447,6 +412,23 @@ export function StatsPage() {
           </section>
         ) : null}
 
+        {stats.data === undefined ? null : (
+          <section aria-labelledby="usage-heading" className="overflow-hidden rounded-lg border border-card-line bg-surface">
+            <div className="border-b border-line px-5 py-3">
+              <h2 id="usage-heading" className="text-xl font-semibold">Token 用量</h2>
+            </div>
+            <div className="divide-y divide-line">
+              <UsageRow name="Review Run" count={stats.data.usage?.runs} unit="次" usage={stats.data.usage} />
+              {/* Agent 会话单列一行,不与 Review Run 相加(issue #333)。 */}
+              <UsageRow
+                name="Agent 会话"
+                count={stats.data.agentSessions?.sessions}
+                unit="场"
+                usage={stats.data.agentSessions}
+              />
+            </div>
+          </section>
+        )}
       </PageBody>
     </>
   );

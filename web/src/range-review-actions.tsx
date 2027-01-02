@@ -500,7 +500,6 @@ export function AdvanceAction({
       <Dialog.Trigger>
         <Button
           variant="solid"
-          className="shadow-accent"
           size={{ initial: "3", sm: "2" }}
           disabled={disabled}
         >
@@ -702,7 +701,7 @@ function AdvanceDialogContent({
               <Button
                 type="submit"
                 variant="solid"
-                className="w-full shadow-accent sm:w-auto"
+                className="w-full sm:w-auto"
                 size={{ initial: "3", sm: "2" }}
                 disabled={comparison === null || advance.isPending}
               >

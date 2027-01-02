@@ -320,7 +320,7 @@ export function AccessControlPage() {
           <>
             <CardShell className="overflow-hidden" aria-labelledby="users-heading">
               <div className="flex items-center justify-between gap-3 px-4 pt-3.5 pb-[11px] sm:px-5">
-                <h2 id="users-heading" className="flex items-baseline gap-2 text-2xl font-bold tracking-[-0.015em]">
+                <h2 id="users-heading" className="flex items-baseline gap-2 text-xl font-semibold">
                   用户 <span className="font-mono text-xs font-normal text-text-muted">{users.length}</span>
                 </h2>
                 <CreateDialog
@@ -330,7 +330,7 @@ export function AccessControlPage() {
                   error={createUser.error}
                   roles={roles}
                   repos={repos}
-                  trigger={<Button id="create-user-trigger" variant="solid" size={{ initial: "4", sm: "2" }}><PlusIcon />新建用户</Button>}
+                  trigger={<Button id="create-user-trigger" variant="solid" size={{ initial: "3", sm: "2" }}><PlusIcon />新建用户</Button>}
                   onOpen={() => openCreateDialog("user")}
                   onClose={closeCreateDialog}
                   onUser={(input) => { setFeedback(null); createUser.mutate(input); }}
@@ -341,13 +341,17 @@ export function AccessControlPage() {
                   外面再套一层 overflow 容器,滚的就是外层,首列永远钉不住(issue #382)。
                   视口里那层包装默认 `width: fit-content`,横向放不下时会把每列压到
                   min-content(中文一字一行),改成 max-content 让列按内容排、放不下就滚。 */}
-              <Table.Root size="2" className="border-t border-line [&_.rt-ScrollAreaViewport>*]:w-max">
+              {/* `sm` 以下一行用户摊成一块:名字与操作在第一行,其余各项自带标签往下排。横向滚的
+                  宽表在手机上一次只看得到两列。 */}
+              <Table.Root
+                size="2"
+                className="stacked-table border-t border-line [&_.rt-ScrollAreaViewport>*]:w-max"
+              >
                 <caption className="sr-only">用户、角色和账号状态</caption>
                 <Table.Header className="bg-sunken text-sm font-bold text-text-muted">
                   <Table.Row>
-                    {/* 粘性首列的底必须不透明:其余列从它下面滚过去。sunken 是 5% 的半透明灰,
-                        只给它内容会透出来;白底打底、灰层叠在上面,颜色与表头其余格一致。 */}
-                    <Table.ColumnHeaderCell className="sticky left-0 z-20 bg-surface bg-[image:linear-gradient(var(--v8-surface-sunken),var(--v8-surface-sunken))]">用户名</Table.ColumnHeaderCell>
+                    {/* 粘性首列的底必须不透明:其余列从它下面滚过去。 */}
+                    <Table.ColumnHeaderCell className="sticky left-0 z-20 bg-sunken">用户名</Table.ColumnHeaderCell>
                     <Table.ColumnHeaderCell>显示名</Table.ColumnHeaderCell>
                     <Table.ColumnHeaderCell>角色</Table.ColumnHeaderCell>
                     <Table.ColumnHeaderCell>已分配仓库</Table.ColumnHeaderCell>
@@ -361,12 +365,12 @@ export function AccessControlPage() {
                     // align="center":每格内容高度不一(头像行、下拉、纯文本),顶对齐会让
                     // 整行看着错位——这正是走查里点名的问题。
                     <Table.Row key={user.username} align="center" className="group hover:bg-sunken">
-                      <Table.RowHeaderCell className="sticky left-0 z-10 bg-surface font-semibold group-hover:bg-[image:linear-gradient(var(--v8-surface-sunken),var(--v8-surface-sunken))]">
+                      <Table.RowHeaderCell className="sticky left-0 z-10 bg-surface font-semibold group-hover:bg-sunken max-sm:static">
                         <div className="flex items-center gap-2 whitespace-nowrap">
                           <span
                             aria-hidden
                             className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
-                              user.isSystemAdmin ? "bg-[image:var(--v8-avatar-gradient)] text-white" : "bg-fill text-text-secondary"
+                              user.isSystemAdmin ? "bg-text text-white" : "bg-fill text-text-secondary"
                             }`}
                           >
                             {user.username.slice(0, 1).toUpperCase()}
@@ -383,7 +387,7 @@ export function AccessControlPage() {
                           {user.mustChangePassword ? <StatusBadge tone="warning">待改密</StatusBadge> : null}
                         </div>
                       </Table.RowHeaderCell>
-                      <Table.Cell className="max-w-48 text-text-muted">
+                      <Table.Cell data-label="显示名" className="max-w-48">
                         {/* 空串与 null 同义:创建时显示名可留空,留空存的就是空串。 */}
                         {user.displayName === null || user.displayName === "" ? "—" : (
                           <Tooltip content={user.displayName}>
@@ -396,7 +400,7 @@ export function AccessControlPage() {
                           </Tooltip>
                         )}
                       </Table.Cell>
-                      <Table.Cell>
+                      <Table.Cell data-label="角色">
                         {user.isSystemAdmin ? (
                           <span className="text-text-muted">全部权限</span>
                         ) : (
@@ -426,14 +430,14 @@ export function AccessControlPage() {
                           </Select.Root>
                         )}
                       </Table.Cell>
-                      <Table.Cell>
+                      <Table.Cell data-label="仓库">
                         {user.isSystemAdmin ? (
                           <span className="text-text-muted">全部仓库</span>
                         ) : (
                           <Button
                             variant="ghost"
                             color="gray"
-                            size={{ initial: "4", sm: "1" }}
+                            size={{ initial: "3", sm: "1" }}
                             aria-label={`分配 ${user.username} 的仓库`}
                             onClick={(event) => { setFeedback(null); assignRepos.reset(); assignFocus.captureTrigger(event); setAssign({ user, repoIds: user.repoIds }); }}
                           >
@@ -441,9 +445,9 @@ export function AccessControlPage() {
                           </Button>
                         )}
                       </Table.Cell>
-                      <Table.Cell className="font-mono text-xs whitespace-nowrap text-text-muted">{localMinute(user.createdAt)}</Table.Cell>
-                      <Table.Cell className="text-xs whitespace-nowrap text-text-muted">{user.lastLoginAt === null ? "从未" : <span className="font-mono">{localMinute(user.lastLoginAt)}</span>}</Table.Cell>
-                      <Table.Cell>
+                      <Table.Cell data-label="创建" className="text-base whitespace-nowrap text-text-muted tabular-nums">{localMinute(user.createdAt)}</Table.Cell>
+                      <Table.Cell data-label="最后登录" className="text-base whitespace-nowrap text-text-muted tabular-nums">{user.lastLoginAt === null ? "从未" : localMinute(user.lastLoginAt)}</Table.Cell>
+                      <Table.Cell className="max-sm:absolute max-sm:top-2 max-sm:right-3">
                         {/* 行操作收进「…」菜单,与首页仓库行同一语法:两颗带字按钮逐行
                             重复只会把表格拖宽。菜单项一选中菜单就关,焦点来源因此记在
                             这颗「…」上,确认弹窗关闭后还回来。记在指针按下与按键上:
@@ -477,13 +481,13 @@ export function AccessControlPage() {
 
             <CardShell className="overflow-hidden" aria-labelledby="permissions-heading">
               <div className="flex items-center justify-between gap-3 px-4 pt-3.5 pb-[11px] sm:px-5">
-                <h2 id="permissions-heading" className="text-2xl font-bold tracking-[-0.015em]">角色权限</h2>
+                <h2 id="permissions-heading" className="text-xl font-semibold">角色权限</h2>
                 <CreateDialog
                   kind="role"
                   open={createKind === "role"}
                   busy={createRole.isPending}
                   error={createRole.error}
-                  trigger={<Button id="create-role-trigger" variant="soft" color="gray" size={{ initial: "4", sm: "2" }}><PlusIcon />新建角色</Button>}
+                  trigger={<Button id="create-role-trigger" variant="soft" color="gray" size={{ initial: "3", sm: "2" }}><PlusIcon />新建角色</Button>}
                   onOpen={() => openCreateDialog("role")}
                   onClose={closeCreateDialog}
                   onUser={(input) => { setFeedback(null); createUser.mutate(input); }}
@@ -513,15 +517,9 @@ export function AccessControlPage() {
                     {roles.map((role) => (
                       <Tabs.Trigger key={role.id} value={String(role.id)} className={TAB_TRIGGER}>
                         {role.name}
-                        <Badge
-                          color={selectedRole.id === role.id ? "blue" : "gray"}
-                          variant="soft"
-                          radius="full"
-                          size="1"
-                          className="ml-1.5 tabular-nums"
-                        >
+                        <span className="ml-1.5 font-normal tabular-nums text-text-muted">
                           {users.filter((user) => user.roleId === role.id).length}
-                        </Badge>
+                        </span>
                       </Tabs.Trigger>
                     ))}
                   </Tabs.List>
@@ -557,7 +555,7 @@ export function AccessControlPage() {
                               <label className={`flex items-center justify-between gap-3 px-4 py-2.5 ${locked ? "" : "cursor-pointer"}`}>
                                 <div className="min-w-0">
                                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                    <span className="text-sm font-medium">{permission.action}</span>
+                                    <span className="text-md font-medium">{permission.action}</span>
                                     {implied ? (
                                       <Badge color="gray" variant="soft" size="1">随「管理」生效</Badge>
                                     ) : null}
@@ -567,7 +565,7 @@ export function AccessControlPage() {
                                       <Badge color="amber" variant="soft" size="1">未授予任何角色</Badge>
                                     ) : null}
                                   </div>
-                                  <p className="text-xs text-text-muted">{permission.hint}</p>
+                                  <p className="text-sm text-text-muted">{permission.hint}</p>
                                 </div>
                                 <Switch
                                   size="2"
@@ -612,10 +610,10 @@ export function AccessControlPage() {
             </div>
           )}
           <Flex gap="3" mt="4" justify="end" direction={{ initial: "column-reverse", sm: "row" }}>
-            <Dialog.Close><Button type="button" variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>取消</Button></Dialog.Close>
+            <Dialog.Close><Button type="button" variant="outline" color="gray" size={{ initial: "3", sm: "2" }}>取消</Button></Dialog.Close>
             <Button
               variant="solid"
-              size={{ initial: "4", sm: "2" }}
+              size={{ initial: "3", sm: "2" }}
               disabled={assignRepos.isPending}
               onClick={() => {
                 if (assign === null) return;
@@ -790,8 +788,8 @@ function CreateDialog({ kind, open, busy, error, roles = [], repos, trigger, onO
           )}
           <FeedbackCallout feedback={error === null ? null : { text: error.message, error: true }} />
           <Flex gap="3" justify="end" direction={{ initial: "column-reverse", sm: "row" }}>
-            <Dialog.Close><Button type="button" variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>取消</Button></Dialog.Close>
-            <Button type="submit" variant="solid" size={{ initial: "4", sm: "2" }} disabled={busy || (kind === "user" ? username === "" || password === "" : name === "")}>{busy ? "创建中…" : "创建"}</Button>
+            <Dialog.Close><Button type="button" variant="outline" color="gray" size={{ initial: "3", sm: "2" }}>取消</Button></Dialog.Close>
+            <Button type="submit" variant="solid" size={{ initial: "3", sm: "2" }} disabled={busy || (kind === "user" ? username === "" || password === "" : name === "")}>{busy ? "创建中…" : "创建"}</Button>
           </Flex>
         </form>
         <div className="absolute top-3 right-3">

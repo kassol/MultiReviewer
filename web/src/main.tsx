@@ -1,4 +1,4 @@
-import { MutationCache, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { MutationCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createRootRoute,
   createRoute,
@@ -21,7 +21,7 @@ import {
   MixerHorizontalIcon,
   PersonIcon,
 } from "@radix-ui/react-icons";
-import { Fragment, StrictMode, useEffect, useLayoutEffect, useRef } from "react";
+import { StrictMode, useEffect, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 
 import { CommandPalette, useCommandPalette } from "@/components/command-palette";
@@ -32,9 +32,7 @@ import { PanelTheme } from "@/components/panel-theme";
 import { Button } from "@/components/theme-button";
 import { DropdownMenu, Skeleton } from "@radix-ui/themes";
 
-import { PURPOSE_LABEL } from "@/lib/agent-sessions";
 import { findingDrafts } from "@/lib/finding-drafts";
-import { agentSessionQuery, productDetailQuery } from "@/lib/product-queries";
 import { shouldRetryQuery } from "@/lib/query-retry";
 import { sessionDrafts } from "@/lib/session-drafts";
 /*
@@ -79,7 +77,13 @@ const rootRoute = createRootRoute({ component: () => <Outlet /> });
 function PageLoading() {
   return (
     <PageBody role="status" aria-label="正在加载页面" aria-busy="true">
-      <Skeleton aria-hidden className="h-56 w-full" />
+      <div aria-hidden className="flex flex-col gap-3">
+        <Skeleton className="h-7 w-56" />
+        <Skeleton className="h-4 w-80 max-w-full" />
+        <Skeleton className="mt-3 h-4 w-full" />
+        <Skeleton className="h-4 w-5/6" />
+        <Skeleton className="h-4 w-2/3" />
+      </div>
     </PageBody>
   );
 }
@@ -148,7 +152,7 @@ type NavigationItem = {
     | "/access"
     | "/password";
   label: string;
-  /** 移动端底部 Tab 栏用。桌面 underline 导航只有文字,不挂图标。 */
+  /** 移动端底部 Tab 栏与命令面板用。桌面导航只有文字,不挂图标。 */
   icon: typeof CounterClockwiseClockIcon;
   /** 省略即登录就看得见:读范围由仓库分配决定,不由权限格门控(ADR 0018)。 */
   permission?: PagePermission;
@@ -157,7 +161,7 @@ type NavigationItem = {
 
 /**
  * 顺序即导航顺序:评审记录打头——它就是首页(issue #194),账户项收尾。收尾的「修改
- * 密码」在桌面端走头像菜单,不占 underline 导航的位置。
+ * 密码」在桌面端走头像菜单,不占导航的位置。
  */
 const NAV: readonly NavigationItem[] = [
   { to: "/", label: "评审记录", icon: CounterClockwiseClockIcon },
@@ -170,7 +174,7 @@ const NAV: readonly NavigationItem[] = [
   { to: "/password", label: "修改密码", icon: LockClosedIcon },
 ];
 
-/** 桌面顶栏的 underline 导航:账户项不在其中。 */
+/** 桌面顶栏的导航:账户项不在其中。 */
 function primaryNav(session: PanelSession): readonly NavigationItem[] {
   return visibleNav(session).filter((item) => item.to !== "/password");
 }
@@ -236,9 +240,8 @@ function Shell() {
   return (
     <div className="flex h-dvh w-full min-w-0 max-w-full flex-col overflow-x-hidden bg-background">
       {/*
-        顶栏与移动端 Tab 栏都放进滚动容器里 sticky,而不是当作外面的兄弟节点:毛玻璃
-        要有东西可模糊,内容必须从它们底下滚过去。挂在滚动容器外面时,那层 blur 背后
-        永远只有页面底色,顶栏就是一块纯白平板。
+        顶栏与移动端 Tab 栏都放进滚动容器里 sticky,而不是当作外面的兄弟节点:它们是半透明的,
+        内容要从底下滚过去。
       */}
       {/*
         滚动条槽位常驻:内容短的页没有滚动条,切页或切 tab 时整块内容会横跳一个槽宽。
@@ -266,9 +269,7 @@ function Shell() {
 }
 
 /**
- * 双层毛玻璃顶栏。第一行是身份与全局动作,第二行是 underline 导航——两层分开,是
- * 因为导航项会随权限增减,把它和品牌挤在一行会让窄屏下的品牌位置跟着跳。
- * 移动端只保留第一行,导航交给底部 Tab 栏。
+ * 单行顶栏:品牌在左,一级导航居中,搜索与账户在右。页名就是导航的当前项。手机上导航交给底部 Tab 栏,左边那格写当前页名——品牌名在手机上不回答任何问题。
  */
 function TopBar({
   nav,
@@ -284,15 +285,13 @@ function TopBar({
   onLogout: () => Promise<void>;
 }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  // 阶段页不是一张并列的页,它是从评审记录点进去的一个阶段:面包屑因此与它页顶那个
-  // 返回一致,都指着评审记录——也就是首页(issue #189、#194)。
+  // 阶段页是从评审记录点进去的一个阶段,页名仍是评审记录(issue #189、#194)。
   const located = pathname.startsWith("/stages") ? "/" : pathname;
-  const current = nav.find((item) => item.to === "/" ? located === "/" : located.startsWith(item.to));
-  const deeper = useProductCrumbs(pathname);
+  const current = NAV.find((item) => (item.to === "/" ? located === "/" : located.startsWith(item.to)));
   /*
    * 顶栏实高写进 `--v8-top-chrome`(styles.css):钉在它之下的那些面(阶段详情的吸顶工具条,
    * issue #435)按这一格让位,不各写各的像素值。量而不是写死,是因为这个高度随断点、指针
-   * 类型与字体加载而变——桌面两层 88px,窄屏只剩品牌那一行。
+   * 类型与字体加载而变。
    */
   const bar = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -308,80 +307,52 @@ function TopBar({
     <header
       ref={bar}
       id="panel-top-bar"
-      className="sticky top-0 z-30 shrink-0 border-b border-chrome-line bg-chrome backdrop-blur-[30px]"
+      // 两侧各占 1fr,导航因此落在整条的正中,不随品牌与右侧动作的宽度左右漂。
+      className="sticky top-0 z-30 grid h-14 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-chrome-line bg-chrome px-4 backdrop-blur-[20px] max-sm:h-12 max-sm:grid-cols-[1fr_auto] sm:px-7"
     >
-      <div className="flex items-center justify-between gap-3 px-4 pt-[11px] pb-2 sm:px-7">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span className="flex size-[26px] shrink-0 items-center justify-center rounded-sm bg-[image:var(--v8-mark-gradient)] shadow-mark">
-            <Mark className="size-4 text-white" />
-          </span>
-          <span className="shrink-0 text-xl font-bold tracking-[-0.015em]">MultiReviewer</span>
-          {current === undefined ? null : (
-            <>
-              <span className="text-text-faint max-sm:hidden" aria-hidden>/</span>
-              <span className="truncate text-xl font-semibold max-sm:hidden">{current.label}</span>
-            </>
-          )}
-          {deeper.map((crumb) => (
-            <Fragment key={crumb}>
-              <span className="text-text-faint max-lg:hidden" aria-hidden>/</span>
-              <span className="max-w-[40ch] truncate text-xl font-semibold max-lg:hidden">{crumb}</span>
-            </Fragment>
-          ))}
-        </div>
-        <div className="flex shrink-0 items-center gap-3">
-          <button
-            ref={searchButtonRef}
-            type="button"
-            onClick={onSearch}
-            aria-label="搜索或跳转"
-            aria-keyshortcuts="Meta+K Control+K"
-            // `min-w-11` 是布局宽度不是命中面积:`sm` 以下这颗只剩放大镜图标、内边距为 0,
-            // 宽度只能由它给,去掉就塌成 14px 的图标宽。
-            className="flex min-w-11 items-center justify-center gap-[7px] rounded-md bg-fill px-0 py-1.5 text-md text-text-muted outline-none transition-colors pointer-coarse:min-h-11 hover:bg-fill/80 focus-visible:ring-2 focus-visible:ring-ring/40 sm:w-[300px] sm:justify-between sm:px-3"
-          >
-            <span className="flex items-center gap-[7px]">
-              <MagnifyingGlassIcon className="size-3.5" aria-hidden />
-              <span className="max-sm:hidden">搜索或跳转…</span>
-            </span>
-            <kbd className="font-mono text-xs text-text-disabled max-sm:hidden">⌘K</kbd>
-          </button>
-          <UserMenu session={session} onLogout={onLogout} />
-        </div>
+      <div className="flex min-w-0 items-center gap-2.5">
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-text">
+          <Mark className="size-4 text-white" />
+        </span>
+        <span className="truncate text-xl font-semibold tracking-[-0.01em] sm:hidden">
+          {current?.label ?? "MultiReviewer"}
+        </span>
+        <span className="truncate text-xl font-semibold tracking-[-0.01em] max-lg:hidden">MultiReviewer</span>
       </div>
-      {nav.length === 0 ? null : (
+      {nav.length === 0 ? (
+        <span className="max-sm:hidden" />
+      ) : (
         <nav
           aria-label="面板导航"
-          className="flex items-center gap-0.5 overflow-x-auto overscroll-x-contain px-5 max-sm:hidden"
+          className="flex min-w-0 items-center gap-0.5 overflow-x-auto overscroll-x-contain rounded-[9px] bg-fill p-[3px] max-sm:hidden"
         >
           {nav.map((item) => (
             <NavLink key={item.to} item={item} />
           ))}
         </nav>
       )}
+      <div className="flex shrink-0 items-center justify-end gap-1.5">
+        <button
+          ref={searchButtonRef}
+          type="button"
+          onClick={onSearch}
+          aria-label="搜索或跳转"
+          aria-keyshortcuts="Meta+K Control+K"
+          className="flex h-8 min-w-8 items-center justify-center gap-2 rounded-md px-2 text-text-secondary outline-none transition-colors hover:bg-fill hover:text-text focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:h-11 pointer-coarse:min-w-11"
+        >
+          <MagnifyingGlassIcon className="size-4" aria-hidden />
+          <kbd className="font-sans text-sm text-text-muted pointer-coarse:hidden max-lg:hidden">⌘K</kbd>
+        </button>
+        {/* 手机上账户动作都在 Tab 栏的「我的」里;还没有 Tab 栏的那一档(必须先改密)才留着。 */}
+        <div className={nav.length === 0 ? "" : "max-sm:hidden"}>
+          <UserMenu session={session} onLogout={onLogout} />
+        </div>
+      </div>
     </header>
   );
 }
 
-/**
- * 产品之下那两段面包屑:产品名与会话用途(DESIGN.md 2.4「面包屑层级按真实路由层级」)。
- * 读的是产品页与会话页那两份缓存键,不另开端点;还没读到的那一段先不画,不用占位符冒充。
- */
-function useProductCrumbs(pathname: string): string[] {
-  const matched = /^\/products\/(\d+)(?:\/sessions\/(\d+))?$/.exec(pathname);
-  const productId = matched === null ? undefined : Number(matched[1]);
-  const sessionId = matched?.[2] === undefined ? undefined : Number(matched[2]);
-  const product = useQuery(productDetailQuery(productId));
-  const session = useQuery(agentSessionQuery(sessionId));
-  const data = session.data?.session;
-  const sessionCrumb = data === undefined ? undefined : PURPOSE_LABEL[data.purpose];
-  return [product.data?.product.name, sessionCrumb].filter((crumb) => crumb !== undefined);
-}
-
-/**
- * underline 导航项。激活态是 3px 蓝色圆头指示条 + 字重提到 650,底部 padding 相应
- * 减去指示条的高度,所以激活与未激活的文字基线对齐,切换页面时文字不会上下跳。
- */
+/** 顶栏导航的一项。当前项是浮在灰轨上的白色滑块,与页内的分段控件同一种样子。 */
 function NavLink({ item }: { item: NavigationItem }) {
   const alert = useNavAlert(item);
   const pathname = useRouterState({ select: (state) => state.location.pathname });
@@ -391,26 +362,12 @@ function NavLink({ item }: { item: NavigationItem }) {
       to={item.to}
       activeOptions={{ exact: item.to === "/", includeSearch: false }}
       aria-current={stageUnderRecords ? "page" : undefined}
-      className="flex shrink-0 flex-col items-stretch justify-end outline-none pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring/40"
+      className="flex h-[30px] shrink-0 items-center gap-1.5 rounded-[7px] px-3 text-md whitespace-nowrap text-text-secondary outline-none transition-colors hover:text-text focus-visible:ring-2 focus-visible:ring-ring/40 aria-[current=page]:bg-surface aria-[current=page]:font-medium aria-[current=page]:text-text aria-[current=page]:shadow-control pointer-coarse:min-h-11 max-md:px-2"
     >
-      {({ isActive }) => {
-        const active = isActive || stageUnderRecords;
-        return (
-          <>
-            <span
-              className={`flex items-center gap-[7px] px-3 pt-[7px] whitespace-nowrap transition-colors ${
-                active ? "pb-[9px] font-bold text-text" : "pb-3 text-text-secondary hover:text-text"
-              }`}
-            >
-              {item.label}
-              {alert ? (
-                <span className="size-[7px] rounded-full bg-warning-icon" role="img" aria-label="模型服务需要处理" />
-              ) : null}
-            </span>
-            {active ? <span className="h-[3px] rounded-t-[3px] bg-primary mx-3" aria-hidden /> : null}
-          </>
-        );
-      }}
+      {item.label}
+      {alert ? (
+        <span className="size-1.5 rounded-full bg-warning-icon" role="img" aria-label="模型服务需要处理" />
+      ) : null}
     </Link>
   );
 }
@@ -434,9 +391,9 @@ function UserMenu({ session, onLogout }: { session: PanelSession; onLogout: () =
         <button
           type="button"
           aria-label={`账户 ${name}`}
-          className="flex size-[27px] shrink-0 items-center justify-center rounded-full outline-none pointer-coarse:size-11 focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex size-8 shrink-0 items-center justify-center rounded-full outline-none pointer-coarse:size-11 focus-visible:ring-2 focus-visible:ring-ring/40"
         >
-          <span className="flex size-[27px] items-center justify-center rounded-full bg-[image:var(--v8-avatar-gradient)] text-base font-medium text-white">
+          <span className="flex size-[26px] items-center justify-center rounded-full bg-text text-base font-medium text-white">
             {name.slice(0, 1).toUpperCase()}
           </span>
         </button>
@@ -481,7 +438,7 @@ function MobileTabBar({
   return (
     <nav
       aria-label="面板导航"
-      className="sticky bottom-0 z-30 flex shrink-0 items-stretch border-t border-chrome-line bg-[color:var(--v8-tabbar-bg)] px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-[30px] sm:hidden"
+      className="sticky bottom-0 z-30 flex shrink-0 items-stretch border-t border-chrome-line bg-[color:var(--v8-tabbar-bg)] px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-[20px] sm:hidden"
     >
       {tabs.map((item) => {
         const stageUnderRecords = item.to === "/" && pathname.startsWith("/stages");
@@ -494,7 +451,7 @@ function MobileTabBar({
             className="flex min-h-11 flex-1 flex-col items-center justify-center gap-[3px] py-[5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
           >
             {({ isActive }) => {
-              const tone = isActive || stageUnderRecords ? "text-primary" : "text-text-muted";
+              const tone = isActive || stageUnderRecords ? "text-text" : "text-text-muted";
               return (
                 <>
                   <item.icon className={`size-[21px] ${tone}`} aria-hidden />
@@ -511,7 +468,7 @@ function MobileTabBar({
             type="button"
             {...(inOverflow ? { "aria-current": "page" as const } : {})}
             className={`flex min-h-11 flex-1 flex-col items-center justify-center gap-[3px] py-[5px] outline-none focus-visible:ring-2 focus-visible:ring-ring/40 ${
-              inOverflow ? "text-primary" : "text-text-muted"
+              inOverflow ? "text-text" : "text-text-muted"
             }`}
           >
             <PersonIcon className="size-[21px]" aria-hidden />

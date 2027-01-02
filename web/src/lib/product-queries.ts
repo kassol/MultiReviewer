@@ -1,5 +1,5 @@
 /**
- * 产品页、会话页与顶栏面包屑共读的四份查询:产品列表、产品详情、产品下的会话列表、单个会话。
+ * 产品页与会话页共读的四份查询:产品列表、产品详情、产品下的会话列表、单个会话。
  *
  * 形状照 `lib/stage-queries.ts`:键与请求在一处给出,调用方 `useQuery(xxxQuery(...))`,要加
  * 观察者选项(轮询之类)就在调用点展开再补。四处各写一份时,键与请求任一侧写岔就是两份缓存、
@@ -39,9 +39,8 @@ export function productSessionsQuery(productId: number | undefined) {
 }
 
 /**
- * `GET /agent-sessions/{id}`。响应体由调用方给出:会话页读排队、图片能力与写下的 spec 那几格,
- * 面包屑只读 `session`——两处是同一个键、同一个请求,类型各断言各的。`sessionId` 为 undefined
- * 即不发(面包屑在非会话路由上)。
+ * `GET /agent-sessions/{id}`。响应体由调用方给出:会话页读排队、图片能力与写下的 spec 那几格。
+ * `sessionId` 为 undefined 即不发。
  */
 export function agentSessionQuery<T = { session: AgentSession }>(sessionId: number | undefined) {
   return {

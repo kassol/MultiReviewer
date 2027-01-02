@@ -275,7 +275,7 @@ export function ManageReposDialog({
 
           <Flex justify="end">
             <Dialog.Close>
-              <Button type="button" variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>
+              <Button type="button" variant="outline" color="gray" size={{ initial: "3", sm: "2" }}>
                 完成
               </Button>
             </Dialog.Close>

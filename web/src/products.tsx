@@ -36,6 +36,7 @@ import {
   type SessionBaseline,
 } from "@/components/repo-baseline-rows";
 import { Statement } from "@/components/statement";
+import { StatusBadge } from "@/components/status-badge";
 import { TAB_TRIGGER } from "@/components/tab-trigger";
 import { Button } from "@/components/theme-button";
 import { useDialogReturnFocus, visibleNavCurrentItem } from "@/components/use-dialog-return-focus";
@@ -292,9 +293,8 @@ export function ProductsPage({
             右端,不在左边单独悬一行。 */}
         <div className="flex min-w-0 items-start justify-between gap-3">
           <div className="flex min-w-0 flex-col gap-1">
-            {/* `lg` 以下这一份让位给页顶那一行:主区排在左栏三张卡之后,名字摆在这里要滚过
-                三张卡才读得到。 */}
-            <h2 className="min-w-0 break-all text-2xl font-bold tracking-[-0.015em] max-lg:hidden">
+            {/* `lg` 以下名字由页顶那颗产品选择器说。 */}
+            <h2 className="min-w-0 wrap-anywhere text-4xl font-semibold tracking-[-0.015em] max-lg:hidden">
               {selected.name}
             </h2>
             {/* 这个产品此刻的几件事实,一行读完:知识写了多少、tracker 上还开着几张票、其中几张
@@ -367,34 +367,18 @@ export function ProductsPage({
 
         <Tabs.Root value={location.tab} onValueChange={(next) => selectTab(next as ProductTab)}>
           {/* 与阶段详情、知识集弹窗同一套 tab 语法:3px 圆头指示条,底线通栏。 */}
-          <Tabs.List size="2" className="shadow-[inset_0_-1px_0_0_var(--v8-border-chrome)]">
+          <Tabs.List size="2" >
             <Tabs.Trigger value="knowledge" className={TAB_TRIGGER}>
               产品知识
               {knowledge.length === 0 ? null : (
-                <Badge
-                  color={location.tab === "knowledge" ? "blue" : "gray"}
-                  variant="soft"
-                  radius="full"
-                  size="1"
-                  className="ml-1.5 tabular-nums"
-                >
-                  {knowledge.length}
-                </Badge>
+                <span className="ml-1.5 font-normal tabular-nums text-text-muted">{knowledge.length}</span>
               )}
             </Tabs.Trigger>
             <Tabs.Trigger value="tracker" className={TAB_TRIGGER}>
               产品 tracker
               {/* 数的是开着的票,与 GitHub 的 Issues 计数同一口径:它说的是还剩多少活。 */}
               {openTicketCount === 0 ? null : (
-                <Badge
-                  color={location.tab === "tracker" ? "blue" : "gray"}
-                  variant="soft"
-                  radius="full"
-                  size="1"
-                  className="ml-1.5 tabular-nums"
-                >
-                  {openTicketCount}
-                </Badge>
+                <span className="ml-1.5 font-normal tabular-nums text-text-muted">{openTicketCount}</span>
               )}
             </Tabs.Trigger>
           </Tabs.List>
@@ -433,19 +417,6 @@ export function ProductsPage({
   return (
     <PageBody className="lg:pb-4">
       <h1 className="sr-only">产品</h1>
-      {/*
-        当前产品名。`lg` 起顶栏面包屑与概览卡都说着它,这一行只在 `lg` 以下画:那一档面包屑
-        收起、主区又排在左栏三张卡之后,人在 390px 上看不出自己正在哪个产品里。
-      */}
-      {productsQuery.isPending ? (
-        <p aria-hidden className="text-2xl font-bold tracking-[-0.015em] lg:hidden">
-          <Skeleton>产品名</Skeleton>
-        </p>
-      ) : selected === undefined ? null : (
-        <h2 className="min-w-0 break-all text-2xl font-bold tracking-[-0.015em] lg:hidden">
-          {selected.name}
-        </h2>
-      )}
       <FeedbackCallout feedback={feedback} />
       {loadError === null ? null : (
         <Callout.Root role="alert" color="red" size="1">
@@ -460,14 +431,14 @@ export function ProductsPage({
         左栏与会话页是同一个组件、同一个位置(spec #349)。产品页整页在 `#panel-main-scroll`
         里滚,左栏因此 sticky 在顶栏之下自己滚:跳到会话页时它停在同一处,不跟着主区走。
         `lg` 以下左栏让出自己的盒子,它那三张卡与这一列主区同为这个 flex 容器的直接子项,靠
-        `max-lg:order-*` 排成 产品列表 → 会话 → 仓库 → 概览 + 产品知识(issue #383)。
+        `max-lg:order-*` 排成 产品选择器 → 会话 → 概览 + 产品知识 → 仓库(issue #383)。
         左栏最大高度 = 视口 − 顶栏 − `PageBody` 的顶部留白 `pt-6`(24px)− 底部留白:左栏还没
         吸顶时从顶栏下 24px 起,这样它的底边落在视口底边之上 16px,与会话页左栏的底边同一处,
         两页来回跳时左栏不再一长一短;吸顶之后底边再高出 24px,滚到最底也不会被这一行的底边
         顶进顶栏底下(issue #444)。这一页在 `lg` 起把底部留白收到 `pb-4`(16px),改留白要连
         这里的 40px 一起改。
       */}
-      <div className="flex min-w-0 flex-col gap-3 lg:flex-row lg:gap-[18px]">
+      <div className="flex min-w-0 flex-col gap-3 lg:flex-row lg:gap-6">
         <ProductRail
           {...(productId === undefined ? {} : { productId })}
           canWrite={canWrite}
@@ -479,7 +450,7 @@ export function ProductsPage({
         />
         <div
           className={cn(
-            "flex min-w-0 flex-1 flex-col gap-3 max-lg:order-4",
+            "flex min-w-0 flex-1 flex-col gap-3 max-lg:order-3",
             isSettling(sessionsQuery) && "max-lg:hidden",
           )}
         >
@@ -635,11 +606,11 @@ function SurveyDialog({
           <FeedbackCallout feedback={error === null ? null : { text: error.message, error: true }} />
           <Flex gap="3" justify="end" direction={{ initial: "column-reverse", sm: "row" }}>
             <Dialog.Close>
-              <Button type="button" variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>
+              <Button type="button" variant="outline" color="gray" size={{ initial: "3", sm: "2" }}>
                 取消
               </Button>
             </Dialog.Close>
-            <Button type="submit" variant="solid" size={{ initial: "4", sm: "2" }} disabled={busy}>
+            <Button type="submit" variant="solid" size={{ initial: "3", sm: "2" }} disabled={busy}>
               {busy ? "开场中…" : "开始梳理"}
             </Button>
           </Flex>
@@ -686,9 +657,9 @@ function Annotations({ entry }: { entry: ProductKnowledge }) {
 }
 
 /**
- * 区块小标题:标题加条数,三段共用一份。段内锚点跳的就是它,顶栏是 sticky 的两行毛玻璃,
- * `block: "start"` 会把它贴到视口 y=0 钻进底下,因此让开顶栏实高 `--v8-top-chrome`——`sm` 以下
- * 顶栏只剩一行,写死 88px 会多让出一截空白(issue #442)。
+ * 区块小标题:标题加条数,三段共用一份。段内锚点跳的就是它,顶栏是 sticky 的,
+ * `block: "start"` 会把它贴到视口 y=0 钻进底下,因此让开顶栏实高 `--v8-top-chrome`
+ * (issue #442)。
  */
 function SectionHeading({ id, title, count }: { id: string; title: string; count: number }) {
   return (
@@ -982,9 +953,7 @@ function KnowledgeSection({
                       <div className="flex min-w-0 flex-col items-start gap-1.5">
                         <span className={nameClass}>{entry.name}</span>
                         {entry.supersededBy === null ? (
-                          <Badge color="green" variant="soft" size="1">
-                            生效
-                          </Badge>
+                          <StatusBadge tone="success">生效</StatusBadge>
                         ) : (
                           <Badge color="amber" variant="soft" size="1">
                             被条目 {entry.supersededBy} 取代

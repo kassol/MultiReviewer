@@ -177,7 +177,7 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
               type="button"
               variant="outline"
               color="gray"
-              size={{ initial: "4", sm: "1" }}
+              size={{ initial: "3", sm: "1" }}
               disabled={settings.isFetching}
               onClick={() => void settings.refetch()}
             >
@@ -199,22 +199,19 @@ export function SettingsPage({ canWrite }: { canWrite: boolean }) {
 }
 
 /**
- * 模型那一段读取中的占位:已选模型一行一块(`sm` 起两列)、两栏选择器、辅助模型。选择器在
- * `sm` 起定高 380px;以下随目录长短堆叠,总在一屏以上,按一屏占位,下面几段从视口外开始。
+ * 模型那一段读取中的占位:已选模型一行一块、可选清单。清单在
+ * `sm` 起定高;以下随目录长短堆叠,总在一屏以上,按一屏占位,下面几段从视口外开始。
  */
 function ModelSectionSkeleton({ models }: { models: number }) {
   return (
     <div className="flex flex-col gap-4" aria-hidden>
-      <Card size="2" className="flex flex-col gap-3">
-        <Skeleton className="h-6 w-24" />
-        <div className="grid gap-2 sm:grid-cols-2">
-          {Array.from({ length: models }, (_, index) => (
-            <Skeleton key={index} className="h-[98px]" />
-          ))}
-        </div>
-      </Card>
-      <Skeleton className="h-dvh sm:h-[380px]" />
-      <Skeleton className="h-[206px]" />
+      <div className="flex flex-col gap-5 rounded-lg border border-card-line bg-surface px-5 py-4">
+        <Skeleton className="h-5 w-24" />
+        {Array.from({ length: models }, (_, index) => <Skeleton key={index} className="h-9" />)}
+      </div>
+      <div className="h-dvh rounded-lg border border-card-line bg-surface px-5 py-4 sm:h-[432px]">
+        <Skeleton className="h-8 w-72 max-w-full" />
+      </div>
     </div>
   );
 }
@@ -225,12 +222,12 @@ function ReadOnlySettings({ settings }: { settings: Settings }) {
     <div className="grid gap-5 md:grid-cols-2">
       <Card size="2" className="flex flex-col gap-3">
         <div>
-          <h2 className="text-2xl font-bold tracking-[-0.015em]">模型</h2>
+          <h2 className="text-xl font-semibold">模型</h2>
           <p className="mt-0.5 text-text-muted">所有未设置覆盖的仓库使用这组模型。</p>
         </div>
         <div className="space-y-1.5">
           {settings.reviewers.map((reviewer) => (
-            <div key={modelIdentity(reviewer)} className="break-all font-mono text-xs">
+            <div key={modelIdentity(reviewer)} className="wrap-anywhere text-base">
               {modelIdentity(reviewer)}
             </div>
           ))}
@@ -245,11 +242,11 @@ function ReadOnlySettings({ settings }: { settings: Settings }) {
               </span>
             ) : (
               <>
-                <span className="break-all font-mono text-xs">
+                <span className="wrap-anywhere text-base">
                   {modelIdentity(settings.auxiliaryModel)}
                 </span>
                 {settings.auxiliaryModel.thinkingLevel === undefined ? null : (
-                  <span className="ml-1.5 text-xs text-text-muted">
+                  <span className="ml-1.5 text-sm text-text-muted">
                     思考 {THINKING_LEVEL_LABEL[settings.auxiliaryModel.thinkingLevel]}
                   </span>
                 )}
@@ -260,7 +257,7 @@ function ReadOnlySettings({ settings }: { settings: Settings }) {
       </Card>
       <Card size="2" className="flex flex-col gap-3">
         <div>
-          <h2 className="text-2xl font-bold tracking-[-0.015em]">运行上限与报告等级</h2>
+          <h2 className="text-xl font-semibold">运行上限与报告等级</h2>
           <p className="mt-0.5 text-text-muted">每轮审查如何拆分改动、同时跑几批、每批每模型最多取证几次、报到哪一档。</p>
         </div>
         <div className="space-y-2">
@@ -270,7 +267,7 @@ function ReadOnlySettings({ settings }: { settings: Settings }) {
               <span className="font-mono text-lg font-semibold tabular-nums">
                 {settings[limit.field] ?? settings.defaults[limit.field]}
                 {settings[limit.field] === null ? (
-                  <span className="ml-1.5 font-sans text-xs font-normal text-text-muted">系统默认</span>
+                  <span className="ml-1.5 font-sans text-sm font-normal text-text-muted">系统默认</span>
                 ) : null}
               </span>
             </div>
@@ -280,7 +277,7 @@ function ReadOnlySettings({ settings }: { settings: Settings }) {
             <span className="text-lg font-semibold">
               {MIN_REPORT_SEVERITY_LABEL[settings.minReportSeverity ?? settings.defaults.minReportSeverity]}
               {settings.minReportSeverity === null ? (
-                <span className="ml-1.5 text-xs font-normal text-text-muted">系统默认</span>
+                <span className="ml-1.5 text-sm font-normal text-text-muted">系统默认</span>
               ) : null}
             </span>
           </div>
@@ -376,7 +373,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
 
   return (
     <form
-      className="flex flex-col gap-6"
+      className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
         setFeedback(null);
@@ -403,10 +400,16 @@ function SettingsForm({ settings }: { settings: Settings }) {
           onChange={(next) => edit({ models: next })}
           onValidityChange={setModelValidity}
         />
-        {/* 辅助模型与模型组合同一段(issue #303):共用同一份候选投影与档位规则。 */}
-        <div className="overflow-hidden rounded-lg border border-card-line bg-surface shadow-card">
+      </section>
+      )}
+
+      {/* 三段小设置在宽屏上排两列:各自只有一两个控件,整行宽的卡里大半是空的。 */}
+      <div className="grid gap-4 lg:grid-cols-2 lg:items-start">
+      <div className="flex min-w-0 flex-col gap-4">
+        {/* 辅助模型与模型组合共用同一份候选投影与档位规则(issue #303)。 */}
+        <div className="overflow-hidden rounded-lg border border-card-line bg-surface">
           <div className="flex items-center gap-1.5 px-5 py-3.5">
-            <h2 className="text-base font-semibold">辅助模型</h2>
+            <h2 className="text-xl font-semibold">辅助模型</h2>
             <HelpTooltip
               label="辅助模型说明"
               content="Reviewer 之外的全部 agent 工作用它：合并 agent、基点探索、知识整理、处置反哺与人工提议。留空即用模型组合的第一个；仓库可以在自己的配置里替换它。"
@@ -419,17 +422,50 @@ function SettingsForm({ settings }: { settings: Settings }) {
               emptyLabel={followFirstReviewer(draft.models)}
               onChange={(next) => edit({ auxiliary: next })}
             />
-            <p className="mt-3 text-xs text-text-muted">
+            <p className="mt-3 text-sm text-text-muted">
               留空即{followFirstReviewer(draft.models)}；改了之后下一轮 Review Run 与下一次知识任务生效。
             </p>
           </div>
         </div>
+      <section className="overflow-hidden rounded-lg border border-card-line bg-surface">
+        {/* 分隔线画在标题这一格:下面那格收在 `max-w-sm` 里,线画在它上面就只到半张卡。 */}
+        <div className="flex items-center gap-1.5 border-b border-card-line px-5 py-3.5">
+          <h2 className="text-xl font-semibold">报告等级</h2>
+          <HelpTooltip
+            label="最低报告等级说明"
+            content="低于它的 Finding 不发出。它只管新报的问题：未处置的历史 Finding 照旧注入并复核，等级再低也一样。改了之后下一轮审查生效，已开跑的轮次沿用开跑时的值。"
+          />
+        </div>
+        <div className="flex max-w-sm flex-col gap-1.5 px-5 py-4">
+          <Text as="label" htmlFor="min-report-severity" size="2" weight="medium">
+            报出的最低等级
+          </Text>
+          <Select.Root
+            value={draft.severity}
+            onValueChange={(next) => edit({ severity: next as Draft["severity"] })}
+          >
+            <Select.Trigger id="min-report-severity" className="w-full sm:w-auto" />
+            <Select.Content>
+              <Select.Item value={FOLLOW_DEFAULT}>
+                系统默认（{baseline.defaults.minReportSeverity}）
+              </Select.Item>
+              {(["P0", "P1", "P2"] as const).map((severity) => (
+                <Select.Item key={severity} value={severity}>
+                  {MIN_REPORT_SEVERITY_LABEL[severity]}
+                </Select.Item>
+              ))}
+            </Select.Content>
+          </Select.Root>
+          <p className="text-sm text-text-muted">
+            低于它的 Finding 不发出；只管新报，未处置历史照旧复核；下一轮生效。
+          </p>
+        </div>
       </section>
-      )}
+      </div>
 
-      <section className="overflow-hidden rounded-lg border border-card-line bg-surface shadow-card">
+      <section className="overflow-hidden rounded-lg border border-card-line bg-surface">
         <div className="flex items-center gap-1.5 px-5 py-3.5">
-          <h2 className="text-2xl font-bold tracking-[-0.015em]">运行上限</h2>
+          <h2 className="text-xl font-semibold">运行上限</h2>
           <HelpTooltip
             label="运行上限说明"
             content="每轮审查如何拆分改动、同时跑几批、每批每模型最多取证几次。留空即跟随系统默认，改了之后下一轮审查生效。"
@@ -464,7 +500,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
                     type="button"
                     variant="outline"
                     color="gray"
-                    size={{ initial: "4", sm: "2" }}
+                    size={{ initial: "3", sm: "2" }}
                     disabled={draft.limits[field].trim() === ""}
                     onClick={() => {
                       setInvalidLimits((current) => current.filter((entry) => entry !== field));
@@ -485,59 +521,26 @@ function SettingsForm({ settings }: { settings: Settings }) {
         </div>
       </section>
 
-      <section className="overflow-hidden rounded-lg border border-card-line bg-surface shadow-card">
-        {/* 分隔线画在标题这一格:下面那格收在 `max-w-sm` 里,线画在它上面就只到半张卡。 */}
-        <div className="flex items-center gap-1.5 border-b border-card-line px-5 py-3.5">
-          <h2 className="text-2xl font-bold tracking-[-0.015em]">报告等级</h2>
-          <HelpTooltip
-            label="最低报告等级说明"
-            content="低于它的 Finding 不发出。它只管新报的问题：未处置的历史 Finding 照旧注入并复核，等级再低也一样。改了之后下一轮审查生效，已开跑的轮次沿用开跑时的值。"
-          />
-        </div>
-        <div className="flex max-w-sm flex-col gap-1.5 px-5 py-4">
-          <Text as="label" htmlFor="min-report-severity" size="2" weight="medium">
-            报出的最低等级
-          </Text>
-          <Select.Root
-            value={draft.severity}
-            onValueChange={(next) => edit({ severity: next as Draft["severity"] })}
-          >
-            <Select.Trigger id="min-report-severity" className="w-full sm:w-auto" />
-            <Select.Content>
-              <Select.Item value={FOLLOW_DEFAULT}>
-                系统默认（{baseline.defaults.minReportSeverity}）
-              </Select.Item>
-              {(["P0", "P1", "P2"] as const).map((severity) => (
-                <Select.Item key={severity} value={severity}>
-                  {MIN_REPORT_SEVERITY_LABEL[severity]}
-                </Select.Item>
-              ))}
-            </Select.Content>
-          </Select.Root>
-          <p className="text-xs text-text-muted">
-            低于它的 Finding 不发出；只管新报，未处置历史照旧复核；下一轮生效。
-          </p>
-        </div>
-      </section>
+      </div>
 
       {/*
-        动作条固定在页面底部:整页只有这一处保存,脏状态与失败原因都落在这里。
+        整页只有这一处保存,脏状态与失败原因都落在这里。有改动或有结果要说时才钉在视口底部,平时
+        排在表单末尾,不挡内容。
         它与移动端 Tab 栏同在 `#panel-main-scroll` 里 sticky,`bottom-0` 会让它正好停在
         Tab 栏底下;`--v8-bottom-chrome` 把它顶到 Tab 栏之上,不用再跟 z 轴较劲。
       */}
-      <div className="sticky bottom-[var(--v8-bottom-chrome)] z-10 -mx-1 px-1 pb-1">
+      <div className={cn("z-10 pb-2", (dirty || feedback !== null) && "sticky bottom-[var(--v8-bottom-chrome)]")}>
         <div
           ref={actionBar}
           tabIndex={-1}
           role="group"
           aria-label="保存审查策略"
-          className="flex flex-wrap items-center gap-3 rounded-lg border border-card-line bg-surface px-5 py-3 shadow-card outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-card-line bg-surface px-5 py-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           <Button
             type="submit"
             variant="solid"
-            size={{ initial: "4", sm: "2" }}
-            className="shadow-accent"
+            size={{ initial: "3", sm: "2" }}
             disabled={save.isPending || !dirty || modelsBlocked}
           >
             {save.isPending ? "保存中…" : "保存"}
@@ -546,7 +549,7 @@ function SettingsForm({ settings }: { settings: Settings }) {
             type="button"
             variant="outline"
             color="gray"
-            size={{ initial: "4", sm: "2" }}
+            size={{ initial: "3", sm: "2" }}
             disabled={save.isPending || !dirty}
             onClick={() => {
               holdFocus();

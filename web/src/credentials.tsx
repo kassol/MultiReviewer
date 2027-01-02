@@ -4,7 +4,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useBlocker, useLocation, useNavigate } from "@tanstack/react-router";
-import { ArrowLeftIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, Cross2Icon, CrossCircledIcon, ExclamationTriangleIcon, InfoCircledIcon, MagnifyingGlassIcon, MinusCircledIcon, ReloadIcon, TrashIcon } from "@radix-ui/react-icons";
+import { ArrowLeftIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, Cross2Icon, CrossCircledIcon, ExclamationTriangleIcon, InfoCircledIcon, MagnifyingGlassIcon, PlusIcon, ReloadIcon, TrashIcon } from "@radix-ui/react-icons";
 import { Badge, Callout, Checkbox, Dialog, Flex, IconButton, SegmentedControl, Select, Skeleton, TabNav, Text, TextField, Tooltip } from "@radix-ui/themes";
 import { Collapsible } from "radix-ui";
 import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
@@ -22,6 +22,7 @@ import {
   MasterListItemText,
 } from "@/components/master-list-item";
 import { ModelSpecDialog } from "@/components/model-spec-dialog";
+import { RailSection } from "@/components/rail-section";
 import { StatusBadge, type StatusTone } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { useDialogReturnFocus, visibleNavCurrentItem } from "@/components/use-dialog-return-focus";
@@ -31,6 +32,8 @@ import { localMinute } from "@/lib/time";
 
 import { api, errorText, fetchJson, send } from "./api.ts";
 import {
+  compactTokens,
+  modelTraits,
   SOURCE_LABEL,
   useModelServices,
   type ModelCredentialState,
@@ -223,7 +226,7 @@ function CardHeader({
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-3.5 pb-[11px] sm:px-5">
       {/* 标题一组吃掉余宽:计数与动作一起靠右,三样东西不再被 justify-between 摊成左中右。 */}
       <div className="mr-auto flex min-w-0 items-center gap-1.5">
-        <h3 id={id} className="min-w-0 text-2xl font-bold tracking-[-0.015em]">{title}</h3>
+        <h3 id={id} className="min-w-0 text-xl font-semibold">{title}</h3>
         {help}
       </div>
       {meta === undefined ? null : <span className="shrink-0 text-base text-text-muted">{meta}</span>}
@@ -315,33 +318,13 @@ function SourceBadge({ children }: { children: ReactNode }) {
   );
 }
 
-const SERVICE_STATUS_TONE = {
-  success: { dot: "bg-success", text: "text-success" },
-  disabled: { dot: "bg-neutral-dot", text: "text-text-disabled" },
-  error: { dot: "bg-danger", text: "text-danger" },
-} as const;
-
-/**
- * 服务列表行的状态。判据不变(能不能跑 → 是不是名字冲突),只把徽章换成设计稿的圆点
- * 加文字:264px 的侧栏里,一枚实心徽章会把服务名挤到只剩两个字。
- */
-function serviceStatus(service: ModelService): {
-  label: string;
-  tone: keyof typeof SERVICE_STATUS_TONE;
-} {
-  if (service.runCapability.runnable) return { label: "正常", tone: "success" };
-  if (service.providerState === "name-conflict") return { label: "已停用", tone: "disabled" };
-  return { label: "需处理", tone: "error" };
-}
-
+/** 服务列表行的状态:能不能跑 → 是不是名字冲突。 */
 function ServiceStatus({ service }: { service: ModelService }) {
-  const status = serviceStatus(service);
-  const style = SERVICE_STATUS_TONE[status.tone];
-  return (
-    <span className={cn("flex shrink-0 items-center gap-1.5 text-sm font-semibold", style.text)}>
-      <span aria-hidden className={cn("size-[7px] rounded-full", style.dot)} />
-      {status.label}
-    </span>
+  if (service.runCapability.runnable) return <StatusBadge tone="success">正常</StatusBadge>;
+  return service.providerState === "name-conflict" ? (
+    <StatusBadge tone="neutral">已停用</StatusBadge>
+  ) : (
+    <StatusBadge tone="error">需处理</StatusBadge>
   );
 }
 
@@ -375,7 +358,7 @@ function StepRail({ current }: { current: number }) {
                 className={cn(
                   "flex size-[22px] shrink-0 items-center justify-center rounded-full text-sm font-bold",
                   done && "bg-success-tint text-success",
-                  active && "bg-primary text-white shadow-accent",
+                  active && "bg-primary text-white",
                   !done && !active && "bg-fill text-text-muted",
                 )}
               >
@@ -423,7 +406,7 @@ function SetupExpired({ children }: { children: ReactNode }) {
   return (
     <SetupBody>
       <CardShell className="gap-1.5 px-4 py-4 sm:px-5">
-        <h2 className="text-2xl font-bold tracking-[-0.015em]">配置已过期</h2>
+        <h2 className="text-xl font-semibold">配置已过期</h2>
         <p className="text-text-secondary">
           刷新或直接打开此地址不会恢复凭据和目录结果，请重新配置模型服务。
         </p>
@@ -434,10 +417,11 @@ function SetupExpired({ children }: { children: ReactNode }) {
 }
 
 /** 主从栅格。264px 定宽侧栏 + 自适应详情,窄屏改单列各占满宽。 */
-const MASTER_DETAIL_COLUMNS = "lg:grid-cols-[264px_minmax(0,1fr)] lg:items-start lg:gap-[18px]";
+const MASTER_DETAIL_COLUMNS = "lg:grid-cols-[256px_minmax(0,1fr)] lg:items-start lg:gap-6";
 
-/** 模型行三列:模型、运行规格、状态。列宽只在 xl 起生效,更窄时行内纵向堆叠。 */
-const MODEL_ROW_COLUMNS = "xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.35fr)_110px]";
+/** 模型行的列。列宽只在 xl 起生效:更窄时扣掉左栏,模型名只剩几十像素,规格改写在名字下面。 */
+const MODEL_ROW_COLUMNS =
+  "xl:grid-cols-[1.25rem_minmax(0,1fr)_5.5rem_3.5rem_4.5rem_4.5rem_5rem_4.5rem] xl:items-center xl:gap-x-4";
 
 type BuiltinSetupCandidate = {
   kind: "builtin";
@@ -638,16 +622,20 @@ export function ModelServiceSetupLayout() {
           // 模态自己不留内边距:头、体、脚三段各自铺满 720px 宽,页脚才能像设计稿那样通栏。
           className="flex min-h-0 flex-col overflow-hidden rounded-2xl p-0 shadow-modal sm:rounded-3xl"
           aria-busy={phase !== null}
+          // 焦点落在弹窗本身:落到关闭键上会先亮一圈焦点环,人还没看标题就先看见「关闭」。
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            (event.currentTarget as HTMLElement).focus();
+          }}
           onEscapeKeyDown={(event) => { if (dirty || phase !== null) event.preventDefault(); }}
           onClickCapture={confirmationFocus.captureBubblingLink}
         >
           <div className="flex shrink-0 flex-col gap-4 border-b border-overlay-line px-5 pt-6 pb-[18px] sm:px-7">
             <div className="flex items-start justify-between gap-3">
               <div className="flex min-w-0 flex-col gap-0.5">
-                <Dialog.Title size="6" mb="0" className="font-extrabold tracking-[-0.02em]">配置模型服务</Dialog.Title>
+                <Dialog.Title size="6" mb="0" className="font-semibold tracking-[-0.01em]">配置模型服务</Dialog.Title>
                 <Dialog.Description size="2" color="gray">未提交内容只保留在当前页面。</Dialog.Description>
               </div>
-              <Tooltip content="关闭配置模型服务">
                 <Dialog.Close>
                   <IconButton
                     id="model-service-setup-close"
@@ -662,7 +650,6 @@ export function ModelServiceSetupLayout() {
                     <Cross2Icon aria-hidden />
                   </IconButton>
                 </Dialog.Close>
-              </Tooltip>
             </div>
             <StepRail current={currentStep} />
           </div>
@@ -679,7 +666,7 @@ export function ModelServiceSetupLayout() {
         title="丢弃未保存的配置？"
         titleSize="6"
         titleMb="2"
-        titleClassName="font-extrabold tracking-[-0.02em]"
+        titleClassName="font-semibold tracking-[-0.01em]"
         description="关闭会丢弃当前页面中的凭据、目录结果和验证模型。"
         direction={{ initial: "column-reverse", sm: "row" }}
         cancelLabel="继续配置"
@@ -696,7 +683,7 @@ export function ModelServiceSetupLayout() {
         title={phase === null ? "丢弃未保存的配置？" : "模型服务操作仍在进行"}
         titleSize="6"
         titleMb="2"
-        titleClassName="font-extrabold tracking-[-0.02em]"
+        titleClassName="font-semibold tracking-[-0.01em]"
         description={
           phase === null
             ? "离开会丢弃当前页面中的凭据、目录结果和验证模型。"
@@ -739,7 +726,7 @@ export function ModelServiceSourcePage({ canWriteCustom }: { canWriteCustom: boo
     <>
       <SetupBody aria-busy={providers.isPending}>
         <div className="flex flex-col gap-0.5">
-          <h2 className="text-2xl font-bold tracking-[-0.015em]">选择模型服务来源</h2>
+          <h2 className="text-xl font-semibold">选择模型服务来源</h2>
           <p className="text-text-secondary">搜索内置 provider，或配置自定义调用地址。</p>
         </div>
         <TextField.Root
@@ -779,7 +766,7 @@ export function ModelServiceSourcePage({ canWriteCustom }: { canWriteCustom: boo
                 color="gray"
                 radius="none"
                 size="3"
-                className="h-auto w-full justify-start gap-3 px-4 py-[11px] text-left"
+                className="m-0 h-auto w-full justify-start gap-3 px-4 py-2.5 text-left"
                 disabled={provider.conflict}
                 onClick={() => {
                   setCandidate({
@@ -811,7 +798,7 @@ export function ModelServiceSourcePage({ canWriteCustom }: { canWriteCustom: boo
       </SetupBody>
       <SetupFooter>
         {canWriteCustom ? (
-          <Button asChild variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>
+          <Button asChild variant="outline" color="gray" size={{ initial: "3", sm: "2" }}>
             <Link to="/credentials/add/custom/discover" search={true}>添加自定义 provider</Link>
           </Button>
         ) : null}
@@ -877,7 +864,7 @@ export function BuiltinServiceDiscoverPage({ provider }: { provider: string }) {
     >
       <SetupBody>
         <div className="flex flex-col gap-0.5">
-          <h2 className="text-2xl font-bold tracking-[-0.015em]">填写凭据并发现模型</h2>
+          <h2 className="text-xl font-semibold">填写凭据并发现模型</h2>
           <p className="font-mono text-base text-text-muted">{provider}</p>
         </div>
         <div className="flex flex-col gap-1.5">
@@ -923,10 +910,10 @@ export function BuiltinServiceDiscoverPage({ provider }: { provider: string }) {
         ) : null}
       </SetupBody>
       <SetupFooter note={phase === "discovering" ? "阶段 2/3：正在请求模型目录" : undefined}>
-        <Button asChild variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>
+        <Button asChild variant="outline" color="gray" size={{ initial: "3", sm: "2" }}>
           <Link to="/credentials/add" search={true}>返回选择来源</Link>
         </Button>
-        <Button type="submit" variant="solid" size={{ initial: "4", sm: "2" }} disabled={phase !== null || credential === "" || metadata.data === undefined}>
+        <Button type="submit" variant="solid" size={{ initial: "3", sm: "2" }} disabled={phase !== null || credential === "" || metadata.data === undefined}>
           {phase === "discovering" ? "正在发现模型…" : "发现模型"}
         </Button>
       </SetupFooter>
@@ -1034,7 +1021,7 @@ export function BuiltinServiceVerifyPage({ provider }: { provider: string }) {
   if (!ready) {
     return (
       <SetupExpired>
-        <Button asChild variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>
+        <Button asChild variant="outline" color="gray" size={{ initial: "3", sm: "2" }}>
           <Link to="/credentials/add/builtin/$provider/discover" params={{ provider }} search={true}>
             返回模型发现
           </Link>
@@ -1049,7 +1036,7 @@ export function BuiltinServiceVerifyPage({ provider }: { provider: string }) {
     <>
       <SetupBody>
         <div className="flex flex-col gap-0.5">
-          <h2 className="text-2xl font-bold tracking-[-0.015em]">选择验证模型</h2>
+          <h2 className="text-xl font-semibold">选择验证模型</h2>
           <p className="text-text-secondary">
             预览发现 <span className="font-mono tabular-nums">{activePreview.models.length}</span> 个模型；最终提交会重新发现并执行最小真实推理。
           </p>
@@ -1077,13 +1064,13 @@ export function BuiltinServiceVerifyPage({ provider }: { provider: string }) {
         )}
       </SetupBody>
       <SetupFooter note={phase === "committing" ? "阶段 3/3：重新发现目录并执行真实推理" : undefined}>
-        <Button asChild variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>
+        <Button asChild variant="outline" color="gray" size={{ initial: "3", sm: "2" }}>
           <Link to="/credentials/add/builtin/$provider/discover" params={{ provider }} search={true}>返回模型发现</Link>
         </Button>
         <Button
           type="button"
           variant="solid"
-          size={{ initial: "4", sm: "2" }}
+          size={{ initial: "3", sm: "2" }}
           disabled={phase !== null || activeCandidate.validationModel.trim() === ""}
           onClick={() => commit.mutate()}
         >
@@ -1195,10 +1182,10 @@ export function CustomServiceDiscoverPage({ provider }: { provider?: string }) {
     return (
       <SetupBody>
         <CardShell className="gap-1.5 px-4 py-4 sm:px-5">
-          <h2 className="text-2xl font-bold tracking-[-0.015em]">自定义模型服务不存在</h2>
+          <h2 className="text-xl font-semibold">自定义模型服务不存在</h2>
           <p className="text-text-secondary">此稳定地址对应的 provider 已删除或当前不可见。</p>
           <div className="pt-1.5">
-            <Button asChild variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>
+            <Button asChild variant="outline" color="gray" size={{ initial: "3", sm: "2" }}>
               <Link to="/credentials">返回模型服务</Link>
             </Button>
           </div>
@@ -1215,7 +1202,7 @@ export function CustomServiceDiscoverPage({ provider }: { provider?: string }) {
     >
       <SetupBody>
         <div className="flex flex-col gap-0.5">
-          <h2 className="text-2xl font-bold tracking-[-0.015em]">配置调用目标并发现模型</h2>
+          <h2 className="text-xl font-semibold">配置调用目标并发现模型</h2>
           <p className="text-text-secondary">发现阶段不需要验证模型；目录失败后仍可手填 model id 进入真实推理。</p>
         </div>
         <div className="grid gap-3.5 sm:grid-cols-2">
@@ -1320,11 +1307,11 @@ export function CustomServiceDiscoverPage({ provider }: { provider?: string }) {
         )}
       </SetupBody>
       <SetupFooter note={phase === "discovering" ? "阶段 2/3：正在请求模型目录" : undefined}>
-        <Button type="button" variant="outline" color="gray" size={{ initial: "4", sm: "2" }} onClick={requestClose}>返回</Button>
+        <Button type="button" variant="outline" color="gray" size={{ initial: "3", sm: "2" }} onClick={requestClose}>返回</Button>
         <Button
           type="submit"
           variant="solid"
-          size={{ initial: "4", sm: "2" }}
+          size={{ initial: "3", sm: "2" }}
           disabled={phase !== null || active.provider.trim() === "" || active.baseUrl.trim() === "" || active.credential === ""}
         >
           {phase === "discovering" ? "正在发现模型…" : "发现模型"}
@@ -1371,7 +1358,7 @@ export function CustomServiceVerifyPage({ provider }: { provider?: string }) {
   if (active === null) {
     return (
       <SetupExpired>
-        <Button asChild variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>
+        <Button asChild variant="outline" color="gray" size={{ initial: "3", sm: "2" }}>
           {provider === undefined
             ? <Link to="/credentials/add/custom/discover" search={true}>返回模型发现</Link>
             : <Link to="/credentials/add/custom/$provider/discover" params={{ provider }} search={true}>返回模型发现</Link>}
@@ -1384,7 +1371,7 @@ export function CustomServiceVerifyPage({ provider }: { provider?: string }) {
     <>
       <SetupBody>
         <div className="flex flex-col gap-0.5">
-          <h2 className="text-2xl font-bold tracking-[-0.015em]">选择或手填验证模型</h2>
+          <h2 className="text-xl font-semibold">选择或手填验证模型</h2>
           <p className="text-text-secondary">
             {active.preview === null
               ? `模型发现未完成：${active.discoveryError}`
@@ -1419,7 +1406,7 @@ export function CustomServiceVerifyPage({ provider }: { provider?: string }) {
         )}
       </SetupBody>
       <SetupFooter note={phase === "committing" ? "阶段 3/3：重新发现目录并执行真实推理" : undefined}>
-        <Button asChild variant="outline" color="gray" size={{ initial: "4", sm: "2" }}>
+        <Button asChild variant="outline" color="gray" size={{ initial: "3", sm: "2" }}>
           {provider === undefined
             ? <Link to="/credentials/add/custom/discover" search={true}>返回模型发现</Link>
             : <Link to="/credentials/add/custom/$provider/discover" params={{ provider }} search={true}>返回模型发现</Link>}
@@ -1427,7 +1414,7 @@ export function CustomServiceVerifyPage({ provider }: { provider?: string }) {
         <Button
           type="button"
           variant="solid"
-          size={{ initial: "4", sm: "2" }}
+          size={{ initial: "3", sm: "2" }}
           disabled={phase !== null || active.validationModel.trim() === ""}
           onClick={() => commit.mutate()}
         >
@@ -1669,7 +1656,7 @@ function CredentialControls({
             reverify.reset();
           }}
         />
-        <Button type="submit" variant="solid" size={{ initial: "4", sm: "2" }} disabled={reverify.isPending || validationModel.trim() === ""}>
+        <Button type="submit" variant="solid" size={{ initial: "3", sm: "2" }} disabled={reverify.isPending || validationModel.trim() === ""}>
           {reverify.isPending ? "正在验证…" : "重新验证"}
         </Button>
       </div>
@@ -1704,7 +1691,7 @@ function CredentialControls({
       title={`删除 ${target.provider} 的模型凭据？`}
       titleSize="6"
       titleMb="2"
-      titleClassName="break-words font-extrabold tracking-[-0.02em]"
+      titleClassName="break-words font-semibold tracking-[-0.01em]"
       description="模型目录会保留，但没有凭据时模型不能运行。若全局组合或仓库仍在引用这家 provider，服务会拒绝删除并列出位置。"
       direction={{ initial: "column-reverse", sm: "row" }}
       footerClassName="shrink-0"
@@ -1932,7 +1919,7 @@ function CustomServiceControls({
             }}
           >
             <div className="pr-9 pointer-coarse:pr-12">
-              <Dialog.Title size="6" mb="2" className="break-words font-extrabold tracking-[-0.02em]">迁移 {service.provider} 到新名称</Dialog.Title>
+              <Dialog.Title size="6" mb="2" className="break-words font-semibold tracking-[-0.01em]">迁移 {service.provider} 到新名称</Dialog.Title>
               <Dialog.Description size="2" color="gray">
                 服务、全局模型组合与全部仓库覆盖会在一个事务中改名。model id 与历史 Review Run 保持不变。
               </Dialog.Description>
@@ -1960,10 +1947,10 @@ function CustomServiceControls({
               </div>
             )}
             <Flex gap="3" justify="end" direction={{ initial: "column-reverse", sm: "row" }}>
-              <Dialog.Close><Button type="button" variant="outline" color="gray" size={{ initial: "4", sm: "2" }} disabled={renameService.isPending}>
+              <Dialog.Close><Button type="button" variant="outline" color="gray" size={{ initial: "3", sm: "2" }} disabled={renameService.isPending}>
                 取消
               </Button></Dialog.Close>
-              <Button type="submit" variant="solid" size={{ initial: "4", sm: "2" }} disabled={renameService.isPending || newProvider.trim() === ""}>
+              <Button type="submit" variant="solid" size={{ initial: "3", sm: "2" }} disabled={renameService.isPending || newProvider.trim() === ""}>
                 {renameService.isPending ? "正在迁移…" : "确认迁移"}
               </Button>
             </Flex>
@@ -1998,7 +1985,7 @@ function CustomServiceControls({
         title={`删除 ${service.provider}？`}
         titleSize="6"
         titleMb="2"
-        titleClassName="break-words font-extrabold tracking-[-0.02em]"
+        titleClassName="break-words font-semibold tracking-[-0.01em]"
         description="服务定义、加密凭据、当前目录与手动模型来源会在一个事务中删除；历史 Review Run 保留。仍被模型组合引用时不会删除。"
         direction={{ initial: "column-reverse", sm: "row" }}
         footerClassName="shrink-0"
@@ -2195,7 +2182,7 @@ function CatalogControls({
             autoComplete="off"
             onChange={(event) => setModel(event.target.value)}
           />
-          <Button type="submit" variant="solid" size={{ initial: "4", sm: "2" }} disabled={busy || !canValidate || model.trim() === ""}>
+          <Button type="submit" variant="solid" size={{ initial: "3", sm: "2" }} disabled={busy || !canValidate || model.trim() === ""}>
             {addSupplement.isPending ? "正在验证…" : "验证并添加"}
           </Button>
         </div>
@@ -2265,7 +2252,7 @@ function CatalogControls({
         title={`删除 ${deleting?.identity} 的手动来源？`}
         titleSize="6"
         titleMb="2"
-        titleClassName="break-words font-extrabold tracking-[-0.02em]"
+        titleClassName="break-words font-semibold tracking-[-0.01em]"
         description={
           deleting?.sources.includes("automatic")
             ? "自动发现来源仍会保留，该模型不会从清单中移除。"
@@ -2494,44 +2481,6 @@ function ModelsTable({
           </div>
         }
       />
-      {canWriteModels ? (
-        <CardSection className="flex flex-wrap items-center gap-2.5 py-2">
-          <Text as="label" size="2" className="flex min-h-9 items-center gap-2">
-            <Checkbox
-              size="2"
-              checked={allFilteredSelected ? true : someFilteredSelected ? "indeterminate" : false}
-              onCheckedChange={toggleAllFiltered}
-              aria-label="全选当前筛选结果"
-            />
-            <span>全选筛选结果</span>
-          </Text>
-          <span className="text-base text-text-muted" aria-live="polite">
-            已选 <span className="font-mono tabular-nums">{selectedIds.size}</span> 个
-          </span>
-          <div className="ml-auto flex flex-wrap gap-2.5">
-            <Button
-              type="button"
-              variant="outline"
-              color="gray"
-              size={{ initial: "3", sm: "1" }}
-              disabled={selectedIds.size === 0 || updateState.isPending}
-              onClick={() => updateState.mutate(true)}
-            >
-              启用所选
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              color="gray"
-              size={{ initial: "3", sm: "1" }}
-              disabled={selectedIds.size === 0 || updateState.isPending}
-              onClick={() => updateState.mutate(false)}
-            >
-              停用所选
-            </Button>
-          </div>
-        </CardSection>
-      ) : null}
       {feedback === null ? null : (
         <CardSection>
           <Callout.Root role="status" color="green" size="1">
@@ -2549,15 +2498,50 @@ function ModelsTable({
           {updateState.error.references.length === 0 ? null : <ReferenceBlockers references={updateState.error.references} />}
         </CardSection>
       )}
-      {/* 表头只在三列真正并排时出现:窄屏行内是纵向堆叠,一排列名对不上任何一列。
-          它在滚动区外面,清单滚动时它不动,不必吸顶。 */}
+      {/* 表头与批量操作共用一行:没选时是列名,选了就换成「已选 N 个」与两颗动作键,清单因此不会
+          上下跳。它在滚动区外面,清单滚动时它不动,不必吸顶。 */}
       <div className={cn(
-        "hidden gap-3 border-t border-line bg-sunken px-5 py-2 text-sm font-bold text-text-muted xl:grid",
+        "grid min-h-10 grid-cols-[1.25rem_minmax(0,1fr)] items-center gap-x-3 border-t border-line bg-sunken px-4 text-sm font-medium text-text-muted sm:px-5",
         MODEL_ROW_COLUMNS,
       )}>
-        <div>模型</div>
-        <div>运行规格</div>
-        <div>状态</div>
+        {canWriteModels ? (
+          <Checkbox
+            size="2"
+            checked={allFilteredSelected ? true : someFilteredSelected ? "indeterminate" : false}
+            onCheckedChange={toggleAllFiltered}
+            aria-label="全选当前筛选结果"
+          />
+        ) : <span />}
+        {selectedIds.size > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 py-1 xl:col-span-7">
+            <span className="mr-auto text-text" aria-live="polite">
+              已选 <span className="tabular-nums">{selectedIds.size}</span> 个
+            </span>
+            {([["启用", true], ["停用", false]] as const).map(([label, enabled]) => (
+              <Button
+                key={label}
+                type="button"
+                variant="outline"
+                color="gray"
+                size={{ initial: "3", sm: "1" }}
+                disabled={updateState.isPending}
+                onClick={() => updateState.mutate(enabled)}
+              >
+                {label}所选
+              </Button>
+            ))}
+          </div>
+        ) : (
+          <>
+            <span>模型</span>
+            <span className="max-xl:hidden">输入</span>
+            <span className="max-xl:hidden">推理</span>
+            <span className="text-right max-xl:hidden">上下文</span>
+            <span className="text-right max-xl:hidden">最大输出</span>
+            <span className="max-xl:hidden">状态</span>
+            <span className="sr-only">操作</span>
+          </>
+        )}
       </div>
       <div
         ref={scroller}
@@ -2570,53 +2554,13 @@ function ModelsTable({
             className="px-4 py-8 sm:px-5"
           />
         ) : visibleModels.map((model) => (
-          <article
+          <ModelRow
             key={model.identity}
-            className={cn(
-              "grid gap-3 border-t border-line px-4 py-3 first:border-t-0 sm:px-5 xl:items-start",
-              MODEL_ROW_COLUMNS,
-              !model.available && model.unavailableReason !== "model-disabled" && "bg-danger-tint",
-              model.unavailableReason === "model-disabled" && "bg-sunken",
-            )}
-          >
-            <div className="flex min-w-0 items-start gap-2">
-              {canWriteModels ? (
-                <Text
-                  as="label"
-                  size="2"
-                  className="mt-0.5 inline-flex min-h-8 min-w-8 shrink-0 cursor-pointer items-start justify-center pt-0.5"
-                >
-                  <Checkbox
-                    size="2"
-                    checked={selectedIds.has(model.identity)}
-                    onCheckedChange={() => toggleSelected(model.identity)}
-                    aria-label={`选择 ${model.identity}`}
-                  />
-                </Text>
-              ) : null}
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <p className={cn("break-words font-medium", model.unavailableReason === "model-disabled" && "text-text-secondary")}>
-                  {model.discovery.name ?? "未提供显示名"}
-                </p>
-                <p className="max-w-full wrap-anywhere font-mono text-base text-text-muted">
-                  {model.identity}
-                </p>
-                <p className="mt-1 flex flex-wrap items-center gap-1.5">
-                  <span className="sr-only">来源：</span>
-                  {model.sources.map((source) => (
-                    <SourceBadge key={source}>{SOURCE_LABEL[source]}</SourceBadge>
-                  ))}
-                </p>
-              </div>
-            </div>
-            <div className="min-w-0 max-xl:border-t max-xl:border-line max-xl:pt-2">
-              <ModelRuntimeFacts model={model} canWriteModels={canWriteModels} />
-              <ModelDiscoveryDifference model={model} />
-            </div>
-            <div className="min-w-0">
-              <ModelAvailability model={model} />
-            </div>
-          </article>
+            model={model}
+            selected={selectedIds.has(model.identity)}
+            canWriteModels={canWriteModels}
+            onToggle={toggleSelected}
+          />
         ))}
       </div>
       {pageCount > 1 ? (
@@ -2649,7 +2593,7 @@ function ModelsTable({
                 key={item}
                 type="button"
                 variant={item === currentPage ? "soft" : "ghost"}
-                color={item === currentPage ? "blue" : "gray"}
+                color="gray"
                 size={{ initial: "3", sm: "2" }}
                 className="m-0 min-w-8 px-2 font-mono tabular-nums"
                 aria-label={`第 ${item + 1} 页`}
@@ -2681,7 +2625,7 @@ function ModelsTable({
 function ModelDiscoveryDifference({ model }: { model: ModelServiceModel }) {
   if (!discoveryDiffersFromRuntime(model)) return null;
   return (
-    <Collapsible.Root className="group/discovery mt-2 text-base">
+    <Collapsible.Root className="group/discovery mt-1 text-sm">
       <Collapsible.Trigger asChild>
         <Button type="button" variant="ghost" color="gray" size={{ initial: "3", sm: "1" }}>
           <ChevronDownIcon className="transition-transform group-data-[state=open]/discovery:rotate-180" aria-hidden />
@@ -2704,30 +2648,77 @@ function ModelDiscoveryDifference({ model }: { model: ModelServiceModel }) {
   );
 }
 
-function ModelRuntimeFacts({ model, canWriteModels }: { model: ModelServiceModel; canWriteModels: boolean }) {
-  const sources = [...new Set(Object.values(model.runtime.sources).map(fieldSourceLabel))];
+/**
+ * 目录里的一行。主标题是 model id——人填配置、对日志认的都是它,显示名只在与 id 不同时跟在
+ * 后面。规格各占一列好上下比;`lg` 以下并成一行小字。
+ */
+function ModelRow({
+  model,
+  selected,
+  canWriteModels,
+  onToggle,
+}: {
+  model: ModelServiceModel;
+  selected: boolean;
+  canWriteModels: boolean;
+  onToggle: (identity: string) => void;
+}) {
+  const disabled = model.unavailableReason === "model-disabled";
+  const specSources = [...new Set(Object.values(model.runtime.sources).map(fieldSourceLabel))];
   const overridden = Object.keys(model.overrides).length;
+  const name = model.discovery.name;
+  const image = model.runtime.input.includes("image");
   return (
-    <div className="flex flex-col gap-1 text-base">
-      <p className="flex flex-wrap gap-x-3 gap-y-0.5">
-        <span>输入：{model.runtime.input.join(" / ")}</span>
-        <span>推理：{model.runtime.reasoning ? "声明推理" : "不声明推理"}</span>
-        <span>上下文：<span className="font-mono tabular-nums">{quantity(model.runtime.contextWindow)}</span></span>
-        <span>最大输出：<span className="font-mono tabular-nums">{quantity(model.runtime.maxOutput)}</span></span>
-      </p>
-      <p className="text-text-muted">规格来源：{sources.join(" / ")}</p>
-      <div className="mt-1 flex flex-wrap items-center gap-2">
-        <ModelSpecDialog model={model} canWrite={canWriteModels} />
-        {overridden === 0 ? null : <Badge size="1" color="blue" variant="soft">{overridden} 项手动覆盖</Badge>}
+    <article
+      className={cn(
+        "grid grid-cols-[1.25rem_minmax(0,1fr)_auto] items-start gap-x-3 border-t border-line px-4 py-2.5 first:border-t-0 sm:px-5",
+        MODEL_ROW_COLUMNS,
+        disabled ? "text-text-secondary" : "hover:bg-sunken",
+      )}
+    >
+      {canWriteModels ? (
+        <Checkbox
+          size="2"
+          className="max-xl:mt-0.5"
+          checked={selected}
+          onCheckedChange={() => onToggle(model.identity)}
+          aria-label={`选择 ${model.identity}`}
+        />
+      ) : <span />}
+      <div className="min-w-0">
+        <p className="wrap-anywhere text-md font-medium" title={model.identity}>{model.id}</p>
+        <p className="text-sm text-text-muted">
+          {name === null || name === model.id ? null : <>{name} · </>}
+          <span className="xl:hidden">{modelTraits(model.runtime)} · </span>
+          {/* 自动发现是常态,不逐行写;手动补录与迁移保留的才说。 */}
+          {model.sources.filter((source) => source !== "automatic").map((source) => `${SOURCE_LABEL[source]} · `)}
+          规格来自 {specSources.join(" / ")}
+          {overridden === 0 ? null : <span className="text-primary"> · {overridden} 项手动覆盖</span>}
+        </p>
+        <ModelDiscoveryDifference model={model} />
       </div>
-    </div>
+      <span className="text-base max-xl:hidden">{image ? "文本、图片" : "文本"}</span>
+      <span className={cn("text-base max-xl:hidden", model.runtime.reasoning ? "" : "text-text-muted")}>
+        {model.runtime.reasoning ? "支持" : "—"}
+      </span>
+      <span className="text-right text-base tabular-nums max-xl:hidden" title={quantity(model.runtime.contextWindow)}>
+        {compactTokens(model.runtime.contextWindow)}
+      </span>
+      <span className="text-right text-base tabular-nums max-xl:hidden" title={quantity(model.runtime.maxOutput)}>
+        {compactTokens(model.runtime.maxOutput)}
+      </span>
+      <div className="flex flex-col items-end gap-1 xl:contents">
+        <div className="min-w-0"><ModelAvailability model={model} /></div>
+        <div className="flex justify-self-end"><ModelSpecDialog model={model} canWrite={canWriteModels} /></div>
+      </div>
+    </article>
   );
 }
 
 function ModelAvailability({ model }: { model: ModelServiceModel }) {
   if (model.available) return <StatusBadge tone="success">可用</StatusBadge>;
   return model.unavailableReason === "model-disabled" ? (
-    <StatusBadge tone="neutral" icon={MinusCircledIcon}>已停用</StatusBadge>
+    <StatusBadge tone="neutral">已停用</StatusBadge>
   ) : (
     <div className="flex flex-col gap-1">
       <StatusBadge tone="error">不可用</StatusBadge>
@@ -2887,18 +2878,14 @@ function ServiceDetail({
       {/* 宽屏左栏选中行已写着服务名、类型与模型数,这里只留给读屏;窄屏左栏收起,
           详情页上没有别处说明看的是哪一家,标题照常显示。 */}
       <div className="flex min-w-0 flex-col gap-0.5 lg:sr-only">
-        <h2 className="min-w-0 text-3xl font-extrabold tracking-[-0.02em]">{service.name}</h2>
+        <h2 className="min-w-0 text-3xl font-semibold tracking-[-0.01em]">{service.name}</h2>
         <p className="text-base text-text-muted">
           {service.name === service.provider ? null : <><span className="font-mono">{service.provider}</span> · </>}
           {service.type === "custom" ? "自定义 provider" : "内置 provider"}
         </p>
       </div>
 
-      {/*
-        激活指示条:Radix 自己画的是通栏 2px,这里只在 data-active 上改成设计稿的 3px 圆头
-        并左右各缩 14px。限定在 data-active 是必须的——不限定的话 Tailwind 会给未激活项也
-        生成一个空的 ::before 盒子,把 tab 的高度顶开。
-      */}
+      {/* 指示条与 `TAB_TRIGGER` 同一形态;TabNav 认的是 data-active,因此另写一份。 */}
       <TabNav.Root
         size="2"
         aria-label="模型服务详情"
@@ -2920,19 +2907,11 @@ function ServiceDetail({
                 params={{ provider: service.provider }}
                 activeOptions={{ exact: true }}
                 aria-current={active ? "page" : undefined}
-                className="data-[active]:before:inset-x-3.5 data-[active]:before:h-[3px] data-[active]:before:rounded-t-[3px]"
+                className="data-[active]:before:inset-x-2 data-[active]:before:h-0.5 data-[active]:before:rounded-t-full"
               >
                 {label}
                 {candidate === "models" && service.models !== undefined ? (
-                  <Badge
-                    color={active ? "blue" : "gray"}
-                    variant="soft"
-                    radius="full"
-                    size="1"
-                    className="ml-1.5 tabular-nums"
-                  >
-                    {service.models.length}
-                  </Badge>
+                  <span className="ml-1.5 font-normal tabular-nums text-text-muted">{service.models.length}</span>
                 ) : null}
               </Link>
             </TabNav.Link>
@@ -3010,16 +2989,12 @@ function LoadingLayout({ detail }: { detail: boolean }) {
       aria-busy="true"
     >
       <span className="sr-only">正在加载模型服务</span>
-      <CardShell className={cn("gap-3 p-3", detail ? "hidden lg:flex" : "flex")}>
-        <Skeleton aria-hidden className="h-10 w-full" />
-        <Skeleton aria-hidden className="h-16 w-full" />
-        <Skeleton aria-hidden className="h-16 w-full" />
-        <Skeleton aria-hidden className="h-16 w-full" />
-      </CardShell>
+      <div className={cn("flex-col gap-4 px-3 py-2", detail ? "hidden lg:flex" : "flex")}>
+        {[0, 1, 2, 3].map((slot) => <Skeleton key={slot} aria-hidden className="h-8 w-full" />)}
+      </div>
       <div className={cn("min-w-0 flex-col gap-4", detail ? "flex" : "hidden lg:flex")}>
-        <Skeleton aria-hidden className="h-12 w-52" />
-        <Skeleton aria-hidden className="h-32 w-full" />
-        <Skeleton aria-hidden className="h-56 w-full" />
+        <Skeleton aria-hidden className="h-7 w-52" />
+        {[0, 1, 2, 3, 4].map((slot) => <Skeleton key={slot} aria-hidden className="h-4 w-full" />)}
       </div>
     </div>
   );
@@ -3052,23 +3027,24 @@ export function ModelServicesPage({
     [provider, services],
   );
 
+  // 有服务列表时「添加」挂在左栏栏头(与评审记录首页的「注册仓库」同位),页头不再单独
+  // 占一行;列表出不来的那几档(空、无读权限、加载失败)它退回页头。
+  const railVisible = canReadServices && query.isSuccess && services.length > 0;
   const addButton = canWriteCredential ? (
     <Button
       id="add-model-service-trigger"
       type="button"
-      variant="solid"
-      size={{ initial: "4", sm: "2" }}
+      // 有服务之后,这一页是来看和维护的,「添加」退成栏头的次要动作;一个都没有时才是主按钮。
+      {...(railVisible ? { variant: "ghost" as const, color: "gray" as const, size: "1" as const, className: "m-0" } : { variant: "solid" as const, size: "2" as const })}
       onClick={() => void navigate({
         to: "/credentials/add",
         search: modelServiceReturnSearch(provider, tab, "add-service"),
       })}
     >
-      添加模型服务
+      <PlusIcon aria-hidden />
+      {railVisible ? "添加" : "添加模型服务"}
     </Button>
   ) : undefined;
-  // 有服务列表时「添加」挂在左栏栏头(与评审记录首页的「注册仓库」同位),页头不再单独
-  // 占一行;列表出不来的那几档(空、无读权限、加载失败)它退回页头。
-  const railVisible = canReadServices && query.isSuccess && services.length > 0;
   // 模型 tab 在 lg 起占满视口、整页不滚,滚动只在模型清单里(壳那一侧见 main.tsx)。
   const fill = tab === "models" && provider !== undefined;
 
@@ -3083,7 +3059,7 @@ export function ModelServicesPage({
       />
       {!canReadServices ? (
         <CardShell className="max-w-[760px] gap-1.5 px-4 py-4 sm:px-5">
-          <h2 className="text-2xl font-bold tracking-[-0.015em]">模型服务信息不可见</h2>
+          <h2 className="text-xl font-semibold">模型服务信息不可见</h2>
           <p className="text-text-secondary">
             {canWriteCredential
               ? "当前会话可写模型凭据，但不能读取现有服务、目录和凭据审计字段。"
@@ -3104,7 +3080,7 @@ export function ModelServicesPage({
             type="button"
             variant="outline"
             color="gray"
-            size={{ initial: "4", sm: "2" }}
+            size={{ initial: "3", sm: "2" }}
             disabled={query.isFetching}
             onClick={() => void query.refetch()}
           >
@@ -3130,15 +3106,9 @@ export function ModelServicesPage({
           MASTER_DETAIL_COLUMNS,
           fill && "lg:min-h-0 lg:flex-1 lg:grid-rows-[minmax(0,1fr)] lg:items-stretch",
         )}>
-          <div className={cn("min-w-0 flex-col gap-2.5 lg:self-start", provider === undefined ? "flex" : "hidden lg:flex")}>
-            <div className="flex min-h-8 items-center justify-between gap-2 pl-1">
-              <h2 className="text-md font-semibold text-text-secondary">
-                已配置服务
-                <span className="ml-1.5 font-normal tabular-nums text-text-muted">{services.length}</span>
-              </h2>
-              {addButton}
-            </div>
-            <CardShell className="flex overflow-hidden">
+          <div className={cn("min-w-0 flex-col lg:-ml-3 lg:w-[268px] lg:self-start", provider === undefined ? "flex" : "hidden lg:flex")}>
+            <RailSection title="模型服务" count={services.length} action={addButton}>
+              <div className="flex flex-col gap-px max-lg:overflow-hidden max-lg:rounded-xl max-lg:border max-lg:border-card-line max-lg:bg-surface">
               {services.map((service) => {
                 const isSelected = service.provider === selected?.provider;
                 // 名字冲突的服务整行压灰:它在列表里的语义是「停用」,状态点单独变灰压不住
@@ -3149,7 +3119,7 @@ export function ModelServicesPage({
                     key={service.provider}
                     asChild
                     selected={isSelected}
-                    className="block border-t border-line px-4 py-3 first:border-t-0"
+                    className="block rounded-md px-3 py-2 max-lg:rounded-none max-lg:border-t max-lg:border-line max-lg:px-4 max-lg:py-3 max-lg:first:border-t-0"
                   >
                     <Link to="/credentials/$provider" params={{ provider: service.provider }}>
                       <div className="flex min-w-0 items-center justify-between gap-2.5">
@@ -3159,8 +3129,7 @@ export function ModelServicesPage({
                               tabIndex={0}
                               className={cn(
                                 "min-w-0 truncate rounded-chip outline-none focus-visible:ring-2 focus-visible:ring-[var(--master-list-focus)] focus-visible:ring-offset-1 focus-visible:ring-offset-surface",
-                                isSelected ? null : "font-medium",
-                                service.name === service.provider && "font-mono",
+                                "text-md",
                                 dimmed && "text-text-disabled",
                               )}
                             >
@@ -3183,7 +3152,8 @@ export function ModelServicesPage({
                   </MasterListItem>
                 );
               })}
-            </CardShell>
+              </div>
+            </RailSection>
           </div>
           <div className={cn("min-w-0", provider === undefined ? "hidden lg:block" : "block", fill && "lg:flex lg:min-h-0 lg:flex-col")}>
             {provider === undefined ? null : (
@@ -3196,7 +3166,7 @@ export function ModelServicesPage({
             )}
             {selected === undefined ? (
               <CardShell className="gap-1.5 px-4 py-4 sm:px-5">
-                <h2 className="text-2xl font-bold tracking-[-0.015em]">模型服务不存在</h2>
+                <h2 className="text-xl font-semibold">模型服务不存在</h2>
                 <p className="text-text-secondary">该模型服务已删除，或当前账号无权查看。</p>
               </CardShell>
             ) : (

@@ -47,12 +47,12 @@ export function PasswordPage({ session, next }: { session: PanelSession; next: s
     <div className="flex min-h-full items-center justify-center bg-background px-4 py-8">
       <div className="flex w-[360px] max-w-full flex-col items-center gap-[26px]">
         <div className="flex flex-col items-center gap-3">
-          <span className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-[image:var(--v8-mark-gradient)] shadow-mark">
+          <span className="flex size-11 shrink-0 items-center justify-center rounded-lg bg-text">
             <Mark className="size-7 text-white" />
           </span>
-          <h1 className="text-4xl font-extrabold tracking-[-0.02em]">修改密码</h1>
+          <h1 className="text-4xl font-semibold tracking-[-0.01em]">修改密码</h1>
         </div>
-        <Card size="2" className="flex w-full flex-col gap-3.5 rounded-2xl border-card-line bg-surface px-7 py-[26px] shadow-card">
+        <Card size="2" className="flex w-full flex-col gap-3.5 rounded-2xl border-card-line bg-surface px-7 py-[26px]">
           <p className="break-words text-text-muted">
             {session.mustChangePassword
               ? "密码已由系统管理员重置。请设置新的密码后继续使用面板。"
@@ -94,7 +94,7 @@ export function PasswordPage({ session, next }: { session: PanelSession; next: s
                 <Callout.Text>{error}</Callout.Text>
               </Callout.Root>
             )}
-            <Button type="submit" variant="solid" size={{ initial: "4", sm: "2" }} className="w-full" disabled={busy || password === "" || confirm === ""}>{busy ? "保存中…" : "保存新密码"}</Button>
+            <Button type="submit" variant="solid" size={{ initial: "3", sm: "2" }} className="w-full" disabled={busy || password === "" || confirm === ""}>{busy ? "保存中…" : "保存新密码"}</Button>
           </form>
         </Card>
       </div>

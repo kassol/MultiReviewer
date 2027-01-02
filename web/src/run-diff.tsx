@@ -242,7 +242,7 @@ function LineAuthorLine({ lineAuthor }: { lineAuthor: StageFinding["lineAuthor"]
 }
 
 /**
- * 严重度与类别两枚徽章。已处置的那条把严重度换成绿勾:它不再等人排优先级。阶段列表的
+ * 严重度徽章与类别。已处置的那条把严重度换成绿勾:它不再等人排优先级。阶段列表的
  * 卡头与 diff 里的卡片共用这一份。
  */
 export function FindingBadges({ finding }: { finding: StageFinding }) {
@@ -251,11 +251,11 @@ export function FindingBadges({ finding }: { finding: StageFinding }) {
       {findingDisposed(finding) ? (
         <CheckCircledIcon className="size-4 shrink-0 text-success" aria-label="已处置" />
       ) : (
-        <Badge color={SEVERITY_COLOR[finding.severity]} variant="soft" radius="full">
+        <Badge color={SEVERITY_COLOR[finding.severity]} variant="soft" radius="small">
           {finding.severity}
         </Badge>
       )}
-      <Badge color="gray" variant="soft" radius="full">{finding.category}</Badge>
+      <span className="text-sm text-text-muted">{finding.category}</span>
     </>
   );
 }
@@ -278,7 +278,7 @@ function BodyPart({
 }) {
   return (
     <p
-      className={`max-w-4xl text-base leading-relaxed break-words ${
+      className={`max-w-4xl text-md leading-relaxed break-words ${
         resolved ? "text-text-secondary" : "text-text"
       } ${struck ? "line-through" : ""}`}
     >
@@ -299,11 +299,14 @@ function BodyPart({
 function CopyFindingBrief({
   finding,
   compact,
+  primary,
   context,
 }: {
   finding: StageFinding;
   /** 阶段列表收短的那张卡。 */
   compact: boolean;
+  /** 侧滑里点进来的那一条:此刻屏上只有它在等人动手,复制给实心主色;列表里几十张卡一律次要。 */
+  primary: boolean;
   /** 那一轮的 head:行号只对那一轮成立,简报里要说出来。 */
   context?: FindingBriefContext;
 }) {
@@ -313,8 +316,8 @@ function CopyFindingBrief({
     <>
       <Button
         type="button"
-        variant={copied || failed ? "soft" : "solid"}
-        {...(copied || failed ? { color: copied ? "green" : "red" } : {})}
+        variant={primary && !copied && !failed ? "solid" : "soft"}
+        {...(copied ? { color: "green" } : failed ? { color: "red" } : primary ? {} : { color: "gray" })}
         size={{ initial: "3", sm: "1" }}
         onClick={() => void copy(findingBrief(finding, context))}
         aria-label={`复制 ${finding.file}:${finding.line} 的 Finding 给 AI`}
@@ -457,12 +460,24 @@ export function FindingRow({
     (composing ? draft.error : null) ??
     (dispose.isError && dispose.variables.disposition === "unresolved" ? dispose.error.message : null);
 
+  const forgeLink =
+    compact || finding.commentHtmlUrl === null ? null : (
+      <a
+        href={finding.commentHtmlUrl}
+        target="_blank"
+        rel="noreferrer"
+        aria-label={`在 Forge 查看 ${finding.file}:${finding.line} 的原始评论`}
+        className="touch-link mr-1 inline-flex items-center gap-1 text-sm max-sm:basis-full text-text-secondary underline-offset-4 outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
+      >
+        Forge 原评论
+        <ExternalLinkIcon aria-hidden />
+      </a>
+    );
+
   return (
-    // 宽卡(阶段列表)正文与元信息左右分栏:正文行宽封在 56rem,右边那半张卡原来是空的,
-    // 归属、行作者与处置挪过去,一张卡矮一截,几百条往下扫得更快。窄卡(侧滑里那张)
-    // 不到 64rem,照旧上下排。按容器宽度分,不按视口:同一个组件两处宽度差一倍。
-    <div className={`@container ${compact ? "px-4 pt-1.5 pb-3" : "border-t border-overlay-line px-4 py-3"}`}>
-      <div className="flex flex-col gap-3 @5xl:grid @5xl:grid-cols-[minmax(0,56rem)_minmax(0,1fr)] @5xl:gap-8">
+    // 正文在上,元信息与动作并成底下一行:归属与作者是核对时才看的,不该撑高一张卡。
+    <div className={compact ? "px-4 pt-2 pb-3" : "px-4 pt-1.5 pb-3"}>
+      <div className={`flex flex-col ${heading ? "gap-3 pt-1.5" : "gap-2.5"}`}>
         {compact ? null : (
           <div className="flex min-w-0 flex-col gap-1.5">
             {heading ? (
@@ -495,9 +510,9 @@ export function FindingRow({
             <OriginalSaid finding={finding} />
           </div>
         )}
-        <div className="flex min-w-0 flex-col gap-1.5 @5xl:border-l @5xl:border-overlay-line @5xl:pl-6">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-6 gap-y-2">
           {compact ? null : (
-            <>
+            <div className="flex min-w-0 flex-[1_1_24rem] flex-wrap items-center gap-x-4 gap-y-1">
               {/* 口头或在日志、API 里提到一条 Finding 时用的号,与地址上的 `finding=` 是同一个。放在
                   这一列而不放卡头:卡头整块是链接,里面的字选不中、复制不了。 */}
               <MetaRow label="编号">
@@ -507,8 +522,9 @@ export function FindingRow({
               {/* 归属一行(ADR 0015):报出它的模型全列出来,一个都不藏,但不再抢正文。 */}
               <MetaRow label="报出模型">
                 {finding.models.map((model) => (
-                  <span key={model} className="min-w-0 rounded-chip bg-fill px-1.5 py-0.5 font-mono text-xs break-all">
-                    {model}
+                  // 只写 model id:服务名前缀占掉一半宽度,全名在 `title` 与「各模型原文」里。
+                  <span key={model} title={model} className="min-w-0 rounded-chip bg-fill px-1.5 py-px font-mono text-xs wrap-anywhere">
+                    {model.slice(model.indexOf(":") + 1)}
                   </span>
                 ))}
               </MetaRow>
@@ -562,17 +578,16 @@ export function FindingRow({
                   <span className="break-words text-text">{finding.note}</span>
                 </MetaRow>
               )}
-            </>
+            </div>
           )}
 
-          {/* 复制给 AI 与「无需处理」是一对:一条拿去改,一条决定不改。两者并排,复制在前
-              ——它才是这张卡默认的下一步;Forge 只是去看原文,退到下面一行小字。 */}
+          {/* 复制给 AI 与「无需处理」是一对:一条拿去改,一条决定不改。两者并排,复制在前。 */}
           {finding.commentId === null ? (
             <>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <CopyFindingBrief finding={finding} compact={compact} {...(brief === undefined ? {} : { context: brief })} />
+              <div className="flex flex-wrap items-center gap-2">
+                <CopyFindingBrief finding={finding} compact={compact} primary={heading} {...(brief === undefined ? {} : { context: brief })} />
               </div>
-              <p className="text-sm text-text-secondary">
+              <p className="basis-full text-sm text-text-secondary">
                 {/* 两种没有行级评论:本来就只进正文的,与该有而这一轮还没发出去的(正在发布,或等补发)。 */}
                 {finding.placement === "body"
                   ? "该 Finding 仅发布在 pull request review 正文中，未生成可处置的行级评论。"
@@ -580,9 +595,9 @@ export function FindingRow({
               </p>
             </>
           ) : (
-            <div className="flex flex-col gap-2 pt-1">
+            <div className={`flex flex-col gap-2 ${composing ? "basis-full" : ""}`}>
               {canDispose && composing ? (
-                // 多行框:右栏只有三分之一张卡宽,单行框里这句提示读到一半就被截掉。
+                // 多行框:单行框里这句提示读到一半就被截掉。
                 <TextArea
                   ref={noteInput}
                   size="1"
@@ -621,7 +636,8 @@ export function FindingRow({
                   </>
                 ) : (
                   <>
-                    <CopyFindingBrief finding={finding} compact={compact} {...(brief === undefined ? {} : { context: brief })} />
+                    {forgeLink}
+                    <CopyFindingBrief finding={finding} compact={compact} primary={heading} {...(brief === undefined ? {} : { context: brief })} />
                     {canDispose ? (
                       resolved ? (
                         <Button
@@ -653,23 +669,11 @@ export function FindingRow({
                   </>
                 )}
               </div>
-              {compact || finding.commentHtmlUrl === null ? null : (
-                <a
-                  href={finding.commentHtmlUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label={`在 Forge 查看 ${finding.file}:${finding.line} 的原始评论`}
-                  className="touch-link inline-flex items-center gap-1 self-start text-sm text-text-secondary underline-offset-4 outline-none hover:text-text hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
-                >
-                  在 Forge 查看原评论
-                  <ExternalLinkIcon aria-hidden />
-                </a>
-              )}
             </div>
           )}
 
           {failure === null ? null : (
-            <p role="alert" className="text-sm break-words text-danger">
+            <p role="alert" className="basis-full text-sm break-words text-danger">
               {failure}
             </p>
           )}
@@ -698,7 +702,7 @@ function CodeText({ text, html }: { text: string; html: string | undefined }) {
 }
 
 /**
- * 挂在某一行下面的 Finding 卡片。焦点那一条(打开侧滑时点的那条)加一层浅蓝底,
+ * 挂在某一行下面的 Finding 卡片。焦点那一条(打开侧滑时点的那条)描一圈主色,
  * 人一眼看得出滚到的是哪一条。
  */
 function FindingCells({
@@ -726,7 +730,7 @@ function FindingCells({
               <div
                 className={`overflow-hidden rounded-lg border shadow-control [&>div]:border-t-0 ${
                   finding.id === focusFindingId
-                    ? "border-primary bg-accent-tint"
+                    ? "border-primary bg-surface"
                     : "border-overlay-line bg-surface"
                 }`}
               >

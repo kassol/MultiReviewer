@@ -11,7 +11,7 @@ import {
   type MouseEventHandler,
 } from "react";
 
-import { ChevronDownIcon, ChevronRightIcon, CrossCircledIcon, FileTextIcon } from "@radix-ui/react-icons";
+import { ChevronDownIcon, ChevronRightIcon, CrossCircledIcon } from "@radix-ui/react-icons";
 import { Badge, Callout, Select, Skeleton, Tabs, Text, TextArea } from "@radix-ui/themes";
 import { Collapsible } from "radix-ui";
 
@@ -93,7 +93,7 @@ export type StageTab = "findings" | "timeline";
 
 const DISPOSITION_LABEL: Record<Exclude<DispositionFilter, "all">, string> = {
   pending: "待处置",
-  resolved: "人工已处置",
+  resolved: "已处置",
   fixed: "已修复",
 };
 
@@ -233,7 +233,7 @@ const FindingCard = memo(function FindingCard({
     <section
       data-row-key={rowKey}
       data-finding-card={finding.id}
-      className="overflow-hidden rounded-lg border border-overlay-line bg-surface shadow-control [contain-intrinsic-size:auto_320px] [content-visibility:auto] max-sm:[contain-intrinsic-size:auto_250px]"
+      className="overflow-hidden rounded-lg border border-card-line bg-surface [contain-intrinsic-size:auto_220px] [content-visibility:auto]"
     >
       {compact ? (
         <CompactFindingHead
@@ -258,7 +258,7 @@ const FindingCard = memo(function FindingCard({
             replace
             onClick={onDrawerTrigger}
             aria-label={`查看 ${finding.file}:${finding.line} 对应的代码差异`}
-            className="group block px-4 pt-3 pb-2.5 outline-none hover:bg-sunken focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="group block px-4 pt-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
           >
             {/* 等级排在最前:几百条里往下扫,先看到的是轻重,再是哪个文件。窄屏上路径独占第二
                 行(order 调到入口之后),不被徽章与入口夹成三行。 */}
@@ -269,34 +269,34 @@ const FindingCard = memo(function FindingCard({
               <FilePath
                 file={finding.file}
                 line={finding.line}
-                className="order-3 basis-full text-sm sm:order-none sm:flex-1 sm:basis-0"
+                className="order-3 basis-full text-sm lg:order-none lg:flex-1 lg:basis-0"
               />
-              {/* 入口写出名字:光一颗图标看不出点了是开侧滑。窄屏只留图标。 */}
+              <span className="text-sm text-text-muted tabular-nums max-lg:mr-auto">
+                {/* 只报过一轮的写一句:「第 6 轮首次报出 · 第 6 轮最近一次」是同一件事说两遍。 */}
+                {finding.firstRunId === finding.lastRunId
+                  ? `第 ${roundOf.get(finding.firstRunId) ?? "?"} 轮报出`
+                  : `第 ${roundOf.get(finding.firstRunId) ?? "?"} 轮首次报出 · 第 ${roundOf.get(finding.lastRunId) ?? "?"} 轮最近一次`}
+                {" · "}
+                {localMinute(finding.lastReportedAt)}
+              </span>
+              {/* 入口写出名字:光一颗图标看不出点了是开侧滑。 */}
               <span
-                className="ml-auto inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md bg-accent-tint-strong px-1.5 text-sm font-medium text-primary transition-colors group-hover:bg-accent-track"
+                className="inline-flex shrink-0 items-center gap-0.5 pl-2 text-sm font-medium text-primary"
                 aria-hidden
               >
-                <FileTextIcon />
-                <span className="hidden sm:inline">代码差异</span>
+                代码差异
+                <ChevronRightIcon className="transition-transform group-hover:translate-x-0.5" />
               </span>
             </span>
             {finding.title === "" ? null : (
               <span
-                className={`block pt-1.5 text-lg font-semibold break-words ${
+                className={`block pt-1.5 text-xl font-semibold break-words transition-colors group-hover:text-primary ${
                   bucketOf(finding) === "pending" ? "" : "text-text-secondary line-through"
                 }`}
               >
                 {finding.title}
               </span>
             )}
-            <span className="block pt-1 text-sm text-text-secondary tabular-nums">
-              {/* 只报过一轮的写一句:「第 6 轮首次报出 · 第 6 轮最近一次」是同一件事说两遍。 */}
-              {finding.firstRunId === finding.lastRunId
-                ? `第 ${roundOf.get(finding.firstRunId) ?? "?"} 轮报出`
-                : `第 ${roundOf.get(finding.firstRunId) ?? "?"} 轮首次报出 · 第 ${roundOf.get(finding.lastRunId) ?? "?"} 轮最近一次`}
-              {" · "}
-              {localMinute(finding.lastReportedAt)}
-            </span>
           </Link>
         </>
       )}
@@ -500,8 +500,8 @@ function RootCauseGroupCard({
       defaultOpen={defaultOpen}
       // 背景是模板字符串拼接、未经 cn/twMerge 去重:两个 bg-* 都写进类名时由编译后 CSS 的顺序决定胜负,
       // 因此每种状态只留一个背景类,写法与下面 counts 按钮那处二选一分支一致。
-      className={`group/root-cause overflow-hidden rounded-lg border shadow-control ${
-        focused ? "border-primary bg-accent-tint" : "border-overlay-line bg-surface"
+      className={`group/root-cause overflow-hidden rounded-lg border ${
+        focused ? "border-primary bg-surface" : "border-card-line bg-surface"
       }`}
       asChild
     >
@@ -580,7 +580,7 @@ const STAGE_TOOLS_ID = "stage-sticky-tools";
 
 /**
  * 内容真正露得出来的那条线离视口顶多远(issue #435)。滚动容器顶上压着两层 sticky:外壳
- * 那条毛玻璃顶栏,与这一页的吸顶工具条。量落点、摆落点与深链接滚到哪三处按同一条基线算
+ * 那条顶栏,与这一页的吸顶工具条。量落点、摆落点与深链接滚到哪三处按同一条基线算
  * ——按容器顶算会把压在这两层底下的卡当成「视口里第一张」,摆回去时也摆到看不见的地方。
  *
  * 顶栏是滚动容器的头一个子节点又 `sticky top-0`,它的下沿因此滚没滚都在同一处;工具条按
@@ -1048,20 +1048,23 @@ export function StageSummaryView({
           时间线与改处置状态筛选都得先滚回页顶才够得着——而三个计数正是处置状态筛选的唯一
           入口。页头其余部分(标题、来源与状态、动作)照常滚走,它们读一次就够了。
 
-          底色实心:内容从它底下滚过去,半透明会让卡片的字透出来。下边线由 `Tabs.List` 自带
-          的那道 inset 阴影当,不另画一条。层级压在顶栏(z-30)与侧滑(z-40 / z-50)之下。
+          底色实心:内容从它底下滚过去,半透明会让卡片的字透出来。层级压在顶栏(z-30)与侧滑(z-40 / z-50)之下。
 
-          `sm` 以下压矮(issue #444):上留白、两行之间的间距、计数键的上下内边距与数字字号
-          各收一档,内容一样不少,估算从约 128px 收到约 109px(计数键 53px + tab 栏在粗指针
-          下的 44px 命中区 + 间距)。计数键收完仍高于 44px,tab 的 44px 由 styles.css 的
-          coarse 块给,两处命中区都不破。`sm` 起一格不变。
+          宽屏上两样排成一行,手机上各占一行:tab 与计数键的 44px 命中区都不破。
         */}
         <div
           id={STAGE_TOOLS_ID}
-          className="sticky top-[var(--v8-top-chrome)] z-20 -mx-1 flex flex-col gap-3 bg-background px-1 pt-2 max-sm:gap-2 max-sm:pt-1"
+          className="sticky top-[var(--v8-top-chrome)] z-20 flex items-center justify-between gap-x-4 border-b border-chrome-line bg-background max-sm:flex-col max-sm:items-stretch max-sm:gap-2 max-sm:border-b-0 max-sm:pb-2 max-sm:[&>[role=tablist]]:shadow-[inset_0_-1px_0_0_var(--v8-border-chrome)] sm:[&>[role=tablist]]:shadow-none"
         >
-          {/* 三个计数是这个阶段的进度:待处置在最前,人看的就是它。 */}
-          <div className="grid grid-cols-3 gap-2 sm:flex">
+          <Tabs.List size="2">
+            <Tabs.Trigger value="findings" className={TAB_TRIGGER}>Finding</Tabs.Trigger>
+            <Tabs.Trigger value="timeline" className={TAB_TRIGGER}>
+              时间线
+              <span className="ml-1.5 font-normal tabular-nums text-text-muted">{entries.length}</span>
+            </Tabs.Trigger>
+          </Tabs.List>
+          {/* 三个计数是这个阶段的进度,也是处置状态筛选的唯一入口:待处置在最前,人看的就是它。 */}
+          <div className="flex items-center gap-1 max-sm:grid max-sm:grid-cols-3 max-sm:gap-1.5" role="group" aria-label="按处置状态筛选">
             {(
               [
                 ["pending", counts.pending],
@@ -1073,42 +1076,23 @@ export function StageSummaryView({
                 key={id}
                 type="button"
                 aria-pressed={disposition === id}
-                // 计数兼任处置状态筛选,筛选只在 Finding 页可见:停在时间线页时点它先切回去,
-                // 否则改的是一个看不见的筛选(issue #236)。
+                // 筛选只在 Finding 页可见:停在时间线页时点它先切回去,否则改的是一个看不见的
+                // 筛选(issue #236)。
                 onClick={() =>
                   refilter({ disposition: disposition === id ? "all" : id, fixedRound: "all" })
                 }
-                className={`flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-left max-sm:py-1 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 sm:min-w-40 ${
+                className={`flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 text-base whitespace-nowrap outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:h-11 max-sm:border max-sm:px-1 ${
                   disposition === id
-                    ? "border-primary bg-accent-tint"
-                    : "border-card-line bg-surface hover:bg-sunken"
+                    ? "bg-selected text-text max-sm:border-transparent"
+                    : "text-text-secondary hover:bg-fill max-sm:border-card-line max-sm:bg-surface"
                 }`}
               >
-                <span className="flex items-center gap-1.5 text-sm text-text-secondary">
-                  <span aria-hidden className={`size-1.5 rounded-full ${COUNT_DOT[id]}`} />
-                  {DISPOSITION_LABEL[id]}
-                </span>
-                <span className="font-mono text-3xl font-bold tabular-nums max-sm:text-xl">{value}</span>
+                <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${COUNT_DOT[id]}`} />
+                {DISPOSITION_LABEL[id]}
+                <span className="font-semibold tabular-nums text-text">{value}</span>
               </button>
             ))}
           </div>
-
-          {/* 与知识集弹窗同一套 tab 语法:3px 圆头指示条,底线通栏。 */}
-          <Tabs.List size="2" className="shadow-[inset_0_-1px_0_0_var(--v8-border-chrome)]">
-            <Tabs.Trigger value="findings" className={TAB_TRIGGER}>Finding</Tabs.Trigger>
-            <Tabs.Trigger value="timeline" className={TAB_TRIGGER}>
-              时间线
-              <Badge
-                color={tab === "timeline" ? "blue" : "gray"}
-                variant="soft"
-                radius="full"
-                size="1"
-                className="ml-1.5 tabular-nums"
-              >
-                {entries.length}
-              </Badge>
-            </Tabs.Trigger>
-          </Tabs.List>
         </div>
 
         {/* 三个筛选只属于 Finding 页;筛选值记在地址上,切到时间线再切回来仍在。 */}
@@ -1121,7 +1105,7 @@ export function StageSummaryView({
             <Select.Root
               value={fixedRound === "all" ? round : `fixed-${fixedRound}`}
               onValueChange={(next) => refilter({ round: next, fixedRound: "all" })}
-              size="1"
+              size={{ initial: "3", sm: "2" }}
             >
               <Select.Trigger aria-label="按首次报出轮次筛选" />
               <Select.Content>
@@ -1142,7 +1126,7 @@ export function StageSummaryView({
             <Select.Root
               value={author}
               onValueChange={(next) => refilter({ author: next })}
-              size="1"
+              size={{ initial: "3", sm: "2" }}
             >
               <Select.Trigger id={AUTHOR_FILTER_ID} aria-label="按作者筛选，已指派的归到被指派的人" />
               <Select.Content>
@@ -1155,7 +1139,7 @@ export function StageSummaryView({
             <Select.Root
               value={severity}
               onValueChange={(next) => refilter({ severity: next as SeverityFilter })}
-              size="1"
+              size={{ initial: "3", sm: "2" }}
             >
               <Select.Trigger aria-label="按问题等级筛选" />
               <Select.Content>
@@ -1166,7 +1150,8 @@ export function StageSummaryView({
               </Select.Content>
             </Select.Root>
             {summary.data === undefined ? null : (
-              <span className="text-sm text-text-secondary">
+              // 手机上三颗下拉正好占满一行;没在筛时这个数与上面的计数重复,让出来。
+              <span className={`text-sm text-text-secondary ${visible.length === findings.length ? "max-sm:hidden" : ""}`}>
                 <span className="font-mono tabular-nums">{visible.length}</span> / {findings.length} 条
               </span>
             )}
@@ -1191,7 +1176,14 @@ export function StageSummaryView({
           {summary.isPending ? (
             <div className="flex flex-col gap-2" role="status" aria-live="polite">
               <span className="sr-only">正在加载审查阶段汇总</span>
-              {[0, 1, 2].map((slot) => <Skeleton key={slot} className="h-16" />)}
+              {[0, 1, 2].map((slot) => (
+                <div key={slot} className="flex flex-col gap-2.5 rounded-lg border border-card-line bg-surface px-4 py-4">
+                  <Skeleton className="h-3.5 w-64 max-w-full" />
+                  <Skeleton className="h-4.5 w-1/2" />
+                  <Skeleton className="h-3.5 w-full" />
+                  <Skeleton className="h-3.5 w-4/5" />
+                </div>
+              ))}
             </div>
           ) : null}
 
@@ -1315,9 +1307,7 @@ export function StageRound({
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-base">
       {/* 来源(issue #312):这一轮是投递带来的、人点的,还是每日增量自己跑的。 */}
-      <Badge color="gray" variant="outline" radius="full">
-        {TRIGGER_SOURCE_LABEL[entry.triggerSource]}
-      </Badge>
+      <span className="text-text-muted">{TRIGGER_SOURCE_LABEL[entry.triggerSource]}</span>
       {/* 只复核那一轮标出来(issue #242):看到「新报 0」时那不是审查空跑。 */}
       {entry.mode !== "verdict-only" ? null : (
         <Badge color="gray" variant="soft" radius="full">

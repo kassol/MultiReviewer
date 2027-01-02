@@ -1,5 +1,5 @@
 /**
- * 评审记录列表的筛选条。`sm` 起全部平铺;手机上只露搜索、「筛选」键与状态,其余收进弹层——
+ * 评审记录列表的筛选条。`sm` 起全部平铺;手机上只露状态与「筛选」键,搜索与其余三项收进弹层——
  * 五项全铺开会把列表第一行推出半屏。两种排法按视口只渲染一套:两套都渲染再用 CSS 藏的话,
  * 页面上会有两个搜索框各记各的草稿。
  */
@@ -24,7 +24,7 @@ import {
 } from "@/lib/stage-list-filters";
 import { useMediaQuery } from "@/lib/use-media-query";
 
-const CONTROL_SIZE = { initial: "3", sm: "1" } as const;
+const CONTROL_SIZE = { initial: "3", sm: "2" } as const;
 
 const STATUS_OPTIONS = [
   ["active", "进行中"],
@@ -270,11 +270,10 @@ export function StageFilterBar({
   }
 
   const inside =
-    Number(filters.source !== "all") + Number(filters.creator !== null) + Number(filters.pending);
+    Number(filters.source !== "all") + Number(filters.creator !== null) + Number(filters.pending) + Number(filters.query !== "");
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
-        {search}
+    <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">{status}</div>
         <Popover.Root>
           <Popover.Trigger>
             <Button
@@ -283,7 +282,7 @@ export function StageFilterBar({
               color="gray"
               size="3"
               className="shrink-0"
-              aria-label={inside === 0 ? "筛选" : `筛选，已启用 ${inside} 项`}
+              aria-label={inside === 0 ? "搜索与筛选" : `搜索与筛选，已启用 ${inside} 项`}
             >
               <MixerHorizontalIcon aria-hidden />
               筛选
@@ -298,6 +297,7 @@ export function StageFilterBar({
             aria-label="筛选评审记录"
           >
             <div className="flex flex-col gap-3">
+              {search}
               <SourceSelect value={filters.source} onChange={onChange} />
               <CreatorSelect value={filters.creator} creators={knownCreators} onChange={onChange} />
               <PendingSwitch value={filters.pending} onChange={onChange} />
@@ -325,8 +325,6 @@ export function StageFilterBar({
             </div>
           </Popover.Content>
         </Popover.Root>
-      </div>
-      {status}
     </div>
   );
 }

@@ -300,19 +300,20 @@ export function describeTool(name: string, args: unknown): ToolStep {
  * 三类,余下折成「等 N 步」,组头一行放得下。
  */
 export function summarizeTools(steps: readonly ToolStep[]): string {
-  const rows = new Map<ToolKind, { label: string; targets: Set<string>; calls: number }>();
+  // 按动词归并而不按种类:同是产品 tracker,「写 spec」与「开票」是两件事,并成一句就说错了。
+  const rows = new Map<string, { kind: ToolKind; targets: Set<string>; calls: number }>();
   for (const step of steps) {
-    const row = rows.get(step.kind) ?? { label: step.label, targets: new Set<string>(), calls: 0 };
+    const row = rows.get(step.label) ?? { kind: step.kind, targets: new Set<string>(), calls: 0 };
     row.targets.add(step.target);
     row.calls += 1;
-    rows.set(step.kind, row);
+    rows.set(step.label, row);
   }
   // 次数多的排前面:一组几十步里人先要知道的是它主要在干什么,不是它第一步干了什么。
   const entries = [...rows.entries()].sort(([, a], [, b]) => b.calls - a.calls);
-  const shown = entries.slice(0, 3).map(([kind, row]) => {
-    if (kind === "read") return `${row.label} ${row.targets.size} 个文件`;
-    if (kind === "ls") return `${row.label} ${row.targets.size} 个目录`;
-    return `${row.label} ${row.calls} 次`;
+  const shown = entries.slice(0, 3).map(([label, row]) => {
+    if (row.kind === "read") return `${label} ${row.targets.size} 个文件`;
+    if (row.kind === "ls") return `${label} ${row.targets.size} 个目录`;
+    return `${label} ${row.calls} 次`;
   });
   const rest = entries.slice(3).reduce((sum, [, row]) => sum + row.calls, 0);
   return rest === 0 ? shown.join("、") : `${shown.join("、")}等 ${rest} 步`;

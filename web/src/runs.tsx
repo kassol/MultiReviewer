@@ -3,12 +3,14 @@ import { Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-ro
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { CheckCircledIcon, ChevronRightIcon, CrossCircledIcon } from "@radix-ui/react-icons";
-import { Badge, Callout, Select, Skeleton } from "@radix-ui/themes";
+import { Callout, Select, Skeleton } from "@radix-ui/themes";
 
 import { EmptyState } from "@/components/empty-state";
+import { LoadError } from "@/components/feedback-callout";
 import { MasterListItem, MasterListItemText } from "@/components/master-list-item";
 import { PageBody } from "@/components/page-body";
 import { PageHeader } from "@/components/page-header";
+import { RailSection } from "@/components/rail-section";
 import { StatusBadge, type StatusTone } from "@/components/status-badge";
 import { Button } from "@/components/theme-button";
 import { stageAlertDetail, stageAlertText } from "@/lib/stage-alert";
@@ -20,7 +22,7 @@ import {
   stageListSearch,
   type StageListFilters,
 } from "@/lib/stage-list-filters";
-import { localClock, localDay } from "@/lib/time";
+import { localMinute, since } from "@/lib/time";
 import { useMediaQuery } from "@/lib/use-media-query";
 
 /*
@@ -73,21 +75,12 @@ export function stageLabel(stage: StageItem): string {
   return stage.title ?? `#${stage.pullNumber ?? stage.rangeReviewId}`;
 }
 
-/** 阶段来源。两种来源同列同形,只由这枚标记区分(CONTEXT.md 评审记录)。 */
-export function StageSourceBadge({ stage }: { stage: StageItem }) {
-  return (
-    <Badge color="gray" variant="soft" radius="full">
-      {stage.source === "range-review" ? "范围审查" : "pull request"}
-    </Badge>
-  );
-}
-
 /** 阶段只有进行中与已结束两种状态(CONTEXT.md 审查阶段)。 */
 export function StageStatusBadge({ stage }: { stage: StageItem }) {
   return stage.status === "active" ? (
     <StatusBadge tone="running">进行中</StatusBadge>
   ) : (
-    <StatusBadge tone="neutral" icon={CheckCircledIcon}>已结束</StatusBadge>
+    <StatusBadge tone="neutral">已结束</StatusBadge>
   );
 }
 
@@ -117,9 +110,9 @@ const COUNT_COLUMNS = [
   ["fixed", "已修复"],
 ] as const;
 
-/** 桌面那一行的列轨:名字、三个数、状态、chevron。列头与每一行用同一份,数字因此上下对齐。 */
+/** 桌面那一行的列轨:名字、三个数、最新一轮、chevron。列头与每一行用同一份,数字因此上下对齐。 */
 const ROW_GRID =
-  "md:grid-cols-[minmax(0,1fr)_repeat(3,4rem)_5.5rem_1rem] md:items-center md:gap-x-3 md:px-5";
+  "md:grid-cols-[minmax(0,1fr)_repeat(3,3.5rem)_6.5rem_1rem] md:items-center md:gap-x-4 md:px-5";
 
 /**
  * 行上的阶段汇总。三个数一起显示,不打开详情就能判断优先级;为零的也留着位置。
@@ -135,7 +128,7 @@ function StageCounts({ stage }: { stage: StageItem }) {
             key={key}
             className={`text-right text-md tabular-nums max-md:hidden ${
               value === 0
-                ? "text-text-disabled"
+                ? "text-text-muted"
                 : key === "pending"
                   ? "font-semibold text-warning"
                   : "text-text-secondary"
@@ -146,19 +139,13 @@ function StageCounts({ stage }: { stage: StageItem }) {
           </span>
         );
       })}
-      <span className="order-2 col-span-full flex items-center gap-2 text-base tabular-nums text-text-muted md:hidden">
-        {COUNT_COLUMNS.map(([key, label], index) => (
-          <span key={key} className="contents">
-            {index === 0 ? null : <span aria-hidden>·</span>}
-            <span
-              className={`whitespace-nowrap ${
-                key === "pending" && stage.counts.pending > 0 ? "font-semibold text-warning" : ""
-              }`}
-            >
-              {label} {stage.counts[key]}
-            </span>
-          </span>
-        ))}
+      {/* 手机上三个数并成右侧一格:待处置的数最大,另两个只在有的时候说。 */}
+      <span className="col-start-2 row-start-1 text-right text-base tabular-nums md:hidden">
+        {stage.counts.pending > 0 ? (
+          <span className="font-semibold text-warning">{stage.counts.pending} 待处置</span>
+        ) : (
+          <span className="text-text-muted">无待处置</span>
+        )}
       </span>
     </>
   );
@@ -207,8 +194,8 @@ export function runStatus(run: RunItem): { tone: StatusTone; label: string } {
     : { tone: "warning", label: "待处置" };
 }
 
-/** 行上那行小字的前半:这个阶段是哪个 pull request 或哪次范围审查。容器 PR 的序号不露面。 */
-function stageRef(stage: StageItem): string {
+/** 这个阶段是哪个 pull request 或哪次范围审查。容器 PR 的序号不露面。 */
+export function stageRef(stage: StageItem): string {
   return stage.source === "range-review" ? `范围审查 #${stage.rangeReviewId}` : `PR #${stage.pullNumber}`;
 }
 
@@ -222,13 +209,17 @@ function DottedItem({ children }: { children: ReactNode }) {
   );
 }
 
-function since(iso: string): string {
-  const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes} 分钟前`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 48) return `${hours} 小时前`;
-  return `${Math.round(hours / 24)} 天前`;
+/** 最新一轮的近况:在跑就说在跑,否则说多久以前。 */
+function LatestRun({ stage }: { stage: StageItem }) {
+  if (stage.latestRunId !== null && stage.latestRunFinishedAt === null) {
+    return <StatusBadge tone="running">审查中</StatusBadge>;
+  }
+  if (stage.latestRunAt === null) return <>未审查</>;
+  return (
+    <time dateTime={stage.latestRunAt} title={localMinute(stage.latestRunAt)} className="tabular-nums">
+      {since(stage.latestRunAt)}
+    </time>
+  );
 }
 
 type Repository = { owner: string; repo: string };
@@ -275,42 +266,38 @@ function RepoSidebar({
     <aside
       aria-label="仓库"
       aria-busy={isPending}
-      className="flex w-[264px] shrink-0 flex-col gap-2.5 overflow-y-auto max-lg:hidden"
+      className="-ml-3 flex w-[268px] shrink-0 flex-col overflow-y-auto max-lg:hidden"
     >
-      <div className="flex min-h-8 items-center justify-between gap-2 pl-1">
-        <h2 className="text-md font-semibold text-text-secondary">
-          仓库
-          {isPending ? null : (
-            <span className="ml-1.5 font-normal tabular-nums text-text-muted">{repos.length}</span>
-          )}
-        </h2>
-        {admin.canWrite ? <RegisterRepo onRegistered={admin.onRegistered} quiet /> : null}
-      </div>
-      <div className="overflow-hidden rounded-lg border border-card-line bg-surface shadow-card">
+      <RailSection
+        title="仓库"
+        count={isPending ? undefined : repos.length}
+        action={admin.canWrite ? <RegisterRepo onRegistered={admin.onRegistered} placement="rail" /> : undefined}
+      >
         {isPending ? (
-          <div className="flex flex-col gap-2 px-4 py-3" role="status" aria-live="polite">
+          <div className="flex flex-col gap-4 px-3 py-2" role="status" aria-live="polite">
             <span className="sr-only">正在读取仓库</span>
-            {[0, 1, 2].map((slot) => <Skeleton key={slot} className="h-9" />)}
+            {[0, 1, 2, 3].map((slot) => <Skeleton key={slot} className="h-8" />)}
           </div>
         ) : (
-          <ul>
+          <ul className="flex flex-col gap-px">
             {repos.map((row) => (
               // 「…」压在行上而不是排进行内容:行本身是一个按钮,按钮里套不了按钮。
-              <li key={row.repoId} className="relative border-t border-line first:border-t-0">
+              <li key={row.repoId} className="group/repo relative">
                 <MasterListItem
                   selected={selected !== null && selected.owner === row.owner && selected.repo === row.repo}
-                  className={`block px-4 py-3 data-[selected=false]:font-medium ${admin.canWrite ? "pr-12" : ""}`}
+                  className={`block rounded-md px-3 py-2 ${admin.canWrite ? "pr-10" : ""}`}
                   onClick={() => onSelect({ owner: row.owner, repo: row.repo })}
                 >
-                  <span className="block break-all text-lg">
+                  <span className="block text-md wrap-anywhere">
                     <MasterListItemText className="font-normal">{row.owner}/</MasterListItemText>
+                    <wbr />
                     {row.repo}
                   </span>
-                  <MasterListItemText className="mt-px block text-sm font-normal">
+                  <MasterListItemText className="block text-sm font-normal">
                     {repoActivityLabel(row)}
                   </MasterListItemText>
                   {row.worktree.state === "ready" ? null : (
-                    <span className="mt-1.5 block">
+                    <span className="mt-0.5 block">
                       <StatusBadge tone="warning">工作副本未就绪</StatusBadge>
                     </span>
                   )}
@@ -321,14 +308,14 @@ function RepoSidebar({
                     canReadModels={admin.canReadModels}
                     onFeedback={admin.onFeedback}
                     onRemoved={() => admin.onRemoved({ owner: row.owner, repo: row.repo })}
-                    className="absolute top-2 right-2"
+                    className="absolute top-2.5 right-3"
                   />
                 ) : null}
               </li>
             ))}
           </ul>
         )}
-      </div>
+      </RailSection>
     </aside>
   );
 }
@@ -373,7 +360,7 @@ function EmptyAction({ onClick, children }: { onClick: () => void; children: Rea
       type="button"
       variant="outline"
       color="gray"
-      size={{ initial: "4", sm: "1" }}
+      size={{ initial: "3", sm: "1" }}
       onClick={onClick}
     >
       {children}
@@ -568,7 +555,7 @@ export function RunsPage({
 
   // 一个仓库都看不到:没分到(issue #194),或者注册表本身是空的。两档都给同一个出口。
   const noRepos = unassigned || (repos.isSuccess && rows.length === 0);
-  const firstError = (stages.isError ? stages.error : repos.isError ? repos.error : null) as Error | null;
+  const failed = stages.isError ? stages : repos.isError ? repos : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -587,15 +574,16 @@ export function RunsPage({
             <Callout.Text>{feedback.text}</Callout.Text>
           </Callout.Root>
         )}
-        {firstError === null ? null : (
-          <Callout.Root role="alert" color="red" size="1">
-            <Callout.Icon><CrossCircledIcon aria-hidden /></Callout.Icon>
-            <Callout.Text>{firstError.message}</Callout.Text>
-          </Callout.Root>
+        {failed === null ? null : (
+          <LoadError
+            error={failed.error as Error}
+            retrying={failed.isFetching}
+            onRetry={() => void failed.refetch()}
+          />
         )}
 
         {noRepos ? (
-          <div className="rounded-lg border border-card-line bg-surface px-5 py-4 shadow-card">
+          <div className="rounded-lg border border-card-line bg-surface px-5 py-4">
             <EmptyState
               title={unassigned ? "尚未分配仓库" : "尚未注册仓库"}
               titleAs="h2"
@@ -614,7 +602,7 @@ export function RunsPage({
             />
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row lg:gap-[18px]">
+          <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row lg:gap-6">
             <RepoSidebar
               repos={rows}
               isPending={repos.isPending}
@@ -625,9 +613,6 @@ export function RunsPage({
             {/* 窄视口下左栏折叠成这一行:选择器加它旁边的行操作菜单(issue #195)。 */}
             <div className="flex items-center gap-2 lg:hidden">
               <RepoSelect repos={rows} selected={selected} onSelect={selectRepository} />
-              {canWrite ? (
-                <RegisterRepo onRegistered={admin.onRegistered} className="shrink-0" quiet />
-              ) : null}
               {canWrite && selectedRow !== undefined ? (
                 <RepoRowMenu
                   repo={selectedRow}
@@ -642,7 +627,7 @@ export function RunsPage({
               {/* 右栏头部:这是谁的评审记录,以及这个仓库上的动作(issue #195)。仓库名在
                   窄视口由上面那个选择器显示,这里不重复。 */}
               <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2">
-                <h2 className="min-w-0 break-all text-2xl font-[650] tracking-[-0.015em] max-lg:hidden">
+                <h2 className="min-w-0 wrap-anywhere text-2xl font-semibold tracking-[-0.01em] max-lg:hidden">
                   {selected === null ? (
                     <Skeleton className="h-5 w-40" />
                   ) : (
@@ -652,15 +637,10 @@ export function RunsPage({
                     </>
                   )}
                 </h2>
-                {/* 左栏那一行也写着最近活动,`xl` 以下让位给总处置率。 */}
-                {selectedRow === undefined ? null : (
-                  <span className="text-base text-text-muted max-xl:hidden">
-                    {repoActivityLabel(selectedRow)}
-                  </span>
-                )}
                 {showRate ? <div className="shrink-0 lg:ml-auto"><SummaryRate /></div> : null}
                 {selected !== null && (selectedRow !== undefined || canCreate || canRerun) ? (
-                  <div className="flex flex-wrap items-center gap-2 sm:max-lg:ml-auto">
+                  // 手机上四颗键排成一行:各自按字数占宽,收紧内边距,不折成两排。
+                  <div className="flex items-center gap-2 max-sm:w-full max-sm:gap-1.5 max-sm:[&>button]:grow max-sm:[&>button]:px-2 sm:max-lg:ml-auto">
                     {/* 知识集登录加仓库分配即可看(ADR 0019),按钮不跟着写权限出现;
                         弹窗里的写动作按 `knowledge:write` 出现(issue #203)。 */}
                     {selectedRow === undefined ? null : (
@@ -674,6 +654,9 @@ export function RunsPage({
                     ) : null}
                     {canRerun ? (
                       <RerunPullRequest repo={selected} onFeedback={setFeedback} />
+                    ) : null}
+                    {canWrite && !listScrolls ? (
+                      <RegisterRepo onRegistered={admin.onRegistered} placement="toolbar" />
                     ) : null}
                   </div>
                 ) : null}
@@ -706,17 +689,22 @@ export function RunsPage({
               >
                 {stages.isPending ? (
                   <div
-                    className="flex flex-col gap-2 overflow-hidden rounded-lg border border-card-line bg-surface p-2 shadow-card"
+                    className="overflow-hidden rounded-lg border border-card-line bg-surface"
                     role="status"
                     aria-live="polite"
                   >
                     <span className="sr-only">正在加载评审记录</span>
-                    {[0, 1, 2, 3].map((slot) => <Skeleton key={slot} className="h-14" />)}
+                    {[56, 40, 64, 48, 52, 44].map((width) => (
+                      <div key={width} className="flex flex-col gap-2 border-t border-line px-5 py-3.5 first:border-t-0">
+                        <Skeleton className="h-4" style={{ width: `${width}%` }} />
+                        <Skeleton className="h-3 w-44" />
+                      </div>
+                    ))}
                   </div>
                 ) : null}
 
                 {flat.length > 0 ? (
-                  <div className="overflow-hidden rounded-lg border border-card-line bg-surface shadow-card">
+                  <div className="overflow-hidden rounded-lg border border-card-line bg-surface">
                     {/* 列头只在桌面画:手机上三个数自己带字。读屏读的是行里 sr-only 的那份。 */}
                     <div
                       aria-hidden
@@ -726,11 +714,10 @@ export function RunsPage({
                       {COUNT_COLUMNS.map(([key, label]) => (
                         <span key={key} className="text-right">{label}</span>
                       ))}
-                      <span className="text-right">状态</span>
+                      <span className="text-right">最新一轮</span>
                       <span />
                     </div>
                     {flat.map((stage, index) => {
-                      const running = stage.latestRunId !== null && stage.latestRunFinishedAt === null;
                       return (
                         // 点一行是进这个阶段自己的地址(issue #175):详情能直接分享,后退键回到列表。
                         // 当前过滤跟着进去,阶段页那个返回才回得到同一片列表(issue #189)。
@@ -741,41 +728,24 @@ export function RunsPage({
                             search={carried}
                             className={`group grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 px-4 py-3 ${index === 0 ? "" : "border-t border-line"} ${ROW_GRID}`}
                           >
-                            {/* 窄屏(md 以下)这一层化掉:标题与状态徽章同一行,小字在它们下面独占整行——挤在徽章
-                                左边那一格里,带上创建人就折成两行。 */}
-                            <span className="flex min-w-0 flex-col gap-0.5 max-md:contents">
-                              <span className="min-w-0 break-words text-lg font-semibold">
+                            <span className="flex min-w-0 flex-col gap-0.5">
+                              <span
+                                className={`min-w-0 break-words text-lg font-medium ${stage.status === "active" ? "" : "text-text-secondary"}`}
+                              >
                                 {stageLabel(stage)}
                               </span>
-                              {/* 警示徽章跟着这行小字一起折行,gap-y 因此不能省:窄屏上它必折。
+                              {/* 警示跟着这行小字一起折行,gap-y 因此不能省:窄屏上它必折。
                                   每一段左边留 16px 放分隔点,整行再左移 16px 裁掉:折到行首的那一段
                                   点落在裁掉的地方,行首行尾都不会剩一个孤立的点。 */}
-                              <span className="overflow-hidden text-base font-normal text-text-muted max-md:order-1 max-md:col-span-full">
+                              <span className="overflow-hidden text-base font-normal text-text-muted">
                                 <span className="-ml-4 flex flex-wrap items-center gap-y-1">
                                   <span className="pl-4 tabular-nums">{stageRef(stage)}</span>
-                                  {stage.creator === null ? null : (
-                                    <DottedItem>{stage.creator} 创建</DottedItem>
-                                  )}
-                                  <DottedItem>
-                                    {running ? (
-                                      <span className="flex items-center gap-1.5 text-primary">
-                                        <span
-                                          aria-hidden
-                                          className="size-1.5 rounded-full bg-primary motion-safe:animate-pulse"
-                                        />
-                                        Review Run 运行中
-                                      </span>
-                                    ) : stage.latestRunAt === null ? (
-                                      "尚无 Review Run"
-                                    ) : (
-                                      <time
-                                        dateTime={stage.latestRunAt}
-                                        title={`${localDay(stage.latestRunAt)} ${localClock(stage.latestRunAt)}`}
-                                      >
-                                        最新一轮 {since(stage.latestRunAt)}
-                                      </time>
-                                    )}
-                                  </DottedItem>
+                                  {stage.creator === null ? null : <DottedItem>{stage.creator}</DottedItem>}
+                                  {/* 进行中不写:它是列表的默认档,每行写一遍只是噪音;结束的才说。 */}
+                                  {stage.status === "active" ? null : <DottedItem>已结束</DottedItem>}
+                                  <span className="md:hidden">
+                                    <DottedItem><LatestRun stage={stage} /></DottedItem>
+                                  </span>
                                   {stage.latestRunAlert === null ? null : (
                                     <span className="pl-4">
                                       <StageAlertBadge alert={stage.latestRunAlert} />
@@ -784,9 +754,10 @@ export function RunsPage({
                                 </span>
                               </span>
                             </span>
-                            <span className="shrink-0 md:hidden"><StageStatusBadge stage={stage} /></span>
                             <StageCounts stage={stage} />
-                            <span className="justify-self-end max-md:hidden"><StageStatusBadge stage={stage} /></span>
+                            <span className="justify-self-end text-base text-text-muted max-md:hidden">
+                              <LatestRun stage={stage} />
+                            </span>
                             <ChevronRightIcon
                               aria-hidden
                               className="text-text-faint transition-colors group-hover:text-text-muted max-md:hidden"
@@ -799,7 +770,7 @@ export function RunsPage({
                 ) : null}
 
                 {empty ? (
-                  <div className="rounded-lg border border-card-line bg-surface px-5 py-4 shadow-card">
+                  <div className="rounded-lg border border-card-line bg-surface px-5 py-4">
                     {facets?.hasStages !== true ? (
                       <EmptyState
                         title="该仓库暂无评审记录"

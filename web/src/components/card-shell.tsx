@@ -11,7 +11,7 @@ export function CardShell({ className, ...props }: ComponentProps<"section">) {
   return (
     <section
       className={cn(
-        "flex min-w-0 flex-col rounded-xl border border-card-line bg-surface shadow-card sm:rounded-lg",
+        "flex min-w-0 flex-col rounded-xl border border-card-line bg-surface sm:rounded-lg",
         className,
       )}
       {...props}
