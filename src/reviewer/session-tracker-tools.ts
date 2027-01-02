@@ -40,7 +40,7 @@ export const TRACKER_TOOLS = [
   TRACKER_UNBLOCK_TOOL,
 ] as const;
 
-/** 还没回应的读写。一进程一会话,模型一次只等一个工具结果,这张表常态只有一条。 */
+/** 还没回应的读写。键是随机的,一个进程里的几个会话因此可以共用这张表。 */
 const pending = new Map<string, (text: string) => void>();
 
 /** 主进程的回应到了:兑现那一次等着的工具调用。认不出的 `requestId` 直接丢掉。 */

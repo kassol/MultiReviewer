@@ -65,6 +65,8 @@ export type StubTurn = {
 
 /** 一次请求里测试关心的几样:带了哪些工具、消息序列长什么样。 */
 export type StubRequest = {
+  /** 请求头里的那把密钥,原样。 */
+  authorization: string | undefined;
   model: string;
   tools: string[];
   messages: {
@@ -109,10 +111,11 @@ function imagesOf(content: unknown): { mimeType: string; data: string }[] {
   return images;
 }
 
-function parseRequest(body: Record<string, unknown>): StubRequest {
+function parseRequest(body: Record<string, unknown>, authorization: string | undefined): StubRequest {
   const tools = Array.isArray(body["tools"]) ? body["tools"] : [];
   const messages = Array.isArray(body["messages"]) ? body["messages"] : [];
   return {
+    authorization,
     model: String(body["model"] ?? ""),
     tools: tools.map((tool: unknown) =>
       String((tool as { function?: { name?: unknown } } | null)?.function?.name ?? ""),
@@ -206,7 +209,7 @@ export async function startModelStub(turns: readonly StubTurn[]): Promise<ModelS
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
-      const parsed = parseRequest(body);
+      const parsed = parseRequest(body, req.headers.authorization);
       requests.push(parsed);
       next += 1;
       // 没给 `match` 的一条谁都认:脚本因此默认还是按到达顺序消费。

@@ -147,6 +147,8 @@ export type SessionHarnessOptions = {
    * 仓库都回同一份夹具仓库,两棵工作树因此都备得出来。
    */
   extraRepo?: { repoId: number; owner: string; repo: string };
+  /** 一个 agent-loop 子进程里最多放几个会话。省略即 1。 */
+  sessionsPerProcess?: number;
   /** 模型服务的密钥。验占位密钥不改坏记录的用例给一个短的。 */
   apiKey?: string;
 };
@@ -174,7 +176,16 @@ export async function startSessionHarness(
   const stub = await startModelStub(turns);
   const deskbox = engine() === "pi" ? undefined : await startTestDeskbox();
   const h = await startPanelHarness({
-    ...(deskbox === undefined ? {} : { agentLoop: deskbox.config }),
+    ...(deskbox === undefined
+      ? {}
+      : {
+          agentLoop: {
+            ...deskbox.config,
+            ...(options.sessionsPerProcess === undefined
+              ? {}
+              : { sessionsPerProcess: options.sessionsPerProcess }),
+          },
+        }),
     ...(options.idleReclaimMs === undefined
       ? {}
       : { agentSessionIdleReclaimMs: options.idleReclaimMs }),

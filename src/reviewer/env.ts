@@ -30,6 +30,9 @@ const ANTHROPIC_PREFIX = "ANTHROPIC_";
 /**
  * 模型凭据经这一个固定变量进入子进程,再由 worker 注入 Pi 的运行时。
  * 走环境变量而非 IPC 消息:消息可能被日志或崩溃转储带出去。
+ *
+ * 例外是 agent-loop 引擎的会话子进程:它可以装几个会话,密钥因此随「打开会话」的消息走
+ * (`session-protocol.ts`),它的环境里没有这个变量。
  */
 export const MODEL_API_KEY_ENV = "MULTIREVIEWER_MODEL_API_KEY";
 

@@ -145,7 +145,7 @@ export type KnowledgeQueryResult = SessionKnowledgeEntries & { failure?: string 
 /** 一次写入或撤回的回应。落不下时带 `failure`。 */
 export type KnowledgeWriteResult = { entry?: SessionProductKnowledge; failure?: string };
 
-/** 还没回应的查询。一进程一会话,模型一次只等一个工具结果,这张表常态只有一条。 */
+/** 还没回应的查询。键是随机的,一个进程里的几个会话因此可以共用这张表。 */
 const pending = new Map<string, (result: KnowledgeQueryResult) => void>();
 /** 还没回应的写入与撤回。与查询分开一张:两种回应的形状不同。 */
 const pendingWrites = new Map<string, (result: KnowledgeWriteResult) => void>();

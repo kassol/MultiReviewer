@@ -23,7 +23,7 @@
  * 返回值裹进 Promise**,不等它的调用方(计时器、`reclaim`)因此照样看得到落库的效果;等的
  * 那些(排空、重建)顺序也不变。四个仍是同步的导出见各自的注释。
  */
-import { fork, type ChildProcess } from "node:child_process";
+import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,6 +77,7 @@ import {
   type SessionWorkerMessage,
   type TrackerRequest,
 } from "../reviewer/session-protocol.ts";
+import { type SessionChild, SessionHosts } from "../reviewer/session-host.ts";
 import type { SessionSubagentRun } from "../reviewer/session-subagent.ts";
 import { realSilenceTimer, type SilenceTimer } from "../reviewer/subprocess.ts";
 import { runTrackerRequest } from "./product-tracker.ts";
@@ -94,9 +95,27 @@ export type AgentLoopConfig = {
   deskboxToken: string;
   /** Deskbox 里 Gitea 那个只读共享目标的名字。 */
   deskboxTarget: string;
+  /** 一个子进程里最多放几个会话。不给即 1,每个会话独占一个。 */
+  sessionsPerProcess?: number;
   /** 沙箱里的工作目录。只该测试注入。 */
   root?: (sessionId: number) => string;
 };
+
+/** 每份配置自己的一组 agent-loop 子进程。 */
+const sessionHosts = new WeakMap<AgentLoopConfig, SessionHosts>();
+
+function sessionHostsOf(config: AgentLoopConfig): SessionHosts {
+  let hosts = sessionHosts.get(config);
+  if (hosts === undefined) {
+    hosts = new SessionHosts(
+      AGENT_LOOP_WORKER_PATH,
+      { [DESKBOX_TOKEN_ENV]: config.deskboxToken },
+      config.sessionsPerProcess ?? 1,
+    );
+    sessionHosts.set(config, hosts);
+  }
+  return hosts;
+}
 
 /** 运行时要的那几样。`forge` 取 Gitea 那一个(ADR 0014)。 */
 export type AgentSessionRuntimeDeps = {
@@ -191,6 +210,9 @@ const SILENCE_ABORTED =
 /** agent-loop 的子进程自己没了那一条系统消息。没做完的那一步在提交日志里。 */
 const WORKER_LOST = "会话子进程意外退出。没做完的下次发消息时接着做,排着的消息一并投递。";
 
+/** 共用的子进程没了,这个会话自动接着跑那一条系统消息。 */
+const WORKER_REVIVED = "会话子进程意外退出,已自动接着做。";
+
 /** 子进程没了之后收尾写不进库时,隔多久再试、最多试几次。 */
 const SETTLE_RETRY_MS = 1000;
 const SETTLE_ATTEMPTS = 30;
@@ -228,7 +250,7 @@ type RuntimeEntry = {
    */
   /** 撤掉当前排着的那一个闸(空闲回收或静默判死)。 */
   cancelTimer: (() => void) | undefined;
-  child: ChildProcess | undefined;
+  child: SessionChild | undefined;
   /**
    * 正在跑的那一次 `boot`(评审复核)。收拢与 `letGo` 先等它落定:备工作树那段里删会话根,
    * `git worktree add` 还在往里写,`rmSync` 报 ENOTEMPTY;fork 撞上已删的 cwd 则起不来。
@@ -276,6 +298,8 @@ type RuntimeEntry = {
   unrecorded: boolean;
   /** 在等子进程确认停止或清空已经落库的那几个。子进程没了时给 `undefined`。 */
   awaiting: Set<(state: { seq: number; idle: boolean } | undefined) => void>;
+  /** 是共用的子进程没了之后自动接着跑起来的,而且还没跑完过一轮。 */
+  revived: boolean;
   /** agent-loop 的子进程说它开不起来:日志留着,下一个子进程同样开不起来。 */
   unopenable: boolean;
   /** 子进程的 Pi 会话建好之前攒下的指令。建好之后按顺序补发,一条都不丢。 */
@@ -339,7 +363,7 @@ async function whileClosing(sessionId: number, work: Promise<void>): Promise<voi
 
 /** 这个会话此刻的状态。没有子进程即空闲:读接口拿它覆盖库里那一列。 */
 export function agentSessionStatus(sessionId: number): AgentSessionStatus {
-  return registry.get(sessionId)?.status ?? "idle";
+  return registry.get(sessionId)?.status ?? (reviving.has(sessionId) ? "running" : "idle");
 }
 
 /**
@@ -836,7 +860,7 @@ async function letGo(entry: RuntimeEntry): Promise<void> {
  * 句柄里 pid 是 0,这时再 `kill` 就成了 `kill(0)`——信号发给整个进程组,编排进程自己一起倒。
  * 失败那一次 Node 会异步抛 `error`,不必再杀。
  */
-export function killChild(child: ChildProcess | undefined): void {
+export function killChild(child: SessionChild | undefined): void {
   if (child?.pid !== undefined) child.kill("SIGKILL");
 }
 
@@ -900,16 +924,55 @@ async function settleLog(sessionId: number, entry: RuntimeEntry, keepLog: boolea
  * agent-loop 的子进程自己没了:收尾,再记一条系统消息说明。子进程没了常常正是因为库一时写不进去,
  * 因此多试几次。
  */
-async function settleLost(sessionId: number, entry: RuntimeEntry, notice: string): Promise<void> {
+async function settleLost(
+  sessionId: number,
+  entry: RuntimeEntry,
+  notice: () => string,
+): Promise<void> {
   for (let attempt = 1; attempt <= SETTLE_ATTEMPTS; attempt += 1) {
     try {
       await settleLog(sessionId, entry, !entry.unopenable);
-      if (await recordSystemMessage(entry.deps, sessionId, notice)) return;
+      if (await recordSystemMessage(entry.deps, sessionId, notice())) return;
     } catch (error) {
       console.error(`[agent-session] 会话 ${sessionId} 第 ${attempt} 次收尾失败:`, error);
     }
     await new Promise((resolve) => setTimeout(resolve, SETTLE_RETRY_MS));
   }
+}
+
+/** 共用的子进程没了、收完尾就要自动接着跑的会话。停止、清空与排空把它摘掉,它就不再接着跑。 */
+const reviving = new Map<number, RuntimeEntry>();
+
+/**
+ * 一个 agent-loop 会话的子进程自己没了之后的收尾。进程是与别的会话共用的时,错不一定在它:没跑完的
+ * 自动接着跑,空闲的不留话。只接一次,跑完一轮才重新算——弄垮进程的可能就是它,不能没完没了地拖着
+ * 别人一起重来。
+ */
+function afterLoss(
+  sessionId: number,
+  model: AgentSessionModel,
+  entry: RuntimeEntry,
+  notice: string,
+): void {
+  const { store } = entry.deps;
+  const shared = entry.child?.lostWithHost === true;
+  if (shared && entry.status === "running" && !entry.revived) reviving.set(sessionId, entry);
+  const wanted = () => reviving.get(sessionId) === entry;
+  const settle = async (): Promise<void> => {
+    if (shared && entry.status === "idle") return settleLog(sessionId, entry, true);
+    await settleLost(sessionId, entry, () => (wanted() ? WORKER_REVIVED : notice));
+    // 基点与仓库分配取此刻的:开跑时那一份里可能还没有基点,权限也可能变了。
+    const session = await store.getAgentSession(sessionId);
+    const repos = session === undefined ? [] : await agentSessionRepos(store, session);
+    if (!wanted() || session === undefined || repos.length === 0 || registry.has(sessionId)) return;
+    coldStart(entry.deps, session, model, repos, undefined, undefined, true);
+  };
+  const settled = settle().finally(() => {
+    if (wanted()) reviving.delete(sessionId);
+  });
+  void whileClosing(sessionId, settled).catch((error: unknown) =>
+    console.error(`[agent-session] 会话 ${sessionId} 没收好尾:`, error),
+  );
 }
 
 /** 让子进程自己收尾退出,到时限还在就强杀。建好之前它手上没有东西可收。 */
@@ -932,6 +995,8 @@ async function drainChild(entry: RuntimeEntry, keepSandbox: boolean): Promise<bo
  * 这个会话一起删掉。没有子进程的会话调它是空操作。
  */
 export async function reclaimAgentSession(sessionId: number): Promise<void> {
+  reviving.delete(sessionId);
+  if (!registry.has(sessionId)) await closing.get(sessionId);
   const entry = registry.get(sessionId);
   if (entry !== undefined) await reclaim(sessionId, entry, false);
   await closing.get(sessionId);
@@ -1047,6 +1112,7 @@ export async function recordAgentSessionBaselineUpdate(
   sessionId: number,
   update: { owner: string; repo: string; branch: string; from: string; to: string },
 ): Promise<void> {
+  if (!registry.has(sessionId)) await closing.get(sessionId);
   const entry = registry.get(sessionId);
   if (entry !== undefined) await reclaim(sessionId, entry);
   await closing.get(sessionId);
@@ -1074,7 +1140,7 @@ export async function recordAgentSessionBaselineUpdate(
  */
 async function answerFindingQuery(
   store: Store,
-  child: ChildProcess,
+  child: SessionChild,
   requestId: string,
   query: RepoFindingQuery,
 ): Promise<void> {
@@ -1229,7 +1295,7 @@ export async function withdrawSessionKnowledge(
  */
 async function answerKnowledgeQuery(
   deps: { store: Store },
-  child: ChildProcess,
+  child: SessionChild,
   productId: number,
   repos: readonly ProductRepoRecord[],
   requestId: string,
@@ -1405,7 +1471,7 @@ async function boot(
   model: AgentSessionModel,
   repos: readonly ProductRepoRecord[],
   entry: RuntimeEntry,
-): Promise<ChildProcess> {
+): Promise<SessionChild> {
   // 会话根先建、随即 fork:子进程加载 Pi 模块的那两秒与下面准备仓库的那几秒重叠。子进程在
   // 收到 `open` 之前什么都不做(不读 cwd),而 IPC 消息在它挂上监听之前由 Node 缓着,`open`
   // 等仓库备好再发不会丢。
@@ -1415,18 +1481,20 @@ async function boot(
   const agentDir = mkdtempSync(join(tmpdir(), "multireviewer-session-agent-"));
   entry.agentDir = agentDir;
   const agentLoop = entry.agentLoop ? deps.agentLoop : undefined;
-  const child = fork(agentLoop === undefined ? WORKER_PATH : AGENT_LOOP_WORKER_PATH, {
-    // cwd 是会话根。只设 Pi 的 cwd 不够:模型会拼出相对于编排进程目录的路径。
-    cwd: sessionRoot,
-    env: reviewerEnv(process.env, {
-      [MODEL_API_KEY_ENV]: model.credential,
-      [PI_AGENT_DIR_ENV]: agentDir,
-      ...(agentLoop === undefined ? {} : { [DESKBOX_TOKEN_ENV]: agentLoop.deskboxToken }),
-    }),
-    // 不继承父进程的 execArgv:worker 是普通脚本,在 `node --test` 下会被当成测试文件启动。
-    execArgv: [],
-    stdio: ["ignore", "inherit", "inherit", "ipc"],
-  });
+  const child: SessionChild =
+    agentLoop === undefined
+      ? fork(WORKER_PATH, {
+          // cwd 是会话根。只设 Pi 的 cwd 不够:模型会拼出相对于编排进程目录的路径。
+          cwd: sessionRoot,
+          env: reviewerEnv(process.env, {
+            [MODEL_API_KEY_ENV]: model.credential,
+            [PI_AGENT_DIR_ENV]: agentDir,
+          }),
+          // 不继承父进程的 execArgv:worker 是普通脚本,在 `node --test` 下会被当成测试文件启动。
+          execArgv: [],
+          stdio: ["ignore", "inherit", "inherit", "ipc"],
+        })
+      : sessionHostsOf(agentLoop).seat();
   // 当场登记:准备仓库那几秒里收拢(删会话、排空、抢名额)要杀得到它。
   entry.child = child;
   child.once("close", () => {
@@ -1553,6 +1621,7 @@ async function boot(
         entry.recording = entry.recording.then(() => {
           if (message.seq < entry.queueSeq) return;
           entry.status = "idle";
+          entry.revived = false;
           rearm(session.id, entry);
           flushStream(session.id, entry);
         });
@@ -1659,7 +1728,7 @@ async function boot(
     // 开起来之前就没了的那一种由 `coldStart` 收尾。
     if (entry.agentLoop && entry.opened && !entry.disposed) {
       entry.disposed = true;
-      void whileClosing(session.id, settleLost(session.id, entry, WORKER_LOST));
+      afterLoss(session.id, model, entry, WORKER_LOST);
       void letGo(entry).catch(() => {});
     }
     failed?.(
@@ -1713,6 +1782,8 @@ async function boot(
             agentLoop: {
               log,
               sandbox: { ...sandboxOf(agentLoop, session), files },
+              apiKey: model.credential,
+              agentDir,
             },
           }),
     },
@@ -1825,6 +1896,7 @@ function coldStart(
   repos: readonly ProductRepoRecord[],
   message: AgentSessionQueuedMessage | undefined,
   switched: Promise<unknown> | undefined,
+  revived = false,
 ): void {
   const key = modelKey(model);
   const name = modelName(model);
@@ -1852,6 +1924,7 @@ function coldStart(
     landed: false,
     unrecorded: false,
     awaiting: new Set(),
+    revived,
     unopenable: false,
     pending: [],
     imageRefs: [],
@@ -1925,7 +1998,7 @@ function coldStart(
       if (entry.disposed) return;
       if (entry.agentLoop) {
         entry.disposed = true;
-        void whileClosing(session.id, settleLost(session.id, entry, `${BOOT_FAILED}${reason}`));
+        afterLoss(session.id, model, entry, `${BOOT_FAILED}${reason}`);
         return;
       }
       void recordSystemMessage(deps, session.id, `${BOOT_FAILED}${reason}`).catch(
@@ -2061,6 +2134,7 @@ function withoutChild(
   work: () => Promise<void>,
 ): Promise<void> {
   if (registry.get(sessionId) === entry) registry.delete(sessionId);
+  reviving.delete(sessionId);
   // 它自己没了的那一种已经在收尾。
   const settling = closing.get(sessionId);
   entry.disposed = true;
@@ -2097,16 +2171,17 @@ async function clearStoredLog(store: Store, sessionId: number): Promise<void> {
  * 回 false 即空操作——会话空闲时没有「当前这一步」可中止,那不是错误,接口照样回 200。
  */
 export async function stopAgentSession(sessionId: number): Promise<boolean> {
-  const entry = registry.get(sessionId);
+  const entry = registry.get(sessionId) ?? reviving.get(sessionId);
   if (entry === undefined || entry.status !== "running") return false;
   const { store } = entry.deps;
   // 没确认的那一刻就接手,中间不让下一条消息插进来照着旧日志开跑。
-  const stopping = entry.opened
+  const alive = entry.opened && registry.get(sessionId) === entry;
+  const stopping = alive
     ? confirmation(entry, { seq: entry.queueSeq, idle: true }).then((stopped) =>
         stopped ? undefined : stopStored(sessionId, entry),
       )
     : stopStored(sessionId, entry);
-  if (entry.opened) sendCommand(entry, { kind: "stop" });
+  if (alive) sendCommand(entry, { kind: "stop" });
   await Promise.all([stopping, store.holdAgentSessionPendingMessages(sessionId)]);
   return true;
 }
@@ -2133,7 +2208,7 @@ function stopStored(sessionId: number, entry: RuntimeEntry): Promise<void> {
 }
 
 /** 等这个子进程退出,或等到上限。回 true 即它自己退了。 */
-function exited(child: ChildProcess, timeoutMs: number): Promise<boolean> {
+function exited(child: SessionChild, timeoutMs: number): Promise<boolean> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
   return new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => resolve(false), timeoutMs);
@@ -2155,6 +2230,7 @@ function exited(child: ChildProcess, timeoutMs: number): Promise<boolean> {
  * 子进程不随父进程退出:它的 IPC 通道会让父进程的事件循环活着,留着不收会让退出挂住。
  */
 export async function disposeAgentSessions(): Promise<void> {
+  reviving.clear();
   const entries = [...registry.entries()];
   registry.clear();
   // 先全部记成已收拢:轮到之前自己没了的那个不另收一次尾,它的消息只由下面那一处落库。

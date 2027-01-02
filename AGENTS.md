@@ -146,6 +146,7 @@ Forge 凭据至少要配齐一组,一组都没有时启动失败——服务起�
 - `TZ` — 实例时区,决定每日增量的定时检查按哪个时区的钟点到时刻(issue #314、#315)。定时检查按容器的 `TZ` 算「今天」与配置的时刻(默认 00:00):`docker-compose.yml` 示例默认 `Asia/Shanghai`,宿主机设 `TZ` 可覆盖;把那一行从 compose 去掉即 Node 默认的 UTC,那时配置的时刻(默认 00:00)按 UTC 算,在东八区晚 8 小时(00:00 即早上 08:00)。服务按 Node 进程的本地时区算日期,不逐个范围审查选时区;改它要重启容器才生效。`docker-compose.yml` 的示例里已经有这一行
 - `MULTIREVIEWER_L3_USERS` — 走 agent-loop 引擎的账号(登录名,逗号分隔),按会话的创建者判。没设即全部 Agent 会话走 Pi 引擎,下面三格也不读;设了而三格缺一即启动失败。改它要重启容器。从名单里去掉一个人:他的会话从会话记录重建、改走 Pi 引擎,没做完的那一步与只在提交日志里的排队消息丢掉
 - `MULTIREVIEWER_DESKBOX_URL` / `MULTIREVIEWER_DESKBOX_TOKEN` / `MULTIREVIEWER_DESKBOX_TARGET` — agent-loop 引擎读代码用的 Deskbox:实例根地址、服务密钥(scope 为 `sandbox`,允许 4 台并发,与常驻会话上限同数)、Gitea 那个只读共享目标的名字。会话要读的每个仓库都要登记在这个目标里,没登记的克隆不下来,会话能聊、读不了代码
+- `MULTIREVIEWER_L3_SESSIONS_PER_PROCESS` — agent-loop 引擎一个子进程里最多放几个会话,默认 1(每个会话独占一个)。改它要重启容器;没做完的会话照提交日志续上,改大改小都一样。大于 1 时,一个子进程没了会中断它上面的全部会话,在跑的自动接着跑一次
 - `MULTIREVIEWER_DRAIN_TIMEOUT_SECONDS` — 优雅退出时等在跑的轮次的上限秒数(issue #249),默认 900(issue #411)。收到 SIGTERM / SIGINT 后服务停止接受新投递与重跑,在跑的轮次跑完当前批次并落库后退出;到这个上限仍没停下的轮次不再等,日志记下放弃了谁,它们停在哪一批已经落库,下一次启动续跑(issue #248)。在跑的 Agent 会话不等这个上限:排空一开始就中止它们并记明原因,子进程按时退出(issue #335),排着还没投出去的消息落库、下次发消息时一并投递;走 agent-loop 引擎的不中止,停在此刻,下一次启动自动接着跑。**它与 `docker-compose.yml` 的 `stop_grace_period` 必须是同一个数**,compose 那边短了的话进程会在等批次的途中被 SIGKILL,那一批白跑
 
 不由环境变量管、但部署要知道的一个量:**同时常驻的 Agent 会话子进程最多 4 个**(issue #335,常量在 `src/webhook/agent-session.ts`)。一个子进程是一套 Pi 运行时加产品里每个仓库一棵一次性工作树,内存与磁盘按它线性涨(走 agent-loop 引擎的没有工作树,每个会话占一台 Deskbox 沙箱);空闲满 10 分钟自动回收,名额满了先回收最久空闲的那一个,全都在跑时第五个人发消息收到「名额已满,稍后再发」。会话的记录全在库里,回收与重启都不丢对话——人下次发消息时从记录重建。
@@ -242,6 +243,8 @@ Single-context 布局:根目录 `CONTEXT.md` + `docs/adr/`。见 `docs/agents/do
 - 三份 AGENTS.md(根 / `web/` / `src/`)的变更日志段由主会话独占:子代理把条目文本交回,主会话一次写齐。六路合并零冲突靠的是这一条。
 
 ## 变更日志
+
+- 2027-01-02: **agent-loop 引擎的几个会话可以共用一个子进程**(分支,未合并、未部署;默认关闭,无 schema 变更)。`MULTIREVIEWER_L3_SESSIONS_PER_PROCESS` 默认 1,行为不变。模型密钥改为随「打开会话」的消息进子进程,不再放它的环境变量。细节见 `src/AGENTS.md`。
 
 - 2026-12-30: **仓库能在 Amp Orb 里开发与发版**(只改开发工具与规程,服务代码、schema 与配置不变)。新增 `.agents/setup`、`.agents/run` 与 `.amp/services.yaml`,装好项目工具链并托管测试库;`scripts/build-push.sh` 的版本日期固定按东八区取。Mac 上的 OpenChamber 照旧开发与发版,两端怎么配合见「两端开发与发布」。
 

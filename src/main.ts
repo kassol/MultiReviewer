@@ -64,7 +64,7 @@ function giteaOptions(): GiteaForgeOptions | undefined {
 
 /**
  * agent-loop 会话引擎(试点)。`MULTIREVIEWER_L3_USERS` 列出走它的账号,逗号分隔;没设即全部会话走
- * Pi 引擎,另外三项也不读。试点结束、全员切换之后这四格里只剩 Deskbox 那三格。
+ * Pi 引擎,另外几项也不读。试点结束、全员切换之后只剩 Deskbox 那三格与每进程会话数。
  */
 function agentLoopConfig(): AgentLoopConfig | undefined {
   const users = (process.env["MULTIREVIEWER_L3_USERS"] ?? "")
@@ -72,7 +72,12 @@ function agentLoopConfig(): AgentLoopConfig | undefined {
     .map((user) => user.trim())
     .filter((user) => user !== "");
   if (users.length === 0) return undefined;
+  const sessionsPerProcess = Number(process.env["MULTIREVIEWER_L3_SESSIONS_PER_PROCESS"] || 1);
+  if (!Number.isInteger(sessionsPerProcess) || sessionsPerProcess < 1) {
+    throw new Error("MULTIREVIEWER_L3_SESSIONS_PER_PROCESS 要是一个正整数");
+  }
   return {
+    sessionsPerProcess,
     users: new Set(users),
     deskboxUrl: required("MULTIREVIEWER_DESKBOX_URL"),
     deskboxToken: required(DESKBOX_TOKEN_ENV),

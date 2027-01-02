@@ -114,7 +114,7 @@ export type SessionKnowledgeWrite = {
   supersedes?: number;
 };
 
-/** agent-loop 引擎读代码的那台 Deskbox 沙箱。密钥不进 IPC,走环境变量(`env.ts`)。 */
+/** agent-loop 引擎读代码的那台 Deskbox 沙箱。它的服务密钥不进 IPC,走环境变量(`env.ts`)。 */
 export type SessionSandbox = {
   url: string;
   /** 这个会话的沙箱名。同名、同仓库、同 commit 找回的是同一台。 */
@@ -127,7 +127,7 @@ export type SessionSandbox = {
   root?: string;
 };
 
-/** 开一个会话要给的那几样。凭据不进 IPC,走环境变量(`env.ts`)。 */
+/** 开一个会话要给的那几样。Pi 引擎的模型凭据不在里面,走环境变量(`env.ts`)。 */
 export type OpenSessionRequest = {
   /** 会话根目录。cwd 是它,只读工具圈在它里面,工作树挂在它下面。 */
   sessionRoot: string;
@@ -154,6 +154,13 @@ export type OpenSessionRequest = {
   agentLoop?: {
     log: readonly LogRow[];
     sandbox: SessionSandbox;
+    /**
+     * 模型密钥。一个进程里的几个会话各用各的,因此跟着会话走,不放环境变量。子进程只把它放在内存里;
+     * 这条消息不许整条进日志。
+     */
+    apiKey: string;
+    /** 这个会话自己的临时目录,会话 skill 铺在里面。 */
+    agentDir: string;
   };
 };
 

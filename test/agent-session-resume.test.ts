@@ -538,18 +538,18 @@ test("旧版本服务只更新过基点:日志同样作废", async () => {
   }
 });
 
-test("真进程:SIGTERM 停在半路,重启后不用人发消息就答完,排着的那条也投出去;切回 Pi 之后清掉日志、接着聊,再切回来也接得上", async () => {
+test("真进程:SIGTERM 停在半路,重启后不用人发消息就答完,排着的那条也投出去;切回 Pi 之后清掉日志、接着聊,再切回来也接得上;每进程会话数前后不同不碍事", async () => {
   const { h, cookie, sessionId, deskbox, requests, close } = await startSessionHarness([
     { text: "没机会说完", usage: OK, release: NEVER },
     { text: "重启之后答完", usage: OK },
     { text: "排着的那条的回答", usage: OK },
     { text: "Pi 的回答", usage: OK },
     { text: "切回来之后的回答", usage: OK },
-  ]);
+  ], { sessionsPerProcess: 4 });
   const dir = mkdtempSync(join(tmpdir(), "multireviewer-session-resume-"));
   testCleanups().push(() => rmSync(dir, { recursive: true, force: true }));
   const store = openStore(h.db.url);
-  const start = async (users: string) => {
+  const start = async (users: string, sessionsPerProcess = "") => {
     const main = spawnMain(dir, {
       ...process.env,
       MULTIREVIEWER_DATABASE_URL: h.db.url,
@@ -560,6 +560,7 @@ test("真进程:SIGTERM 停在半路,重启后不用人发消息就答完,排着
       MULTIREVIEWER_GITEA_URL: h.gitea.url,
       MULTIREVIEWER_GITEA_TOKEN: "bot-pat",
       MULTIREVIEWER_L3_USERS: users,
+      MULTIREVIEWER_L3_SESSIONS_PER_PROCESS: sessionsPerProcess,
       MULTIREVIEWER_DESKBOX_URL: deskbox!.config.deskboxUrl,
       MULTIREVIEWER_DESKBOX_TOKEN: deskbox!.config.deskboxToken,
       MULTIREVIEWER_DESKBOX_TARGET: deskbox!.config.deskboxTarget,
@@ -612,7 +613,7 @@ test("真进程:SIGTERM 停在半路,重启后不用人发消息就答完,排着
     assert.deepEqual(deskbox!.boxes(), []);
     await terminate(third);
 
-    const fourth = await start("member");
+    const fourth = await start("member", "4");
     await ask(fourth, "c4", "切回来说的", 5);
     assert.deepEqual(await store.listUnfinishedAgentSessions(), [sessionId]);
     assert.match(

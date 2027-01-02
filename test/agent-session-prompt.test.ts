@@ -104,7 +104,7 @@ test("agent-loop 引擎的工具不拦根目录外的路径,提示与子代理�
   assert.match(sessionSystemPrompt(REQUEST), refused);
   assert.match(sessionSubagentPrompt(["acme/api"]), /climbs out/);
   const sandbox = { url: "", key: "", target: "", files: [] };
-  assert.doesNotMatch(sessionSystemPrompt({ ...REQUEST, agentLoop: { log: [], sandbox } }), refused);
+  assert.doesNotMatch(sessionSystemPrompt({ ...REQUEST, agentLoop: { log: [], sandbox, apiKey: "", agentDir: "" } }), refused);
   assert.doesNotMatch(sessionSubagentPrompt(["acme/api"], true), /climbs out/);
 });
 
