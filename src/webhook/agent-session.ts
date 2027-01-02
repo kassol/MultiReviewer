@@ -1716,6 +1716,8 @@ function startRun(
     entry.agentLoop && entry.opened ? [] : entry.queue.splice(0, entry.queue.length);
   const held = queued.slice(0, retained);
   const arrived = queued.slice(retained);
+  // 启动期间到的那几条与开跑之后到的同一待遇:子进程报来队列现状之前,镜像里留着它们。
+  entry.queue.push(...arrived);
   const added = last === undefined ? [] : [last];
   for (const message of first ? [...added, ...held, ...arrived] : [...held, ...added, ...arrived]) {
     sendMessage(entry, message);

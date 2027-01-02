@@ -33,6 +33,7 @@ import {
   NEVER,
   POLL_ATTEMPTS,
   POLL_MS,
+  queueOf,
   records,
   requestsAtLeast,
   send,
@@ -725,6 +726,23 @@ test("冷启动开跑之前排进来的消息只投一次,排在留存与触发�
       DURING_BOOT,
     ]);
   } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+test("冷启动开跑之前排进来的消息:子进程还在准备时排队列表里就看得到它", async () => {
+  const { started, reached, release } = await coldBootHarness();
+  const { h, cookie, sessionId, close } = started;
+  try {
+    const open = await holdPendingTake(h.db.url, sessionId);
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    assert.equal((await send(h, cookie, sessionId, "c2", DURING_BOOT)).status, 202);
+    await open();
+    await reached;
+    assert.deepEqual(await queueOf(h, cookie, sessionId), [{ mode: "followUp", text: DURING_BOOT }]);
+  } finally {
+    release();
     await disposeAgentSessions();
     await close();
   }
