@@ -3614,12 +3614,13 @@ async function handleAgentSessionMessage(
     ...(images.length === 0 ? {} : { images }),
     ...(files.length === 0 ? {} : { files }),
   };
-  const accept = async (): Promise<{ fresh: boolean; acceptedAt: string }> =>
+  const accept = async (front = false): Promise<{ fresh: boolean; acceptedAt: string }> =>
     await deps.store.acceptAgentSessionMessage(
       sessionId,
       clientMessageId,
       at(),
       pendingMessage(message),
+      front,
     );
   const seen = await deps.store.acceptedAgentSessionMessage(sessionId, clientMessageId);
   if (seen !== undefined) return accepted(seen);
@@ -3639,7 +3640,8 @@ async function handleAgentSessionMessage(
   const plan = await agentSessionRunPlan(deps, session);
   if ("refusal" in plan) return sendJson(res, plan.refusal.status, { error: plan.refusal.error });
 
-  const acceptance = await accept();
+  const first = await answersPendingQuestionRound(deps.store, sessionId, payload?.answersRound);
+  const acceptance = await accept(first);
   // 并发两次同 id 的提交:主键只让一次插得进去,另一次回那一次的受理结果。
   if (!acceptance.fresh) return accepted(acceptance.acceptedAt);
   deliverAgentSessionMessage(
@@ -3648,7 +3650,7 @@ async function handleAgentSessionMessage(
     message,
     plan.model,
     plan.repos,
-    await answersPendingQuestionRound(deps.store, sessionId, payload?.answersRound),
+    first,
   );
   return accepted(acceptance.acceptedAt);
 }
@@ -3734,7 +3736,7 @@ async function handleStopAgentSession(
     systemAdminMayActOnSurvey: true,
   });
   if (allowed === undefined) return;
-  const stopped = stopAgentSession(sessionId);
+  const stopped = await stopAgentSession(sessionId);
   return sendJson(res, 200, { stopped, queue: await visibleQueue(deps, sessionId) });
 }
 

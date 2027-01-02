@@ -1466,6 +1466,8 @@ export type AgentSessionFileRecord = {
 export type AgentSessionPendingMessage = {
   /** 投给子进程用的消息 id。 */
   id?: string;
+  /** 服务重启后自己接着投。 */
+  resume?: true;
   mode: string;
   text: string;
   /**
@@ -1768,13 +1770,15 @@ type SyncStore = {
   /**
    * 受理一条客户端消息(issue #333)。第一次回 `fresh: true`,同一个 id 重发回
    * `fresh: false` 与第一次的受理时刻——接口据此回原受理结果而不再投递一次。消息本身在同一个
-   * 事务里写进排队消息:回了 202 之后服务没了,它还在。
+   * 事务里写进排队消息:回了 202 之后服务没了,它还在。`front` 让它排在最前面:它是等着人答的那一轮
+   * 提问的答案。
    */
   acceptAgentSessionMessage(
     sessionId: number,
     clientMessageId: string,
     at: string,
     message: AgentSessionPendingMessage,
+    front?: boolean,
   ): AgentSessionMessageAcceptance;
 
   /**
@@ -1791,6 +1795,8 @@ type SyncStore = {
   claimAgentSessionPendingMessages(
     sessionId: number,
   ): (AgentSessionPendingMessage & { id: string })[];
+  /** 人点了停止:排着的这几条等他下次发消息再投,服务重启也不自己跑。 */
+  holdAgentSessionPendingMessages(sessionId: number): void;
   /** 人清空了队列:删掉这几条,或者除这几条之外的全部。 */
   dropAgentSessionPendingMessages(
     sessionId: number,
@@ -1809,9 +1815,9 @@ type SyncStore = {
   agentSessionEntryLinks(sessionId: number): AgentSessionEntryLink[];
   /**
    * 上一个进程没跑完就没了的会话:留着提交日志,或者有受理了还没交到循环手里的消息。服务启动时据它
-   * 接着跑。收尾时从日志里放回来的那几条没有 id,不算:人可能点过停止,等他下次发消息再投。
+   * 接着跑。`logged` 只要前一种。
    */
-  listUnfinishedAgentSessions(): number[];
+  listUnfinishedAgentSessions(only?: { logged: true }): number[];
   /**
    * 这个会话的提交日志,按 seq 升序。日志之后会话记录里又有了消息,说明旧版本服务接着跑过它:
    * 那段日志已经过时,删掉并回空数组,由会话记录重建。

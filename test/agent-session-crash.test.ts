@@ -24,6 +24,7 @@ import {
   requestsAtLeast,
   send,
   startSessionHarness,
+  stop,
   test,
 } from "./support/agent-session.ts";
 import { openStore } from "../src/review/store/index.ts";
@@ -276,6 +277,234 @@ test("跑着的时候排了一条,会话子进程被强杀:它留在排队里看
     }
   } finally {
     await disposeAgentSessions();
+    await close();
+  }
+});
+
+/** 停住会话子进程,做一件事,再强杀它:它来不及处理这期间收到的指令。 */
+async function whileFrozen(act: () => Promise<Response>): Promise<Response> {
+  const workers = sessionWorkers();
+  for (const worker of workers) process.kill(worker, "SIGSTOP");
+  const acting = act();
+  // 旧写法此刻就回了;要等确认的写法等到子进程没了才回。
+  await Promise.race([acting, new Promise((resolve) => setTimeout(resolve, 1000))]);
+  // 有的写法自己就把它收掉了。
+  for (const worker of sessionWorkers().filter((pid) => workers.includes(pid))) process.kill(worker, "SIGKILL");
+  return acting;
+}
+
+for (const when of ["跑着的时候", "第一笔还没落库"] as const) {
+  for (const action of ["清空", "停止"] as const) {
+    test(`${when}${action}回了 200,子进程没来得及处理就没了:重启后不把它跑起来`, async () => {
+      // 重启之后的请求都答:留着不该投的消息,它就会跟着投出去。
+      const harness = await startSessionHarness([
+        ...(when === "跑着的时候" ? [{ text: "没机会说完", usage: OK, release: NEVER }] : []),
+        ...answers(4),
+      ]);
+      const { h, cookie, sessionId, requests, close } = harness;
+      try {
+        assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+        if (when === "跑着的时候") await requestsAtLeast(requests, 1);
+        else await until("子进程没起来", async () => sessionWorkers().length > 0);
+        assert.equal((await send(h, cookie, sessionId, "c2", "不要的一句")).status, 202);
+        if (when === "跑着的时候") {
+          const store = openStore(h.db.url);
+          await until("排着的那条没进日志", async () =>
+            (await store.loadAgentSessionLog(sessionId)).some((row) => row.data.includes("不要的一句")),
+          );
+        }
+        const url = `${h.serverUrl}/api/agent-sessions/${sessionId}`;
+        const response = await whileFrozen(() =>
+          action === "清空"
+            ? fetch(`${url}/queue`, { method: "DELETE", headers: { cookie } })
+            : fetch(`${url}/stop`, { method: "POST", headers: { cookie } }),
+        );
+        assert.equal(response.status, 200);
+        const texts = ((await response.json()) as { queue: { text: string }[] }).queue.map(({ text }) => text);
+        assert.equal(texts.includes("不要的一句"), action === "停止");
+        await idle(h, cookie, sessionId);
+        await disposeAgentSessions();
+        const before = requests.length;
+
+        const main = await startMain(harness);
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        for (const request of requests.slice(before)) assert.ok(!bodyOf(request).includes("不要的一句"));
+        if (action === "停止") {
+          assert.equal(requests.length, before);
+          // 停止不丢排队的:下一条消息带上它们。
+          assert.equal((await send(main.at, cookie, sessionId, "c3", "接着来")).status, 202);
+          await until("排着的没投", async () => (await said(main.at, cookie, sessionId, "不要的一句")) === 1);
+          assert.equal(await said(main.at, cookie, sessionId, MESSAGE), 1);
+        }
+        await main.kill();
+      } finally {
+        await disposeAgentSessions();
+        await close();
+      }
+    }, ["agent-loop"]);
+  }
+}
+
+test("停止之后服务被强杀:重启后不自己接着跑,排着的等下一条消息", async () => {
+  const harness = await startSessionHarness([{ text: "没机会说完", usage: OK, release: NEVER }, ...answers(4)]);
+  const { cookie, sessionId, requests, close } = harness;
+  try {
+    const first = await startMain(harness);
+    assert.equal((await send(first.at, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 1);
+    assert.equal((await send(first.at, cookie, sessionId, "c2", "排着的一句")).status, 202);
+    await stop(first.at, cookie, sessionId);
+    await first.kill();
+
+    const second = await startMain(harness);
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    assert.equal(requests.length, 1);
+    assert.deepEqual((await queueOf(second.at, cookie, sessionId)).map(({ text }) => text), ["排着的一句"]);
+    await second.kill();
+  } finally {
+    await close();
+  }
+});
+
+test("两条消息同时把会话叫起来:先前留着的先投", async () => {
+  const { h, cookie, sessionId, close } = await startSessionHarness(answers(6));
+  try {
+    const store = openStore(h.db.url);
+    await store.putAgentSessionPendingMessages(sessionId, [{ mode: "followUp", text: "先前留着的" }]);
+    const waiting = "SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'agent_session_message'::regclass";
+    const sending = await withTestDb(h.db.url, async (sql) => {
+      await sql("BEGIN");
+      await sql("LOCK TABLE agent_session_message IN SHARE ROW EXCLUSIVE MODE");
+      const both = ["甲", "乙"].map((text) => send(h, cookie, sessionId, text, text));
+      await until("两笔受理没在等锁", async () => (await sql(waiting)).length === 2);
+      await sql("COMMIT");
+      return { both };
+    });
+    for (const response of await Promise.all(sending.both)) assert.equal(response.status, 202);
+    const said = async () =>
+      (await records(h, cookie, sessionId)).flatMap(({ entry }) => {
+        const text = JSON.stringify(entry.message?.content);
+        return entry.message?.role === "user" ? ["先前留着的", "甲", "乙"].filter((one) => text.includes(one)) : [];
+      });
+    await until("三条没都落库", async () => (await said()).length === 3);
+    assert.equal((await said())[0], "先前留着的");
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+test("写工具等人的那句话落了库才写:没落库就强杀,重启重跑也只写一份", async () => {
+  const create = {
+    text: "写下",
+    toolCall: { name: "tracker_create_spec", args: { title: "报销单可以撤回", body: "正文" } },
+    usage: OK,
+  };
+  const harness = await startSessionHarness([create, create, ...answers(5)]);
+  const { h, cookie, sessionId, productId, requests, close } = harness;
+  try {
+    await withTestDb(h.db.url, async (sql) => {
+      await sql(`CREATE FUNCTION hold_user() RETURNS trigger LANGUAGE plpgsql AS
+        'BEGIN IF NEW.entry->''message''->>''role'' = ''user'' THEN PERFORM pg_sleep(60); END IF; RETURN NEW; END'`);
+      await sql(`CREATE TRIGGER hold_user BEFORE INSERT ON agent_session_entry
+        FOR EACH ROW EXECUTE FUNCTION hold_user()`);
+    });
+    const held = "FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'PgSleep'";
+    const store = openStore(h.db.url);
+    const first = await startMain(harness);
+    assert.equal((await send(first.at, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 1);
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    assert.equal((await store.listProductSpecs(productId)).length, 0);
+    await first.kill();
+    await withTestDb(h.db.url, async (sql) => {
+      await sql(`SELECT pg_terminate_backend(pid) ${held}`);
+      await sql("DROP TRIGGER hold_user ON agent_session_entry");
+    });
+
+    const second = await startMain(harness);
+    assert.equal((await send(second.at, cookie, sessionId, "c2", "第二句")).status, 202);
+    await until("第二句没落库", async () => (await said(second.at, cookie, sessionId, "第二句")) === 1);
+    await idle(second.at, cookie, sessionId);
+    assert.equal((await store.listProductSpecs(productId)).length, 1);
+    await second.kill();
+  } finally {
+    await close();
+  }
+}, ["pi"]);
+
+test("提问的答案回了 202 服务就被强杀:重启后它仍排在先前留着的前面", async () => {
+  const { promise: asked, resolve: ask } = Promise.withResolvers<void>();
+  const round = {
+    name: "ask_question_round",
+    args: {
+      questions: [
+        {
+          title: "撤回时限",
+          body: "多久之内可以撤回",
+          options: [
+            { text: "当天", recommended: true },
+            { text: "当月", recommended: false },
+          ],
+          multiple: false,
+        },
+      ],
+    },
+  };
+  const harness = await startSessionHarness([{ text: "先问", toolCall: round, usage: OK, release: asked }, ...answers(6)]);
+  const { cookie, sessionId, requests, close } = harness;
+  try {
+    const first = await startMain(harness);
+    assert.equal((await send(first.at, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 1);
+    assert.equal((await send(first.at, cookie, sessionId, "c2", "排着的一句")).status, 202);
+    ask();
+    await until("没抛出提问", async () =>
+      (await records(first.at, cookie, sessionId)).some(({ type, entry }) => type === "custom" && JSON.stringify(entry).includes("撤回时限")),
+    );
+    await idle(first.at, cookie, sessionId);
+    const seq = (await records(first.at, cookie, sessionId)).find(
+      ({ type, entry }) => type === "custom" && JSON.stringify(entry).includes("撤回时限"),
+    )!.seq;
+    await first.kill();
+
+    const second = await startMain(harness);
+    assert.equal((await send(second.at, cookie, sessionId, "c3", "答案是当天", undefined, undefined, seq)).status, 202);
+    await second.kill();
+
+    const third = await startMain(harness);
+    assert.equal((await send(third.at, cookie, sessionId, "c4", "后来的一句")).status, 202);
+    await until("后来的一句没落库", async () => (await said(third.at, cookie, sessionId, "后来的一句")) === 1);
+    await idle(third.at, cookie, sessionId);
+    assert.match(bodyOf(requests.at(-1)!), new RegExp(`${MESSAGE}[^]*答案是当天[^]*排着的一句[^]*后来的一句`));
+    await third.kill();
+  } finally {
+    await close();
+  }
+}, ["pi"]);
+
+test("刚受理就停止,接着服务被强杀:重启后它不再跑,对话里看得到人说过它", async () => {
+  const harness = await startSessionHarness(answers(4));
+  const { cookie, sessionId, requests, close } = harness;
+  try {
+    const first = await startMain(harness);
+    assert.equal((await send(first.at, cookie, sessionId, "c1", "不该跑的一句")).status, 202);
+    await stop(first.at, cookie, sessionId);
+    await first.kill();
+    const before = requests.length;
+
+    const second = await startMain(harness);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    assert.equal(requests.length, before);
+    assert.deepEqual(await queueOf(second.at, cookie, sessionId), []);
+    assert.equal(await said(second.at, cookie, sessionId, "不该跑的一句"), 1);
+    assert.equal((await send(second.at, cookie, sessionId, "c2", "第二句")).status, 202);
+    await until("第二句没落库", async () => (await said(second.at, cookie, sessionId, "第二句")) === 1);
+    await idle(second.at, cookie, sessionId);
+    // 只跑第二句那一次。
+    assert.equal(requests.length, before + 1);
+    await second.kill();
+  } finally {
     await close();
   }
 });

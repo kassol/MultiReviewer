@@ -64,6 +64,13 @@
       "when": 1798898218250,
       "tag": "0008_clear_hellion",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798900972584,
+      "tag": "0009_demonic_mentor",
+      "breakpoints": true
     }
   ]
 }

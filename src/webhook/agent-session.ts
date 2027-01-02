@@ -63,6 +63,7 @@ import {
 } from "../reviewer/session-files.ts";
 import {
   AGENT_SESSION_BASELINE_UPDATE_CUSTOM_TYPE,
+  STOPPED_BY_PERSON,
   SYSTEM_MESSAGE_ENTRY,
   type AgentSessionMessageMode,
   type SessionCommand,
@@ -267,8 +268,14 @@ type RuntimeEntry = {
   sent: AgentSessionQueuedMessage[];
   /** 交给过子进程的消息 id。开跑时从库里读到的与接口自己投的可能是同一条,只投一次。 */
   delivered: Set<string>;
-  /** 触发冷启动的那一条。还没开跑时清空队列,它不动。 */
-  trigger: string | undefined;
+  /** 触发冷启动的那一条。还没开跑时它就是「当前这一步」:清空不动它,停止停的是它。 */
+  trigger: AgentSessionQueuedMessage | undefined;
+  /** 这一次开跑以来,有消息进了会话记录或提交日志:当前这一步就是它。 */
+  landed: boolean;
+  /** 人说的某句话没能写进会话记录。它可能会重跑,写动作因此一律不做。 */
+  unrecorded: boolean;
+  /** 在等子进程确认停止或清空已经落库的那几个。子进程没了时给 `undefined`。 */
+  awaiting: Set<(state: { seq: number; idle: boolean } | undefined) => void>;
   /** agent-loop 的子进程说它开不起来:日志留着,下一个子进程同样开不起来。 */
   unopenable: boolean;
   /** 子进程的 Pi 会话建好之前攒下的指令。建好之后按顺序补发,一条都不丢。 */
@@ -635,6 +642,7 @@ function landedMessage(entry: RuntimeEntry, record: unknown): string | undefined
     entry.sent.find((sent) => same(sent) && !waiting(sent)) ??
     entry.sent.find(same) ??
     entry.sent.find((sent) => !waiting(sent));
+  entry.landed = true;
   entry.sent = entry.sent.filter((sent) => sent !== landed);
   // 赶在上一回合收尾那一刻到的,子进程直接开跑,不报队列:镜像里的那一份在这里摘。
   entry.queue = entry.queue.filter((queued) => queued !== landed);
@@ -1251,15 +1259,12 @@ async function answerKnowledgeQuery(
  */
 async function answerTrackerRequest(
   deps: AgentSessionRecordDeps,
-  child: ChildProcess,
   session: AgentSessionRecord,
-  requestId: string,
   request: TrackerRequest,
-): Promise<void> {
-  let text: string;
+): Promise<string> {
   const store = deps.store;
   try {
-    text = await runTrackerRequest(
+    return await runTrackerRequest(
       store,
       session.productId,
       session.id,
@@ -1267,9 +1272,20 @@ async function answerTrackerRequest(
       new Date((deps.now ?? Date.now)()).toISOString(),
     );
   } catch (error) {
-    text = `could not reach this product's tracker: ${error instanceof Error ? error.message : String(error)}`;
+    return `could not reach this product's tracker: ${error instanceof Error ? error.message : String(error)}`;
   }
-  child.send({ kind: "tracker-result", requestId, text } satisfies SessionCommand);
+}
+
+/** 写动作没做的理由,给模型看。 */
+const NOT_RECORDED = "nothing was written: this conversation could not be saved. Tell the person to send the message again.";
+
+/**
+ * 等人说的那句话进了会话记录再动手。没进的话,服务一崩这句话会重跑,写动作就做了两遍;写不进去时
+ * 因此不做,回 `refused`。
+ */
+async function afterRecorded<T>(entry: RuntimeEntry, act: () => Promise<T>, refused: T): Promise<T> {
+  await entry.recording;
+  return entry.unrecorded ? refused : act();
 }
 
 /** 这个仓库设置的默认分支(CONTEXT.md 默认分支,issue #350)。没设即 null。 */
@@ -1451,7 +1467,8 @@ async function boot(
         entry.recording = entry.recording
           .then(async () => {
             for (const { record, landed } of batch) {
-              await recordEntry(deps.store, session.id, record, landed);
+              const stored = await recordEntry(deps.store, session.id, record, landed);
+              if (!stored && landed !== undefined) entry.unrecorded = true;
             }
           })
           // 链断了就接不上下一批:`.then` 对一个已拒绝的 promise 直接跳过,这一条之后的条目
@@ -1498,6 +1515,8 @@ async function boot(
               })),
               landed,
             );
+            if (landed.length > 0) entry.landed = true;
+            entry.sent = entry.sent.filter(({ id }) => id === undefined || !landed.includes(id));
             for (const record of records) {
               publishAgentSessionRecord(agentSessionChannel(session.id), record);
             }
@@ -1518,6 +1537,10 @@ async function boot(
         return;
       }
       case "state":
+        // 它之前的提交都在这条链上:链走到这里,确认的事已经落库。
+        entry.recording = entry.recording.then(() =>
+          confirm(entry, { seq: message.seq, idle: message.status !== "running" }),
+        );
         // 过期判据与 `queue` 同一个。
         if (message.seq < entry.queueSeq) return;
         // 交出去的都落库了。
@@ -1572,7 +1595,9 @@ async function boot(
         return;
       case "knowledge-write":
         // 落库在这一侧(issue #360),与查询同律恒回一条:回不去的话那次工具调用永远等下去。
-        void writeSessionKnowledge(deps, session, message.write).then((result) => {
+        void afterRecorded(entry, () => writeSessionKnowledge(deps, session, message.write), {
+          failure: NOT_RECORDED,
+        }).then((result) => {
           child.send({
             kind: "knowledge-write-result",
             requestId: message.requestId,
@@ -1581,7 +1606,9 @@ async function boot(
         });
         return;
       case "knowledge-withdraw":
-        void withdrawSessionKnowledge(deps, session, message.entryId).then((result) => {
+        void afterRecorded(entry, () => withdrawSessionKnowledge(deps, session, message.entryId), {
+          failure: NOT_RECORDED,
+        }).then((result) => {
           child.send({
             kind: "knowledge-write-result",
             requestId: message.requestId,
@@ -1590,7 +1617,9 @@ async function boot(
         });
         return;
       case "tracker-request":
-        void answerTrackerRequest(deps, child, session, message.requestId, message.request);
+        void afterRecorded(entry, () => answerTrackerRequest(deps, session, message.request), NOT_RECORDED).then(
+          (text) => child.send({ kind: "tracker-result", requestId: message.requestId, text }),
+        );
         return;
       case "turn-end":
         // 接在记录链后面(spec #445 第二段):置成空闲的那一刻起下一条消息就开跑,而这一回合
@@ -1600,6 +1629,7 @@ async function boot(
           entry.status = "idle";
           // 没进记录又没在排队的:还没轮到它,这一回合就停了或者坏了。留在队里,下次开跑时投。
           entry.queue.unshift(...entry.sent.filter((sent) => !entry.queue.includes(sent)));
+          confirm(entry, { seq: entry.queueSeq, idle: true });
           // 这一回合投出去的图都该被认领过了。没认领的不留到下一回合:那只会把图串到别的消息上。
           entry.imageRefs.length = 0;
           // 闸换档:执行中计静默,空闲计回收(issue #335)。
@@ -1625,6 +1655,7 @@ async function boot(
     // 子进程没了就从登记表上摘掉:下一条消息从记录表惰性重建一个(issue #335)。
     if (registry.get(session.id) === entry) registry.delete(session.id);
     clearTimers(entry);
+    confirm(entry, undefined);
     // 开起来之前就没了的那一种由 `coldStart` 收尾。
     if (entry.agentLoop && entry.opened && !entry.disposed) {
       entry.disposed = true;
@@ -1662,6 +1693,9 @@ async function boot(
       `[agent-session] 会话 ${session.id} 的记录有缺损,重建后前 ${stored.gap} 条不在上下文里`,
     );
   }
+  const log = agentLoop === undefined ? [] : await deps.store.loadAgentSessionLog(session.id);
+  // 上一个进程没做完的那一步先接着做。
+  if (log.length > 0) entry.landed = true;
   const command: SessionCommand = {
     kind: "open",
     request: {
@@ -1677,7 +1711,7 @@ async function boot(
         ? {}
         : {
             agentLoop: {
-              log: await deps.store.loadAgentSessionLog(session.id),
+              log,
               sandbox: { ...sandboxOf(agentLoop, session), files },
             },
           }),
@@ -1690,44 +1724,19 @@ async function boot(
   return child;
 }
 
-/**
- * 把这个会话的子进程起出来并开跑。
- *
- * `queue` 里留存的那些先投递(上一次停止留下的,issue #334),再投这一条:子进程侧第一条
- * 立刻开跑、后面的进 Pi 的队列,顺序因此就是人当初写下它们的顺序。留存的那几条交出去之后
- * 从镜像里摘掉——排着的定义是「还没投出去」;进了 Pi 队列的那些由它的 `queue_update` 报回来。
- *
- * `retained` 是镜像前面有几条是留存。冷启动那一条的镜像是「从库里取回的留存 + 启动期间新来
- * 的」,新来的排在这一条之后;已有子进程那一条的镜像全是留存,不传即全部。
- *
- * `first` 是提问轮次的答案那一档(issue #406):它排在留存的那几条**前面**。这一轮以提问卡
- * 收尾时留存的消息还排着,让它先投等于用一条更新的用户消息把这张卡片顶成过期——而人紧接着
- * 交上来的答案随后照样送达,卡片上的话与事实相反。留存的那几条仍按原顺序跟在答案后面,
- * 启动期间新来的仍在最后。
- */
+/** 开跑:按给的顺序把这几条交给子进程,第一条立刻开跑,后面的进它的队列。 */
 function startRun(
   sessionId: number,
   entry: RuntimeEntry,
-  /** 不给即没有新消息:服务启动时接着跑上一个进程没跑完的会话。 */
-  last: AgentSessionQueuedMessage | undefined,
-  first = false,
-  retained = entry.queue.length,
+  messages: readonly AgentSessionQueuedMessage[],
 ): void {
   entry.status = "running";
   entry.started = true;
+  entry.landed = false;
+  entry.unrecorded = false;
   // 闸换档:这一刻起计的是执行中的连续静默(issue #335)。
   touch(sessionId, entry);
-  // agent-loop 的子进程自己留着排队消息,再发一遍就成了两条。
-  const queued =
-    entry.agentLoop && entry.opened ? [] : entry.queue.splice(0, entry.queue.length);
-  const held = queued.slice(0, retained);
-  const arrived = queued.slice(retained);
-  // 启动期间到的那几条与开跑之后到的同一待遇:子进程报来队列现状之前,镜像里留着它们。
-  entry.queue.push(...arrived);
-  const added = last === undefined ? [] : [last];
-  for (const message of first ? [...added, ...held, ...arrived] : [...held, ...added, ...arrived]) {
-    sendMessage(entry, message);
-  }
+  for (const message of messages) sendMessage(entry, message);
 }
 
 /** 把一条消息交给子进程。 */
@@ -1745,9 +1754,10 @@ function sendMessage(entry: RuntimeEntry, message: AgentSessionQueuedMessage): v
  * 在这一刻就看得到它在跑——登记晚一拍,两条消息就会同时开跑。
  *
  * 子进程还没起来的那一次连带把它起出来(回收过、判死过与服务刚重启都走这一条,issue #335):
- * 开跑之前到的消息只进镜像,由 `startRun` 排在这一条之后;开跑之后、建好之前到的先攒着
- * (`sendCommand`),建好之后按顺序补发。库里排着的消息先回到镜像里,排在这一条之前一并
- * 投出去。空闲时两种模式都等同直接开跑,`mode` 只在执行中才有分别(spec #329)。
+ * 开跑时按库里排着的顺序投,先前留着的在这一条前面;开跑之后、建好之前到的先攒着(`sendCommand`),
+ * 建好之后按顺序补发。空闲时两种模式都等同直接开跑,`mode` 只在执行中才有分别(spec #329)。
+ *
+ * 几条消息同时到、各自都看到会话空闲时,只有头一条开跑,其余的与执行中到的同一待遇。
  *
  * 辅助模型每次开跑都取当前值(ADR 0029):与子进程此刻用的那一个不同时,落一条系统消息、
  * 回收它、用新模型重建——一个会话的上下文可以续,模型不能半路换着跑。
@@ -1765,9 +1775,11 @@ export function deliverAgentSessionMessage(
   const key = modelKey(model);
   const name = modelName(model);
   const existing = registry.get(session.id);
+  if (existing?.status === "running") return enqueue(existing, message);
   if (existing !== undefined && existing.modelKey === key) {
-    if (message.id !== undefined && existing.delivered.has(message.id)) return;
-    startRun(session.id, existing, message, first);
+    // agent-loop 的子进程自己留着排队消息,再发一遍就成了两条。
+    const held = existing.agentLoop ? [] : existing.queue.splice(0);
+    startRun(session.id, existing, first ? [message, ...held] : [...held, message]);
     return;
   }
   // 换模型那一条系统消息要在重建**之前**落库:`boot` 把整段记录喂回去,晚一步它就进不了
@@ -1789,7 +1801,7 @@ export function deliverAgentSessionMessage(
         ),
       );
   }
-  coldStart(deps, session, model, repos, message, first, switched);
+  coldStart(deps, session, model, repos, message, switched);
 }
 
 /**
@@ -1802,7 +1814,7 @@ export function resumeAgentSession(
   model: AgentSessionModel,
   repos: readonly ProductRepoRecord[],
 ): void {
-  if (!registry.has(session.id)) coldStart(deps, session, model, repos, undefined, false, undefined);
+  if (!registry.has(session.id)) coldStart(deps, session, model, repos, undefined, undefined);
 }
 
 /** 登记一个会话并把它的子进程起出来。`switched` 是还没收完的上一个子进程。 */
@@ -1812,7 +1824,6 @@ function coldStart(
   model: AgentSessionModel,
   repos: readonly ProductRepoRecord[],
   message: AgentSessionQueuedMessage | undefined,
-  first: boolean,
   switched: Promise<unknown> | undefined,
 ): void {
   const key = modelKey(model);
@@ -1837,7 +1848,10 @@ function coldStart(
     started: false,
     sent: [],
     delivered: new Set(),
-    trigger: message?.id,
+    trigger: message,
+    landed: false,
+    unrecorded: false,
+    awaiting: new Set(),
     unopenable: false,
     pending: [],
     imageRefs: [],
@@ -1855,17 +1869,15 @@ function coldStart(
   const booting = (async () => {
     await switched;
     await previous;
-    // 库里排着的那几条:它们排在这一条之前,顺序就是人当初写下的顺序。这一条与它之后受理的由各自
-    // 的请求投。`unshift` 而不是整列赋值——上面两次 `await` 里到的消息已经在镜像里,不把它们抹掉。
-    let held: AgentSessionQueuedMessage[] = [];
+    // 库里排着的顺序就是投递的顺序。同时到的几条各有各的请求,谁先走到这里都一样。
+    let waiting = message === undefined ? [] : [message];
     try {
-      const waiting = await deps.store.claimAgentSessionPendingMessages(session.id);
-      const at = waiting.findIndex(({ id }) => id === message?.id);
-      const known = new Set([...entry.delivered, ...entry.queue.map(({ id }) => id)]);
-      held = waiting
-        .slice(0, at === -1 ? undefined : at)
-        .filter(({ id }) => !known.has(id))
-        .map(queuedMessage);
+      const rows = await deps.store.claimAgentSessionPendingMessages(session.id);
+      // 服务启动时自己接着跑的那一种:人点了停止之后留着的不投。
+      const last = message === undefined ? rows.findLastIndex(({ resume }) => resume) : rows.length;
+      waiting = rows.slice(0, last + 1).map(queuedMessage);
+      // 受理之后、登记之前人清空过:清的是排队的,触发的这一条照跑。
+      if (message !== undefined && !rows.some(({ id }) => id === message.id)) waiting.push(message);
     } catch (error) {
       // 取不出来照样开跑(issue #463):那几条仍在库里,下一次冷启动再取——代价是这一次它们排到了
       // 这一条后面。
@@ -1874,11 +1886,19 @@ function coldStart(
         error instanceof Error ? error.message : String(error),
       );
     }
-    if (entry.retainedCleared) held = [];
     // 上面两次 `await` 里被收拢了:子进程不再起,这几条都还在库里。
     if (entry.disposed) throw new Error("会话已经收拢");
-    entry.queue.unshift(...held);
-    startRun(session.id, entry, message, first, held.length);
+    // 取的途中人清空过:只剩触发的那一条与清空之后到的。
+    if (entry.retainedCleared) {
+      const kept = new Set([message?.id, ...entry.queue.map(({ id }) => id)]);
+      waiting = waiting.filter(({ id }) => kept.has(id));
+    }
+    const read = new Set(waiting.map(({ id }) => id));
+    const all = [...waiting, ...entry.queue.filter(({ id }) => !read.has(id))];
+    // 触发的那一条之后的在镜像里看得见。
+    const at = message === undefined ? all.length : all.findIndex(({ id }) => id === message.id);
+    entry.queue = all.slice(at + 1);
+    startRun(session.id, entry, all);
     return boot(deps, session, model, repos, entry);
   })();
   entry.booting = booting;
@@ -1915,8 +1935,7 @@ function coldStart(
 }
 
 /**
- * 执行中把一条消息按模式排进队列(issue #334)。镜像先记上:接口已经回了 202,面板紧接着读
- * 排队列表就该看得到它,子进程的 `queue_update` 到了再对齐。
+ * 执行中把一条消息按模式排进队列(issue #334)。
  *
  * 这一条不解析仓库与辅助模型:子进程已经开着,那两样是开跑时取的值。会话不在跑时不会走到
  * 这里——接口按状态分流。受理那一笔写库的途中子进程可能没了,那时它留在库里,下次开跑时投递。
@@ -1930,9 +1949,18 @@ export async function queueAgentSessionMessage(
   // 上一个子进程还在收尾时等它:它手上的消息是先说的。
   if (!registry.has(sessionId)) await closing.get(sessionId);
   const entry = registry.get(sessionId);
-  // 开跑那一刻从库里读到了这一条:已经投过。
-  if (entry === undefined || (message.id !== undefined && entry.delivered.has(message.id))) return;
+  if (entry === undefined) return;
   entry.lastActiveAt = at;
+  enqueue(entry, message);
+}
+
+/**
+ * 把一条消息排进在跑的会话。镜像先记上:接口已经回了 202,面板紧接着读排队列表就该看得到它,
+ * 子进程的 `queue_update` 到了再对齐。
+ */
+function enqueue(entry: RuntimeEntry, message: AgentSessionQueuedMessage): void {
+  // 开跑那一刻从库里读到了这一条:已经投过。
+  if (message.id !== undefined && entry.delivered.has(message.id)) return;
   // 插话排在排队之前,与子进程报来的队列同一个次序(`syncQueue`):Pi 在回合边界先取插话,
   // 排队的要等 agent 本来要停的那一刻,这就是它们实际的投递顺序。
   const firstFollowUp = entry.queue.findIndex((queued) => queued.mode === "followUp");
@@ -1941,9 +1969,40 @@ export async function queueAgentSessionMessage(
   } else {
     entry.queue.push(message);
   }
-  // 还没开跑:只记镜像,`startRun` 连同留存与触发那一条按顺序发出、图片引用也由它按发送顺序记。
-  if (!entry.started) return;
-  sendMessage(entry, message);
+  // 还没开跑:只记镜像,开跑时连同库里排着的按顺序发出。
+  if (entry.started) sendMessage(entry, message);
+}
+
+/** 子进程多久没确认停止或清空就不再等它。 */
+const CONFIRM_TIMEOUT_MS = 10_000;
+
+function confirm(entry: RuntimeEntry, state: { seq: number; idle: boolean } | undefined): void {
+  for (const check of [...entry.awaiting]) check(state);
+}
+
+/**
+ * 等子进程报来:序号 `seq` 为止的指令都做完并落了库,`idle` 还要求会话停下来了。子进程没了,或者开起来
+ * 之后到时限还没报,回 false。
+ */
+function confirmation(entry: RuntimeEntry, wanted: { seq: number; idle: boolean }): Promise<boolean> {
+  return new Promise((resolve) => {
+    let timer: NodeJS.Timeout | undefined;
+    const settle = (confirmed: boolean) => {
+      clearTimeout(timer);
+      entry.awaiting.delete(check);
+      resolve(confirmed);
+    };
+    const check = (state: { seq: number; idle: boolean } | undefined) => {
+      if (state === undefined) settle(false);
+      else if (state.seq >= wanted.seq && (state.idle || !wanted.idle)) settle(true);
+    };
+    entry.awaiting.add(check);
+    void Promise.resolve(entry.booting)
+      .catch(() => {})
+      .then(() => {
+        if (entry.awaiting.has(check)) timer = setTimeout(() => settle(false), CONFIRM_TIMEOUT_MS).unref();
+      });
+  });
 }
 
 /**
@@ -1953,6 +2012,8 @@ export async function queueAgentSessionMessage(
  * 投出去,而人刚刚明明点了清空。
  *
  * agent-loop 的子进程没了而日志还在时,日志里排着的那几条也清掉,没做完的那一步不动。
+ *
+ * 返回时已经落库:日志由子进程写,因此等它确认;它没确认就没了的,由这一侧清日志。
  */
 export async function clearAgentSessionQueue(store: Store, sessionId: number): Promise<void> {
   if (!registry.has(sessionId)) await closing.get(sessionId);
@@ -1970,44 +2031,105 @@ export async function clearAgentSessionQueue(store: Store, sessionId: number): P
   const which = started
     ? { only: idsOf([...queue, ...entry.sent.filter((message) => !kept.includes(message))]) }
     : // 还没开跑:留存还在库里或正被取出,镜像里没有它们。
-      { except: [...idsOf(kept), ...(trigger === undefined ? [] : [trigger])] };
+      { except: idsOf([...kept, ...(trigger === undefined ? [] : [trigger])]) };
   entry.sent = kept;
   entry.queue = [];
   if (!started) entry.retainedCleared = true;
   // 队列空了:空闲着的这个会话从此刻起计回收(issue #335)。
   rearm(sessionId, entry);
-  sendCommand(entry, {
-    kind: "clear-queue",
-    ...(entry.agentLoop ? { seq: ++entry.queueSeq } : {}),
-  });
+  if (!entry.agentLoop) {
+    sendCommand(entry, { kind: "clear-queue" });
+    return store.dropAgentSessionPendingMessages(sessionId, which);
+  }
+  const seq = ++entry.queueSeq;
+  const cleared = confirmation(entry, { seq, idle: false });
+  sendCommand(entry, { kind: "clear-queue", seq });
   await store.dropAgentSessionPendingMessages(sessionId, which);
+  // 还没开起来、又没有日志:排着的都在上面删掉的那张表里。
+  if (!opened && !(await store.listUnfinishedAgentSessions({ logged: true })).includes(sessionId)) return;
+  if (await cleared) return;
+  await withoutChild(sessionId, entry, async () => {
+    await settleLog(sessionId, entry, true);
+    await clearStoredLog(store, sessionId);
+  });
+}
+
+/** 子进程没确认就没了,或者不再等它:收掉它,等它收完尾,再由这一侧照库里的状态做 `work`。 */
+function withoutChild(
+  sessionId: number,
+  entry: RuntimeEntry,
+  work: () => Promise<void>,
+): Promise<void> {
+  if (registry.get(sessionId) === entry) registry.delete(sessionId);
+  // 它自己没了的那一种已经在收尾。
+  const settling = closing.get(sessionId);
+  entry.disposed = true;
+  clearTimers(entry);
+  killChild(entry.child);
+  void letGo(entry).catch(() => {});
+  return whileClosing(sessionId, Promise.resolve(settling).then(work));
 }
 
 /** 清掉一个没有子进程的会话排着的消息。 */
 async function clearStoredQueue(store: Store, sessionId: number): Promise<void> {
-  const log = await store.loadAgentSessionLog(sessionId);
-  if (log.length > 0) {
-    const { clearQueuedMessages } = await agentLoopTools();
-    await clearQueuedMessages({
-      load: async () => log,
-      // 撤下排着的消息不产生会话记录。
-      append: async (rows) => void (await store.appendAgentSessionLog(sessionId, rows, [])),
-    });
-  }
+  await clearStoredLog(store, sessionId);
   await store.putAgentSessionPendingMessages(sessionId, []);
 }
 
+/** 清掉提交日志里排着的消息。 */
+async function clearStoredLog(store: Store, sessionId: number): Promise<void> {
+  const log = await store.loadAgentSessionLog(sessionId);
+  if (log.length === 0) return;
+  const { clearQueuedMessages } = await agentLoopTools();
+  await clearQueuedMessages({
+    load: async () => log,
+    // 撤下排着的消息不产生会话记录。
+    append: async (rows) => void (await store.appendAgentSessionLog(sessionId, rows, [])),
+  });
+}
+
 /**
- * 停止(issue #334):只中止当前这一步。排队消息留在镜像里,下次开跑时投递;被中止的回复与
- * 「人点了停止」那条系统消息由子进程落进会话记录。
+ * 停止(issue #334):只中止当前这一步。排队消息留着,人下次发消息时投递,服务重启也不自己跑;被中止的
+ * 回复与「人点了停止」那条系统消息落进会话记录。
+ *
+ * 返回时已经落库。子进程还没开起来,或者没确认就没了,由这一侧照库里的状态停。
  *
  * 回 false 即空操作——会话空闲时没有「当前这一步」可中止,那不是错误,接口照样回 200。
  */
-export function stopAgentSession(sessionId: number): boolean {
+export async function stopAgentSession(sessionId: number): Promise<boolean> {
   const entry = registry.get(sessionId);
   if (entry === undefined || entry.status !== "running") return false;
-  sendCommand(entry, { kind: "stop" });
+  const { store } = entry.deps;
+  // 没确认的那一刻就接手,中间不让下一条消息插进来照着旧日志开跑。
+  const stopping = entry.opened
+    ? confirmation(entry, { seq: entry.queueSeq, idle: true }).then((stopped) =>
+        stopped ? undefined : stopStored(sessionId, entry),
+      )
+    : stopStored(sessionId, entry);
+  if (entry.opened) sendCommand(entry, { kind: "stop" });
+  await Promise.all([stopping, store.holdAgentSessionPendingMessages(sessionId)]);
   return true;
+}
+
+/**
+ * 不靠子进程把一个会话停下来:丢掉日志里没做完的那一步,日志里排着的放回排队消息。当前那一条还没进
+ * 会话记录的话由这一侧记上——人说过它,而它不该再跑。
+ */
+function stopStored(sessionId: number, entry: RuntimeEntry): Promise<void> {
+  const { deps } = entry;
+  return withoutChild(sessionId, entry, async () => {
+    await settleLog(sessionId, entry, false);
+    const current = entry.started
+      ? entry.sent.find((sent) => !entry.queue.includes(sent))
+      : entry.trigger;
+    if (current !== undefined && !entry.landed) {
+      const base = await ownEntryBase(deps, sessionId);
+      const content = [{ type: "text", text: sentText(current) }, ...(current.images ?? [])];
+      const message = { role: "user", content, timestamp: deps.now() };
+      await recordEntry(deps.store, sessionId, { ...base, type: "message", message }, current.id);
+    }
+    await recordSystemMessage(deps, sessionId, STOPPED_BY_PERSON);
+  });
 }
 
 /** 等这个子进程退出,或等到上限。回 true 即它自己退了。 */

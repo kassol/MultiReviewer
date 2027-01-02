@@ -1,4 +1,4 @@
-import { index, integer, pgTable, primaryKey, text } from "drizzle-orm/pg-core";
+import { boolean, index, integer, pgTable, primaryKey, text } from "drizzle-orm/pg-core";
 import { isoTimestamp, jsonText } from "./columns.ts";
 import { product } from "./products.ts";
 
@@ -129,7 +129,7 @@ export const agentSessionLog = pgTable(
 
 /**
  * 受理了、还没进会话记录或提交日志的消息。回 202 之前随受理一起写下,落进那两处之一的同一个事务里
- * 删掉:服务什么时候没了,一条消息都恰好在其中一处。
+ * 删掉:服务什么时候没了,一条消息都恰好在其中一处。`seq` 的顺序就是投递的顺序。
  */
 export const agentSessionPendingMessage = pgTable(
   "agent_session_pending_message",
@@ -140,6 +140,8 @@ export const agentSessionPendingMessage = pgTable(
     seq: integer().notNull(),
     /** 投给子进程用的消息 id。旧版本写下的行没有,取出时补上。 */
     id: text(),
+    /** 服务重启后要不要自己接着投。受理时为真;人点了停止就为假,等他下次发消息。 */
+    resume: boolean().notNull().default(false),
     mode: text().notNull(),
     text: text().notNull(),
     /** 这一条带的那几张图的文件引用,原样一段 JSON(issue #336)。没带图即 NULL。 */

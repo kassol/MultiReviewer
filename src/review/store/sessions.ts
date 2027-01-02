@@ -16,11 +16,11 @@ import {
   gt,
   gte,
   inArray,
-  isNotNull,
   isNull,
   lte,
   lt,
   max,
+  min,
   notInArray,
   or,
   sql,
@@ -181,6 +181,7 @@ function entryRecord(row: EntryRow): AgentSessionEntryRecord {
 function pendingMessage(row: typeof agentSessionPendingMessage.$inferSelect): AgentSessionPendingMessage {
   return {
     ...(row.id === null ? {} : { id: row.id }),
+    ...(row.resume ? { resume: true } : {}),
     mode: row.mode,
     text: row.text,
     ...(row.images === null ? {} : { images: row.images }),
@@ -208,6 +209,7 @@ type SessionsMethods = Pick<
   | "acceptAgentSessionMessage"
   | "putAgentSessionPendingMessages"
   | "claimAgentSessionPendingMessages"
+  | "holdAgentSessionPendingMessages"
   | "dropAgentSessionPendingMessages"
   | "listAgentSessionPendingMessages"
   | "agentSessionEntryLinks"
@@ -304,6 +306,7 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
         sessionId,
         seq: index + 1,
         id: message.id ?? null,
+        resume: message.resume ?? false,
         mode: message.mode,
         text: message.text,
         images: message.images ?? null,
@@ -502,7 +505,7 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
       return row?.acceptedAt;
     },
 
-    async acceptAgentSessionMessage(sessionId, clientMessageId, at, message) {
+    async acceptAgentSessionMessage(sessionId, clientMessageId, at, message, front = false) {
       return transaction(async () => {
         // 主键挡重入队:插入不成立即这个 id 已经受理过,回第一次那一刻。先查后插在并发两次
         // 提交时挡不住,主键挡得住。
@@ -526,13 +529,17 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
         // 同一个会话的两次受理在这里排队,序号才不会撞。不用会话那一行的锁:上面那句插入已经拿着它的
         // 外键共享锁,两次受理再各自升级就互相等死。
         await orm.execute(sql`SELECT pg_advisory_xact_lock(${sessionId})`);
-        const [last] = await orm
-          .select({ seq: max(agentSessionPendingMessage.seq) })
+        const { seq } = agentSessionPendingMessage;
+        const [ends] = await orm
+          .select({ first: min(seq), last: max(seq) })
           .from(agentSessionPendingMessage)
           .where(eq(agentSessionPendingMessage.sessionId, sessionId));
-        await orm
-          .insert(agentSessionPendingMessage)
-          .values({ sessionId, seq: (last?.seq ?? 0) + 1, ...message });
+        await orm.insert(agentSessionPendingMessage).values({
+          sessionId,
+          seq: front ? (ends?.first ?? 1) - 1 : (ends?.last ?? 0) + 1,
+          ...message,
+          resume: true,
+        });
         return { acceptedAt: at, fresh: true };
       });
     },
@@ -556,6 +563,13 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
       });
     },
 
+    async holdAgentSessionPendingMessages(sessionId) {
+      await orm
+        .update(agentSessionPendingMessage)
+        .set({ resume: false })
+        .where(eq(agentSessionPendingMessage.sessionId, sessionId));
+    },
+
     async dropAgentSessionPendingMessages(sessionId, which) {
       if ("only" in which) return dropPending(sessionId, which.only);
       const { id } = agentSessionPendingMessage;
@@ -570,7 +584,9 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
     },
 
     async listAgentSessionPendingMessages(sessionId) {
-      return (await pendingOf(sessionId)).map(({ id: _id, ...message }) => message);
+      return (await pendingOf(sessionId)).map(
+        ({ id: _id, resume: _resume, ...message }) => message,
+      );
     },
 
     async agentSessionEntryLinks(sessionId) {
@@ -585,17 +601,18 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
         .orderBy(asc(agentSessionEntry.seq));
     },
 
-    async listUnfinishedAgentSessions() {
-      const rows = await orm
-        .select({ sessionId: agentSessionLog.sessionId })
-        .from(agentSessionLog)
-        .union(
-          orm
-            .select({ sessionId: agentSessionPendingMessage.sessionId })
+    async listUnfinishedAgentSessions(only) {
+      const logged = await orm
+        .selectDistinct({ sessionId: agentSessionLog.sessionId })
+        .from(agentSessionLog);
+      const waiting = only?.logged
+        ? []
+        : await orm
+            .selectDistinct({ sessionId: agentSessionPendingMessage.sessionId })
             .from(agentSessionPendingMessage)
-            .where(isNotNull(agentSessionPendingMessage.id)),
-        );
-      return rows.map((row) => row.sessionId).sort((a, b) => a - b);
+            .where(eq(agentSessionPendingMessage.resume, true));
+      const ids = new Set([...logged, ...waiting].map((row) => row.sessionId));
+      return [...ids].sort((a, b) => a - b);
     },
 
     async loadAgentSessionLog(sessionId) {
