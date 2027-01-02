@@ -3,6 +3,7 @@
  * 由面板的设置页管(issue #66)。
  */
 import { readFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { buildReviewers } from "./config.ts";
 import { createDrain } from "./drain.ts";
 import { closeStorePools, migrateStore, openStore } from "./review/store/index.ts";
@@ -180,7 +181,8 @@ const server = await createWebhookServer({
 });
 
 server.listen(port, () => {
-  console.log(`MultiReviewer webhook 监听 ${port}`);
+  // 端口给 0 时由内核挑,日志里写真正监听的那一个。
+  console.log(`MultiReviewer webhook 监听 ${(server.address() as AddressInfo).port}`);
 });
 
 /**

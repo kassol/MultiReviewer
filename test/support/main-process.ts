@@ -15,21 +15,21 @@ export type MainProcess = {
   child: Awaited<ReturnType<typeof spawn>>;
   /** 到此刻为止的 stdout 加 stderr。 */
   output: () => string;
-  /** 监听行首次出现时 resolve。进程没起来就一直不 resolve,也不 reject。 */
-  listening: Promise<void>;
+  /** 监听行首次出现时给出端口。进程没起来就退出时 reject,并带上它的输出。 */
+  listening: Promise<number>;
 };
 
 export function spawnMain(cwd: string, env: NodeJS.ProcessEnv): MainProcess {
   const child = spawn(process.execPath, [MAIN], { cwd, env });
   let output = "";
-  let announce = (): void => {};
-  const listening = new Promise<void>((resolve) => {
-    announce = resolve;
-  });
+  const { promise: listening, resolve, reject } = Promise.withResolvers<number>();
+  listening.catch(() => {});
   const collect = (chunk: Buffer): void => {
     output += chunk.toString("utf8");
-    if (output.includes(LISTENING)) announce();
+    const port = new RegExp(`${LISTENING} (\\d+)\\n`).exec(output);
+    if (port !== null) resolve(Number(port[1]));
   };
+  child.on("close", (code) => reject(new Error(`进程没开始监听就退出了,退出码 ${code}\n${output}`)));
   child.stdout?.on("data", collect);
   child.stderr?.on("data", collect);
   return { child, output: () => output, listening };

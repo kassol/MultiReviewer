@@ -74,7 +74,7 @@ async function boot(
       resolve({ listening: started, output: output(), dir });
     };
     const timer = setTimeout(() => settle(false), BOOT_TIMEOUT_MS);
-    void listening.then(() => settle(true));
+    listening.then(() => settle(true), () => {});
     child.on("exit", () => settle(output().includes(LISTENING)));
   });
 }

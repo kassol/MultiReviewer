@@ -205,7 +205,7 @@ test("没有进行中轮次时 SIGTERM 立即退出,退出码 0", async () => {
     MULTIREVIEWER_GITEA_URL: "",
     MULTIREVIEWER_GITEA_TOKEN: "",
   });
-  void listening.then(() => child.kill("SIGTERM"));
+  listening.then(() => child.kill("SIGTERM"), () => {});
 
   const code = await new Promise<number | null>((resolve) => {
     child.on("exit", resolve);

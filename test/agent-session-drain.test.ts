@@ -10,8 +10,6 @@
  * 实例,而不是把面板的建表流程再走一遍。真进程与用例连的是同一个测试库。
  */
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,15 +40,6 @@ const QUEUED = "排空之前排着的那一句";
 const AFTER_RESTART = "重启之后再说一句";
 
 const cleanups = testCleanups();
-
-/** 内核挑一个空闲端口再还回去:真进程要一个定死的端口,面板请求才打得进去。 */
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return port;
-}
 
 /** 等一个条件成真,或等到上限就失败。等的都是库里的行与假服务那一侧的事实。 */
 async function until(what: string, ready: () => boolean | Promise<boolean>): Promise<void> {
@@ -129,20 +118,20 @@ test("SIGTERM:在跑的会话被中止并记明原因,进程按时退出;重启�
   // 全局模型组合代表升级前已存在的状态,与 harness 同一做法:运行期写要走设置页的门禁。
   // **排在模型服务播种之后**:那道门禁要这一组此刻跑得动,服务还没落库时它整份不写。
   assert.equal(await putGlobalSettings(store, { reviewersJson: JSON.stringify([HARNESS_SPEC]) }), true);
-  const port = await freePort();
   const env = {
     ...process.env,
     MULTIREVIEWER_DATABASE_URL: databaseUrl,
     MULTIREVIEWER_DATA_DIR: database.dataDir,
     MULTIREVIEWER_CACHE_DIR: join(dir, "worktrees"),
-    MULTIREVIEWER_BASE_URL: `http://localhost:${port}`,
-    MULTIREVIEWER_PORT: String(port),
+    MULTIREVIEWER_BASE_URL: "http://localhost:3000",
+    // 内核挑端口。先挑好再交给它的话,中间会被别的进程占走。
+    MULTIREVIEWER_PORT: "0",
     MULTIREVIEWER_GITEA_URL: gitea.url,
     MULTIREVIEWER_GITEA_TOKEN: "bot-pat",
     [CREDENTIAL_MASTER_KEY_ENV]: PANEL_CREDENTIAL_MASTER_KEY,
     GITHUB_TOKEN: "",
   };
-  const serverUrl = `http://127.0.0.1:${port}`;
+  let serverUrl = "";
 
   /** 登录一次,拿这个人的会话 cookie。进程换了一个之后照样要重新拿一次。 */
   const login = async (): Promise<string> => {
@@ -176,7 +165,7 @@ test("SIGTERM:在跑的会话被中止并记明原因,进程按时退出;重启�
   cleanups.push(() => {
     first.child.kill("SIGKILL");
   });
-  await first.listening;
+  serverUrl = `http://127.0.0.1:${await first.listening}`;
   const cookie = await login();
   await send(cookie, "c1", FIRST);
   await send(cookie, "c2", QUEUED);
@@ -210,7 +199,7 @@ test("SIGTERM:在跑的会话被中止并记明原因,进程按时退出;重启�
   cleanups.push(() => {
     second.child.kill("SIGKILL");
   });
-  await second.listening;
+  serverUrl = `http://127.0.0.1:${await second.listening}`;
   assert.ok(second.output().includes(LISTENING), second.output());
   const again = await login();
   await send(again, "c3", AFTER_RESTART);
