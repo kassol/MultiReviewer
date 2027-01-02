@@ -253,3 +253,29 @@ test("写工具已经写下、结果还没落库时服务被强杀:重启后不�
     await close();
   }
 });
+
+test("跑着的时候排了一条,会话子进程被强杀:它留在排队里看得见,只投一次", async () => {
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness([
+    { text: "没机会说完", usage: OK, release: NEVER },
+    ...answers(4),
+  ]);
+  try {
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 1);
+    await until("第一条没落库", async () => (await said(h, cookie, sessionId, MESSAGE)) === 1);
+    assert.equal((await send(h, cookie, sessionId, "c2", "排着的一句")).status, 202);
+    for (const worker of sessionWorkers()) process.kill(worker, "SIGKILL");
+    await idle(h, cookie, sessionId);
+    assert.deepEqual(await queueOf(h, cookie, sessionId), [{ mode: "followUp", text: "排着的一句" }]);
+
+    assert.equal((await send(h, cookie, sessionId, "c3", "第三句")).status, 202);
+    await until("第三句没落库", async () => (await said(h, cookie, sessionId, "第三句")) === 1);
+    await idle(h, cookie, sessionId);
+    for (const text of [MESSAGE, "排着的一句"]) {
+      assert.equal(await said(h, cookie, sessionId, text), 1, text);
+    }
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
