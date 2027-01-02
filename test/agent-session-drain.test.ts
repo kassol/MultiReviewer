@@ -186,13 +186,11 @@ test("SIGTERM:在跑的会话被中止并记明原因,进程按时退出;重启�
     (record) => record.type === "custom" && JSON.stringify(record.entry).includes("排空"),
   );
   assert.equal(system.length, 1, JSON.stringify(await records()));
-  // 排着的那一条落了库:它还没投出去,重建时才投。
+  // 排着的那一条在库里:它还没投出去,重建时才投。
   const pending = openStore(databaseUrl);
-  assert.deepEqual(await pending.takeAgentSessionPendingMessages(session.id), [
+  assert.deepEqual(await pending.listAgentSessionPendingMessages(session.id), [
     { mode: "followUp", text: QUEUED },
   ]);
-  // 读完就删,再放回去:下面那个进程要的正是它。
-  await pending.putAgentSessionPendingMessages(session.id, [{ mode: "followUp", text: QUEUED }]);
 
   // ── 第二个进程:同一个库。人下次发消息才重建,中止前排着的那条一并投递 ──
   const second = spawnMain(dir, env);
@@ -213,9 +211,9 @@ test("SIGTERM:在跑的会话被中止并记明原因,进程按时退出;重启�
   assert.ok(!rebuilt.includes(AFTER_RESTART), "重启之后那条抢在排着的前面投出去了");
   const last = stub.requests[2]!.messages.map((message) => message.content).join("\n");
   assert.match(last, new RegExp(AFTER_RESTART));
-  // 排队消息投出去就不留:重建那一刻取出即删。
+  // 进了会话记录就不再排着。
   const drained = openStore(databaseUrl);
-  assert.deepEqual(await drained.takeAgentSessionPendingMessages(session.id), []);
+  assert.deepEqual(await drained.listAgentSessionPendingMessages(session.id), []);
 
   second.child.kill("SIGTERM");
   await new Promise<void>((resolve) => {

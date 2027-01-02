@@ -17,7 +17,6 @@ import {
   agentSessionStatus,
   disposeAgentSessions,
   killChild,
-  reclaimAgentSession,
 } from "../src/webhook/agent-session.ts";
 import { withTestDb } from "./support/git-fixture.ts";
 import { GITEA_REPO, HARNESS_SPEC } from "./support/panel-harness.ts";
@@ -777,7 +776,7 @@ test("冷启动开跑之前排空:留存的、触发启动的与这段里排进�
   }
 });
 
-test("冷启动开跑之前删会话:启动链收场时不把排队消息落回库里", async () => {
+test("冷启动开跑之前删会话:启动链收场,库里什么都不留", async () => {
   const { h, cookie, sessionId, close } = await startSessionHarness([
     { text: "用不到", usage: { input: 1, output: 1 } },
   ]);
@@ -786,16 +785,14 @@ test("冷启动开跑之前删会话:启动链收场时不把排队消息落回�
     await store.putAgentSessionPendingMessages(sessionId, [{ mode: "followUp", text: RETAINED }]);
     const release = await holdPendingTake(h.db.url, sessionId);
     assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
-    // 删会话那一路在删行之前收拢(issue #463):这之后启动链落回去的每一行都会撞上删行。
-    await reclaimAgentSession(sessionId);
+    const deleting = fetch(`${h.serverUrl}/api/agent-sessions/${sessionId}`, {
+      method: "DELETE",
+      headers: { cookie },
+    });
     await release();
-
-    // 留存被取走即启动链已过了取留存那一步,收场只差几个微任务;修之前它随即落回两行。
-    for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt += 1) {
-      if ((await store.listAgentSessionPendingMessages(sessionId)).length === 0) break;
-      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-    }
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal((await deleting).status, 204);
+    await disposeAgentSessions();
+    assert.equal(await store.getAgentSession(sessionId), undefined);
     assert.deepEqual(await store.listAgentSessionPendingMessages(sessionId), []);
   } finally {
     await disposeAgentSessions();
@@ -814,19 +811,20 @@ test("冷启动取留存失败:这一条照样开跑,留存留在库里", async 
     await store.putAgentSessionPendingMessages(sessionId, [{ mode: "followUp", text: RETAINED }]);
     const release = await holdPendingTake(h.db.url, sessionId);
     assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
-    // 取留存那一笔事务读表时表不在:抛错、回滚。
-    await admin.query("ALTER TABLE agent_session_pending_message RENAME TO pending_away");
+    // 取留存那一笔先给旧版本写下的那几行补 id:让它抛错、回滚。
+    await admin.query(`
+      CREATE FUNCTION refuse_claim() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''claim refused''; END';
+      CREATE TRIGGER refuse_claim BEFORE UPDATE ON agent_session_pending_message
+        FOR EACH ROW EXECUTE FUNCTION refuse_claim();`);
     await release();
 
     await requestsAtLeast(requests, 1);
     await idle(h, cookie, sessionId);
-    await admin.query("ALTER TABLE pending_away RENAME TO agent_session_pending_message");
     assert.deepEqual(userTexts(await records(h, cookie, sessionId)), [MESSAGE]);
     assert.deepEqual(await store.listAgentSessionPendingMessages(sessionId), [
       { mode: "followUp", text: RETAINED },
     ]);
   } finally {
-    await admin.query("ALTER TABLE IF EXISTS pending_away RENAME TO agent_session_pending_message");
     await admin.end();
     await disposeAgentSessions();
     await close();

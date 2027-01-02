@@ -128,8 +128,8 @@ export const agentSessionLog = pgTable(
 );
 
 /**
- * 还没投递出去的排队消息(issue #335)。投递出去就整段删掉——「排着」的定义就是「还没投出
- * 去」,留着就会重复投。
+ * 受理了、还没进会话记录或提交日志的消息。回 202 之前随受理一起写下,落进那两处之一的同一个事务里
+ * 删掉:服务什么时候没了,一条消息都恰好在其中一处。
  */
 export const agentSessionPendingMessage = pgTable(
   "agent_session_pending_message",
@@ -138,6 +138,8 @@ export const agentSessionPendingMessage = pgTable(
       .notNull()
       .references(() => agentSession.id),
     seq: integer().notNull(),
+    /** 投给子进程用的消息 id。旧版本写下的行没有,取出时补上。 */
+    id: text(),
     mode: text().notNull(),
     text: text().notNull(),
     /** 这一条带的那几张图的文件引用,原样一段 JSON(issue #336)。没带图即 NULL。 */

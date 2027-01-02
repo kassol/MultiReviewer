@@ -57,6 +57,13 @@
       "when": 1798858407171,
       "tag": "0007_wooden_quicksilver",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798898218250,
+      "tag": "0008_clear_hellion",
+      "breakpoints": true
     }
   ]
 }

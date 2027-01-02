@@ -1459,11 +1459,13 @@ export type AgentSessionFileRecord = {
 };
 
 /**
- * 一条还没投递出去的排队消息(issue #335)。`mode` 的取值与 IPC 那一侧的
+ * 一条受理了、还没进会话记录或提交日志的消息(issue #335)。`mode` 的取值与 IPC 那一侧的
  * `AgentSessionMessageMode` 同一对字面量;这一层不认它的类型——领域类型定在 `reviewer/`,
  * 而那个目录依赖这里,反过来不成立。读回时由运行时收口。
  */
 export type AgentSessionPendingMessage = {
+  /** 投给子进程用的消息 id。 */
+  id?: string;
   mode: string;
   text: string;
   /**
@@ -1738,11 +1740,13 @@ type SyncStore = {
   listAgentSessionFiles(sessionId: number): AgentSessionFileRecord[];
   /**
    * 落一条会话记录(ADR 0031,issue #333)并把它的用量累加到会话上。seq 由这一步给,
-   * 两件事在同一个事务里:会话上的累计用量就是它的记录行之和,不可能只做一半。
+   * 两件事在同一个事务里:会话上的累计用量就是它的记录行之和,不可能只做一半。这一条就是排着的
+   * 某条消息时给 `landed`(它的 id),那一行在同一个事务里删掉。
    */
   appendAgentSessionEntry(
     sessionId: number,
     input: { type: string; at: string; entry: unknown; usage: ReviewerUsage },
+    landed?: string,
   ): AgentSessionEntryRecord;
   /** 一个会话的记录,按 seq 升序。`afterSeq` 给了即只回它之后的那些(续传)。 */
   listAgentSessionEntries(sessionId: number, afterSeq?: number): AgentSessionEntryRecord[];
@@ -1763,27 +1767,35 @@ type SyncStore = {
   acceptedAgentSessionMessage(sessionId: number, clientMessageId: string): string | undefined;
   /**
    * 受理一条客户端消息(issue #333)。第一次回 `fresh: true`,同一个 id 重发回
-   * `fresh: false` 与第一次的受理时刻——接口据此回原受理结果而不再投递一次。
+   * `fresh: false` 与第一次的受理时刻——接口据此回原受理结果而不再投递一次。消息本身在同一个
+   * 事务里写进排队消息:回了 202 之后服务没了,它还在。
    */
   acceptAgentSessionMessage(
     sessionId: number,
     clientMessageId: string,
     at: string,
+    message: AgentSessionPendingMessage,
   ): AgentSessionMessageAcceptance;
 
   /**
-   * 把这个会话还没投出去的排队消息整段换成给的这几条(issue #335)。空数组即清空。
-   * 排空与空闲回收在收掉子进程之前调它:镜像随进程走,落库的这一份等重建时投递。
+   * 把这个会话的排队消息整段换成给的这几条(issue #335)。空数组即清空。
    */
   putAgentSessionPendingMessages(
     sessionId: number,
     messages: readonly AgentSessionPendingMessage[],
   ): void;
   /**
-   * 取出并删掉这个会话落库的排队消息(issue #335),按当初写下的顺序。重建时调它:取出即
-   * 投递,留着就会重复投,因此读与删在同一个事务里。
+   * 子进程起来时要投的排队消息(issue #335),按当初写下的顺序,每条都带 id。行留着:它们各自落进
+   * 会话记录或提交日志时才删。
    */
-  takeAgentSessionPendingMessages(sessionId: number): AgentSessionPendingMessage[];
+  claimAgentSessionPendingMessages(
+    sessionId: number,
+  ): (AgentSessionPendingMessage & { id: string })[];
+  /** 人清空了队列:删掉这几条,或者除这几条之外的全部。 */
+  dropAgentSessionPendingMessages(
+    sessionId: number,
+    which: { only: readonly string[] } | { except: readonly string[] },
+  ): void;
   /**
    * 这个会话落库的排队消息,只读(评审复核)。读接口与清队列那一处用它:子进程被回收之后
    * 排队消息还在这张表上,下次发消息时会投出去——面板看得到它们才清得掉。
@@ -1795,8 +1807,11 @@ type SyncStore = {
    * 条目整段解一遍是几 MB 的 JSON。
    */
   agentSessionEntryLinks(sessionId: number): AgentSessionEntryLink[];
-  /** 留着提交日志的会话:上一个进程没跑完就没了。服务启动时据它接着跑。 */
-  listLoggedAgentSessions(): number[];
+  /**
+   * 上一个进程没跑完就没了的会话:留着提交日志,或者有受理了还没交到循环手里的消息。服务启动时据它
+   * 接着跑。收尾时从日志里放回来的那几条没有 id,不算:人可能点过停止,等他下次发消息再投。
+   */
+  listUnfinishedAgentSessions(): number[];
   /**
    * 这个会话的提交日志,按 seq 升序。日志之后会话记录里又有了消息,说明旧版本服务接着跑过它:
    * 那段日志已经过时,删掉并回空数组,由会话记录重建。
@@ -1810,14 +1825,15 @@ type SyncStore = {
     sessionId: number,
     rows: readonly { seq: number; data: string }[],
     entries: readonly { type: string; at: string; entry: { id: string }; usage: ReviewerUsage }[],
+    /** 这几行日志收下的排队消息。它们从此在日志里,排队那一行同一个事务里删掉。 */
+    landed?: readonly string[],
   ): AgentSessionEntryRecord[];
   /**
-   * 一个 agent-loop 子进程停稳之后,把不在日志里的消息接到落库的排队消息后面;`keepLog` 为假时连同
-   * 日志一起删掉。一个事务:分两步的话中间断开,同一条消息会在两边各留一份。
+   * 删掉这个会话的提交日志,日志里还排着的那几条 `messages` 放回排队消息的最前面(它们进日志比
+   * 还在排队消息里的都早)。一个事务:分两步的话中间断开,同一条消息会丢掉或者留两份。
    */
   settleAgentSessionLog(
     sessionId: number,
-    keepLog: boolean,
     messages: readonly AgentSessionPendingMessage[],
   ): void;
   /** 删掉这个会话的提交日志。之后再打开它,从会话记录重建。 */

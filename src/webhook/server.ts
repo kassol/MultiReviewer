@@ -5,7 +5,7 @@
  * 审查结果只以 review 评论呈现,本工具从不调用 status / check 之类会阻断合并的接口,
  * `Forge` 接口里也没有这类方法:审查是建议,不是门禁,人保留最终判断权。
  */
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { readFile } from "node:fs/promises";
@@ -203,6 +203,7 @@ import {
   clearAgentSessionQueue,
   deleteAgentSessionSandbox,
   deliverAgentSessionMessage,
+  pendingMessage,
   productSurveyIncomplete,
   queueAgentSessionMessage,
   reclaimAgentSession,
@@ -212,6 +213,7 @@ import {
   usesAgentLoop,
   type AgentLoopConfig,
   type AgentSessionModel,
+  type AgentSessionQueuedMessage,
   type AgentSessionRuntimeDeps,
 } from "./agent-session.ts";
 import { specMarkdown } from "./product-tracker.ts";
@@ -2747,11 +2749,12 @@ async function openProductSurvey(
     await deps.store.deleteAgentSession(session.id);
     return { refusal: plan.refusal };
   }
+  const seed = { id: randomUUID(), mode: "followUp", text: PRODUCT_SURVEY_SEED } as const;
+  await deps.store.acceptAgentSessionMessage(session.id, seed.id, session.createdAt, seed);
   deliverAgentSessionMessage(
     agentSessionRuntimeDeps(deps, plan.forge),
     session,
-    PRODUCT_SURVEY_SEED,
-    "followUp",
+    seed,
     plan.model,
     plan.repos,
   );
@@ -3604,8 +3607,20 @@ async function handleAgentSessionMessage(
   const at = () => new Date((deps.now ?? Date.now)()).toISOString();
   const accepted = (acceptedAt: string): void =>
     sendJson(res, 202, { accepted: { clientMessageId, acceptedAt } });
+  const message: AgentSessionQueuedMessage = {
+    id: randomUUID(),
+    mode,
+    text,
+    ...(images.length === 0 ? {} : { images }),
+    ...(files.length === 0 ? {} : { files }),
+  };
   const accept = async (): Promise<{ fresh: boolean; acceptedAt: string }> =>
-    await deps.store.acceptAgentSessionMessage(sessionId, clientMessageId, at());
+    await deps.store.acceptAgentSessionMessage(
+      sessionId,
+      clientMessageId,
+      at(),
+      pendingMessage(message),
+    );
   const seen = await deps.store.acceptedAgentSessionMessage(sessionId, clientMessageId);
   if (seen !== undefined) return accepted(seen);
 
@@ -3617,7 +3632,7 @@ async function handleAgentSessionMessage(
     // 并发两次同 id 的提交:主键只让一次插得进去,另一次回那一次的受理结果。
     if (queued.fresh) {
       const now = (deps.now ?? Date.now)();
-      await queueAgentSessionMessage(deps.store, sessionId, text, mode, now, images, files);
+      await queueAgentSessionMessage(sessionId, message, now);
     }
     return accepted(queued.acceptedAt);
   }
@@ -3630,13 +3645,10 @@ async function handleAgentSessionMessage(
   deliverAgentSessionMessage(
     agentSessionRuntimeDeps(deps, plan.forge),
     session,
-    text,
-    mode,
+    message,
     plan.model,
     plan.repos,
-    images,
     await answersPendingQuestionRound(deps.store, sessionId, payload?.answersRound),
-    files,
   );
   return accepted(acceptance.acceptedAt);
 }
@@ -11798,14 +11810,15 @@ function resumeInterruptedRuns(
 }
 
 /**
- * 启动时处理上一个进程留下的会话提交日志:还走 agent-loop 引擎的接着跑,已经切回 Pi 的删掉日志——
- * 它从会话记录重建,日志留着只会在以后切回来时把一段旧的回合接着跑下去。
+ * 启动时处理上一个进程留下的会话提交日志与排队消息:还走 agent-loop 引擎的接着跑,已经切回 Pi 的
+ * 删掉日志——它从会话记录重建,日志留着只会在以后切回来时把一段旧的回合接着跑下去。走 Pi 引擎的,
+ * 排队消息留到人下次发消息时一并投递:里面可能有人点了停止之后留着的。
  *
  * 不 await:启动不等会话。开不起来的只记日志,人下次发消息时照样接得上。
  */
 function resumeAgentSessions(deps: WebhookServerDeps): void {
   void (async () => {
-    for (const sessionId of await deps.store.listLoggedAgentSessions()) {
+    for (const sessionId of await deps.store.listUnfinishedAgentSessions()) {
       const session = await deps.store.getAgentSession(sessionId);
       if (session === undefined) continue;
       if (!usesAgentLoop(deps.agentLoop, session)) {

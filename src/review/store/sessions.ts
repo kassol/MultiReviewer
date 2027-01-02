@@ -4,8 +4,8 @@
  *
  * 读写用 builder,行类型从 schema 推导。写法见 `src/AGENTS.md` 的「域文件的分工与写法」。
  *
- * 两处并发点按 ADR 0036 锁会话那一行:记录的会话内序号是 `MAX(seq) + 1`,排队消息的取走
- * 是「先读后删」——不锁的话两个连接会算出同一个序号、或者把同一条排队消息各取走一遍。
+ * 并发点按 ADR 0036 锁会话那一行:记录的会话内序号是 `MAX(seq) + 1`,不锁的话两个连接会算出同一个
+ * 序号。排队消息整段改写也锁它。
  */
 import {
   and,
@@ -16,9 +16,13 @@ import {
   gt,
   gte,
   inArray,
+  isNotNull,
+  isNull,
   lte,
   lt,
   max,
+  notInArray,
+  or,
   sql,
   sum,
 } from "drizzle-orm";
@@ -176,6 +180,7 @@ function entryRecord(row: EntryRow): AgentSessionEntryRecord {
 
 function pendingMessage(row: typeof agentSessionPendingMessage.$inferSelect): AgentSessionPendingMessage {
   return {
+    ...(row.id === null ? {} : { id: row.id }),
     mode: row.mode,
     text: row.text,
     ...(row.images === null ? {} : { images: row.images }),
@@ -202,11 +207,12 @@ type SessionsMethods = Pick<
   | "acceptedAgentSessionMessage"
   | "acceptAgentSessionMessage"
   | "putAgentSessionPendingMessages"
-  | "takeAgentSessionPendingMessages"
+  | "claimAgentSessionPendingMessages"
+  | "dropAgentSessionPendingMessages"
   | "listAgentSessionPendingMessages"
   | "agentSessionEntryLinks"
   | "agentSessionUsageStats"
-  | "listLoggedAgentSessions"
+  | "listUnfinishedAgentSessions"
   | "loadAgentSessionLog"
   | "appendAgentSessionLog"
   | "deleteAgentSessionLog"
@@ -297,12 +303,26 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
       messages.map((message, index) => ({
         sessionId,
         seq: index + 1,
+        id: message.id ?? null,
         mode: message.mode,
         text: message.text,
         images: message.images ?? null,
         files: message.files ?? null,
       })),
     );
+  };
+
+  /** 删掉这几条排队消息。 */
+  const dropPending = async (sessionId: number, ids: readonly string[]): Promise<void> => {
+    if (ids.length === 0) return;
+    await orm
+      .delete(agentSessionPendingMessage)
+      .where(
+        and(
+          eq(agentSessionPendingMessage.sessionId, sessionId),
+          inArray(agentSessionPendingMessage.id, [...ids]),
+        ),
+      );
   };
 
   return {
@@ -435,10 +455,11 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
         .orderBy(agentSessionFile.createdAt);
     },
 
-    async appendAgentSessionEntry(sessionId, input) {
+    async appendAgentSessionEntry(sessionId, input, landed) {
       return transaction(async () => {
         // 序号在锁住这一行之后才算:两条并发的落库不锁的话会算出同一个 seq,主键当场撞上。
         await lockSession(sessionId);
+        if (landed !== undefined) await dropPending(sessionId, [landed]);
         return insertEntry(sessionId, (await lastEntry(sessionId)).seq + 1, input);
       });
     },
@@ -481,25 +502,39 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
       return row?.acceptedAt;
     },
 
-    async acceptAgentSessionMessage(sessionId, clientMessageId, at) {
-      // 主键挡重入队:插入不成立即这个 id 已经受理过,回第一次那一刻。先查后插在并发两次
-      // 提交时挡不住,主键挡得住。
-      const inserted = await orm
-        .insert(agentSessionMessage)
-        .values({ sessionId, clientMessageId, acceptedAt: at })
-        .onConflictDoNothing()
-        .returning({ acceptedAt: agentSessionMessage.acceptedAt });
-      if (inserted.length > 0) return { acceptedAt: at, fresh: true };
-      const [row] = await orm
-        .select({ acceptedAt: agentSessionMessage.acceptedAt })
-        .from(agentSessionMessage)
-        .where(
-          and(
-            eq(agentSessionMessage.sessionId, sessionId),
-            eq(agentSessionMessage.clientMessageId, clientMessageId),
-          ),
-        );
-      return { acceptedAt: row!.acceptedAt, fresh: false };
+    async acceptAgentSessionMessage(sessionId, clientMessageId, at, message) {
+      return transaction(async () => {
+        // 主键挡重入队:插入不成立即这个 id 已经受理过,回第一次那一刻。先查后插在并发两次
+        // 提交时挡不住,主键挡得住。
+        const inserted = await orm
+          .insert(agentSessionMessage)
+          .values({ sessionId, clientMessageId, acceptedAt: at })
+          .onConflictDoNothing()
+          .returning({ acceptedAt: agentSessionMessage.acceptedAt });
+        if (inserted.length === 0) {
+          const [row] = await orm
+            .select({ acceptedAt: agentSessionMessage.acceptedAt })
+            .from(agentSessionMessage)
+            .where(
+              and(
+                eq(agentSessionMessage.sessionId, sessionId),
+                eq(agentSessionMessage.clientMessageId, clientMessageId),
+              ),
+            );
+          return { acceptedAt: row!.acceptedAt, fresh: false };
+        }
+        // 同一个会话的两次受理在这里排队,序号才不会撞。不用会话那一行的锁:上面那句插入已经拿着它的
+        // 外键共享锁,两次受理再各自升级就互相等死。
+        await orm.execute(sql`SELECT pg_advisory_xact_lock(${sessionId})`);
+        const [last] = await orm
+          .select({ seq: max(agentSessionPendingMessage.seq) })
+          .from(agentSessionPendingMessage)
+          .where(eq(agentSessionPendingMessage.sessionId, sessionId));
+        await orm
+          .insert(agentSessionPendingMessage)
+          .values({ sessionId, seq: (last?.seq ?? 0) + 1, ...message });
+        return { acceptedAt: at, fresh: true };
+      });
     },
 
     async putAgentSessionPendingMessages(sessionId, messages) {
@@ -509,21 +544,33 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
       });
     },
 
-    async takeAgentSessionPendingMessages(sessionId) {
-      // 「取出即删」要整段原子:先锁住会话那一行,另一个连接因此排在后面,读到的是空队列
-      // ——同一条排队消息不会被两边各投一次(issue #401 在 PG 上的对应物)。
+    async claimAgentSessionPendingMessages(sessionId) {
       return transaction(async () => {
         await lockSession(sessionId);
-        const messages = await pendingOf(sessionId);
+        const { id, sessionId: session } = agentSessionPendingMessage;
         await orm
-          .delete(agentSessionPendingMessage)
-          .where(eq(agentSessionPendingMessage.sessionId, sessionId));
-        return messages;
+          .update(agentSessionPendingMessage)
+          .set({ id: sql`gen_random_uuid()::text` })
+          .where(and(eq(session, sessionId), isNull(id)));
+        return (await pendingOf(sessionId)).map((message) => ({ ...message, id: message.id! }));
       });
     },
 
+    async dropAgentSessionPendingMessages(sessionId, which) {
+      if ("only" in which) return dropPending(sessionId, which.only);
+      const { id } = agentSessionPendingMessage;
+      await orm
+        .delete(agentSessionPendingMessage)
+        .where(
+          and(
+            eq(agentSessionPendingMessage.sessionId, sessionId),
+            which.except.length === 0 ? undefined : or(isNull(id), notInArray(id, [...which.except])),
+          ),
+        );
+    },
+
     async listAgentSessionPendingMessages(sessionId) {
-      return await pendingOf(sessionId);
+      return (await pendingOf(sessionId)).map(({ id: _id, ...message }) => message);
     },
 
     async agentSessionEntryLinks(sessionId) {
@@ -538,12 +585,17 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
         .orderBy(asc(agentSessionEntry.seq));
     },
 
-    async listLoggedAgentSessions() {
+    async listUnfinishedAgentSessions() {
       const rows = await orm
-        .selectDistinct({ sessionId: agentSessionLog.sessionId })
+        .select({ sessionId: agentSessionLog.sessionId })
         .from(agentSessionLog)
-        .orderBy(asc(agentSessionLog.sessionId));
-      return rows.map((row) => row.sessionId);
+        .union(
+          orm
+            .select({ sessionId: agentSessionPendingMessage.sessionId })
+            .from(agentSessionPendingMessage)
+            .where(isNotNull(agentSessionPendingMessage.id)),
+        );
+      return rows.map((row) => row.sessionId).sort((a, b) => a - b);
     },
 
     async loadAgentSessionLog(sessionId) {
@@ -574,9 +626,10 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
       });
     },
 
-    async appendAgentSessionLog(sessionId, rows, entries) {
+    async appendAgentSessionLog(sessionId, rows, entries, landed = []) {
       return transaction(async () => {
         await lockSession(sessionId);
+        await dropPending(sessionId, landed);
         const [top] = await orm
           .select({ seq: max(agentSessionLog.seq) })
           .from(agentSessionLog)
@@ -601,13 +654,12 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
       });
     },
 
-    async settleAgentSessionLog(sessionId, keepLog, messages) {
+    async settleAgentSessionLog(sessionId, messages) {
       await transaction(async () => {
         await lockSession(sessionId);
-        if (!keepLog) await orm.delete(agentSessionLog).where(eq(agentSessionLog.sessionId, sessionId));
+        await orm.delete(agentSessionLog).where(eq(agentSessionLog.sessionId, sessionId));
         if (messages.length === 0) return;
-        const waiting = await pendingOf(sessionId);
-        await replacePending(sessionId, [...waiting, ...messages]);
+        await replacePending(sessionId, [...messages, ...(await pendingOf(sessionId))]);
       });
     },
 

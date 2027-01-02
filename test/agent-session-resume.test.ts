@@ -135,8 +135,8 @@ test("空闲回收:日志与沙箱都删掉,会话记录照旧", async () => {
     assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
     await requestsAtLeast(requests, 2);
     assert.equal(deskbox!.boxes().length, 1);
-    assert.deepEqual(await store.listLoggedAgentSessions(), [sessionId]);
-    await until("日志还在", async () => (await store.listLoggedAgentSessions()).length === 0);
+    assert.deepEqual(await store.listUnfinishedAgentSessions(), [sessionId]);
+    await until("日志还在", async () => (await store.listUnfinishedAgentSessions()).length === 0);
     assert.deepEqual(deskbox!.boxes(), []);
     assert.equal(messageRoles(await records(h, cookie, sessionId)).at(-1), "assistant");
   } finally {
@@ -155,7 +155,7 @@ test("旧版本服务接着写过会话记录:日志作废,从记录重建", asy
     assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
     await requestsAtLeast(requests, 1);
     await disposeAgentSessions();
-    assert.deepEqual(await store.listLoggedAgentSessions(), [sessionId]);
+    assert.deepEqual(await store.listUnfinishedAgentSessions(), [sessionId]);
 
     const last = (await records(h, cookie, sessionId)).at(-1)!.entry as unknown as { id: string };
     await store.appendAgentSessionEntry(sessionId, {
@@ -234,7 +234,7 @@ function said(landed: readonly Record[]): string[] {
     .map((content) => (typeof content === "string" ? content : JSON.stringify(content)));
 }
 
-test("一时写不进库:已经回了 202 的消息留在排队里,记录里说明原因,下次开跑时只投一遍", async () => {
+test("一时写不进日志与记录:已经回了 202 的消息留在排队里,记录里说明原因,下次开跑时只投一遍", async () => {
   const { h, cookie, sessionId, requests, close } = await startSessionHarness([
     { text: "没机会说完", usage: OK, release: NEVER },
     { text: "答一", usage: OK },
@@ -247,7 +247,6 @@ test("一时写不进库:已经回了 202 的消息留在排队里,记录里说�
     const blip = await refuseWrites(h.db.url, "INSERT", [
       "agent_session_log",
       "agent_session_entry",
-      "agent_session_pending_message",
     ]);
     assert.equal((await send(h, cookie, sessionId, "c2", "不能丢的一句")).status, 202);
     await until("子进程还在", () => sessionWorkers(process.pid).length === 0);
@@ -602,12 +601,12 @@ test("真进程:SIGTERM 停在半路,重启后不用人发消息就答完,排着
     assert.deepEqual(await landed(), ["user", "assistant", "user", "assistant"]);
     assert.match(bodyOf(requests[2]!), /重启之后答完[^]*排着的一句/);
     await terminate(second);
-    assert.deepEqual(await store.listLoggedAgentSessions(), []);
+    assert.deepEqual(await store.listUnfinishedAgentSessions(), []);
 
     // 名单里没有这个人了:留下的日志清掉,会话不动。
     await store.appendAgentSessionLog(sessionId, [{ seq: 1, data: "旧账" }], []);
     const third = await start("");
-    await until("切回 Pi 之后日志还在", async () => (await store.listLoggedAgentSessions()).length === 0);
+    await until("切回 Pi 之后日志还在", async () => (await store.listUnfinishedAgentSessions()).length === 0);
     assert.equal(requests.length, 3);
     await ask(third, "c3", "在 Pi 上说的", 4);
     assert.deepEqual(deskbox!.boxes(), []);
@@ -615,7 +614,7 @@ test("真进程:SIGTERM 停在半路,重启后不用人发消息就答完,排着
 
     const fourth = await start("member");
     await ask(fourth, "c4", "切回来说的", 5);
-    assert.deepEqual(await store.listLoggedAgentSessions(), [sessionId]);
+    assert.deepEqual(await store.listUnfinishedAgentSessions(), [sessionId]);
     assert.match(
       bodyOf(requests[4]!),
       new RegExp(`${MESSAGE}[^]*重启之后答完[^]*排着的一句[^]*在 Pi 上说的[^]*Pi 的回答[^]*切回来说的`),
