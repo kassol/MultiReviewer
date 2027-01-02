@@ -71,6 +71,8 @@ export async function startTestDeskbox(): Promise<{
   /** 这个会话的沙箱工作目录。 */
   root: (sessionId: number) => string;
   boxes: () => string[];
+  /** 收到过的请求,按先后。 */
+  calls: { call: string }[];
 }> {
   const secretRepos: { [name: string]: string } = {};
   const fake = await startFakeDeskbox(DESKBOX_TOKEN, secretRepos);
@@ -93,6 +95,7 @@ export async function startTestDeskbox(): Promise<{
     },
     root,
     boxes: fake.boxes,
+    calls: fake.calls,
   };
 }
 

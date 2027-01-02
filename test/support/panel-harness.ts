@@ -271,7 +271,7 @@ export async function startPanelHarness(
   });
   const cache = makeCacheDir();
   const db = await makeTestDatabase();
-  const gitea = await startFakeGitea(GITEA_REPO);
+  const gitea = await startFakeGitea({ ...GITEA_REPO, cloneUrl: repo.dir });
   cleanups.push(repo.cleanup, cache.cleanup, db.cleanup, gitea.close);
 
   // 全局模型组合在库里(issue #66),服务起来之前先播种。

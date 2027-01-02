@@ -88,6 +88,43 @@ test("子进程被强杀:发下一条消息时照日志接着跑,跑完的工具
   }
 });
 
+test("子代理跑到一半子进程被强杀:接着跑的是同一个子代理,读过的不重读,结论与用量都回到对话", async () => {
+  const turns: StubTurn[] = [
+    { toolCall: { name: "subagent", args: { task: "answer.ts 写的是什么" } }, usage: OK },
+    { text: "子代理先读", toolCall: READ, usage: OK },
+    { text: "没机会说完", usage: OK, release: NEVER },
+    { text: "子代理的结论", usage: OK },
+    { text: "答完", usage: OK },
+    { text: "第二句的回答", usage: OK },
+  ];
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness(turns);
+  try {
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 3);
+    for (const worker of sessionWorkers(process.pid)) process.kill(worker, "SIGKILL");
+    await systemMessageMatching(h, cookie, sessionId, /意外退出/);
+
+    assert.equal((await send(h, cookie, sessionId, "c2", "第二句")).status, 202);
+    await requestsAtLeast(requests, 6);
+    await idle(h, cookie, sessionId);
+    // 中断的是子代理的那次请求,原样重发:它读到的内容还在。
+    assert.equal(bodyOf(requests[3]!), bodyOf(requests[2]!));
+    assert.match(bodyOf(requests[3]!), /export const answer/);
+    assert.equal(requests[4]!.messages.findLast((one) => one.role === "tool")?.content, "子代理的结论");
+    const landed = await records(h, cookie, sessionId);
+    const cards = landed.filter(
+      (one) => (one.entry as { customType?: string }).customType === "multireviewer-session-subagent",
+    );
+    assert.equal(cards.length, 1);
+    assert.match(JSON.stringify(cards[0]!.entry), /"status":"done".*子代理的结论/);
+    // 答完的五次请求各计一次。
+    assert.equal(landed.reduce((sum, one) => sum + one.usage.totalTokens, 0), 5 * 12);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
 test("空闲回收:日志与沙箱都删掉,会话记录照旧", async () => {
   const { h, cookie, sessionId, deskbox, requests, close } = await startSessionHarness(
     [{ text: "先读", toolCall: READ, usage: OK }, { text: "答完", usage: OK }],
@@ -502,11 +539,13 @@ test("旧版本服务只更新过基点:日志同样作废", async () => {
   }
 });
 
-test("真进程:SIGTERM 停在半路,重启后不用人发消息就答完,排着的那条也投出去;切回 Pi 之后清掉日志", async () => {
+test("真进程:SIGTERM 停在半路,重启后不用人发消息就答完,排着的那条也投出去;切回 Pi 之后清掉日志、接着聊,再切回来也接得上", async () => {
   const { h, cookie, sessionId, deskbox, requests, close } = await startSessionHarness([
     { text: "没机会说完", usage: OK, release: NEVER },
     { text: "重启之后答完", usage: OK },
     { text: "排着的那条的回答", usage: OK },
+    { text: "Pi 的回答", usage: OK },
+    { text: "切回来之后的回答", usage: OK },
   ]);
   const dir = mkdtempSync(join(tmpdir(), "multireviewer-session-resume-"));
   testCleanups().push(() => rmSync(dir, { recursive: true, force: true }));
@@ -531,6 +570,13 @@ test("真进程:SIGTERM 停在半路,重启后不用人发消息就答完,排着
     testCleanups().push(() => void main.child.kill("SIGKILL"));
     await main.listening;
     return main;
+  };
+  /** 在这个进程上说一句,等它答完。`count` 是到那时假模型服务收到过的请求数。 */
+  const ask = async (main: Awaited<ReturnType<typeof start>>, id: string, text: string, count: number) => {
+    const at = { ...h, serverUrl: `http://127.0.0.1:${await main.listening}` };
+    assert.equal((await send(at, cookie, sessionId, id, text)).status, 202);
+    await requestsAtLeast(requests, count);
+    await idle(at, cookie, sessionId);
   };
   const terminate = async (main: Awaited<ReturnType<typeof start>>) => {
     const exited = new Promise<number | null>((resolve) => main.child.once("exit", resolve));
@@ -563,7 +609,18 @@ test("真进程:SIGTERM 停在半路,重启后不用人发消息就答完,排着
     const third = await start("");
     await until("切回 Pi 之后日志还在", async () => (await store.listLoggedAgentSessions()).length === 0);
     assert.equal(requests.length, 3);
+    await ask(third, "c3", "在 Pi 上说的", 4);
+    assert.deepEqual(deskbox!.boxes(), []);
     await terminate(third);
+
+    const fourth = await start("member");
+    await ask(fourth, "c4", "切回来说的", 5);
+    assert.deepEqual(await store.listLoggedAgentSessions(), [sessionId]);
+    assert.match(
+      bodyOf(requests[4]!),
+      new RegExp(`${MESSAGE}[^]*重启之后答完[^]*排着的一句[^]*在 Pi 上说的[^]*Pi 的回答[^]*切回来说的`),
+    );
+    await terminate(fourth);
   } finally {
     await disposeAgentSessions();
     await close();

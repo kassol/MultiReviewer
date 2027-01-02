@@ -225,3 +225,31 @@ test("子进程被收掉之后排队消息还在库里:读得到、清得掉,清
   }
 });
 
+
+test("四个空闲会话各占一台沙箱时开第五个:先删掉最久空闲的那一台,再建新的", async () => {
+  const read = {
+    name: "read",
+    args: { path: `${GITEA_REPO.owner}/${GITEA_REPO.repo}/src/answer.ts` },
+  };
+  const usage = { input: 10, output: 2 };
+  const turns: StubTurn[] = [1, 2, 3, 4, 5].flatMap(() => [
+    { text: "先读", toolCall: read, usage },
+    { text: "答完", usage },
+  ]);
+  const { h, cookie, sessionId, extraSessionIds, requests, deskbox, close } =
+    await startSessionHarness(turns, { extraSessions: 4 });
+  try {
+    for (const [index, id] of [sessionId, ...extraSessionIds].entries()) {
+      assert.equal((await send(h, cookie, id, `c${index}`, MESSAGE)).status, 202);
+      await requestsAtLeast(requests, 2 * (index + 1));
+      await idle(h, cookie, id);
+      assert.match(bodyOf(requests[2 * index + 1]!), /export const answer/);
+    }
+    // Deskbox 那一侧的名额也是四台:建第五台之前必须已经删掉一台。
+    const boxes = deskbox!.calls.map(({ call }) => call).filter((call) => /^POST boxes|^DELETE box/.test(call));
+    assert.deepEqual(boxes, [...Array(4).fill("POST boxes"), "DELETE box", "POST boxes"]);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+}, ["agent-loop"]);
