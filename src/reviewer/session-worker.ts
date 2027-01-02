@@ -14,7 +14,7 @@
  * 会话子代理(`session-subagent.ts`,issue #358)也在这一面上:铺装与取证共用一套,子会话
  * 的工具面同样是圈在会话根上的那四件,一次派单跑完当场落成一条会话记录。
  */
-import { type AgentSession, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, type SessionEntry, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 import { MODEL_API_KEY_ENV, redactModelCredential } from "./env.ts";
 import { subagentContractExtension, vendoredSubagentsPath } from "./evidence.ts";
@@ -148,10 +148,21 @@ function mirrorEntries(): void {
   if (session === undefined) return;
   const entries = session.sessionManager.getEntries();
   if (entries.length <= mirrored) return;
-  // 供应商的报错可能回显请求凭据,它随失败的那条回复进会话记录。
-  const added = redactModelCredential(JSON.stringify(entries.slice(mirrored)), apiKey);
-  send({ kind: "entries", entries: JSON.parse(added) as unknown[] });
+  send({ kind: "entries", entries: entries.slice(mirrored).map(withoutCredential) });
   mirrored = entries.length;
+}
+
+/**
+ * 供应商的报错可能回显请求凭据,它随失败的那条回复进会话记录。只换报错那两格里的文字:密钥可以是
+ * 「user」「0」这样的占位值,在整条记录上替换会改坏角色与数字。
+ */
+function withoutCredential(entry: SessionEntry): SessionEntry {
+  if (entry.type !== "message" || entry.message.role !== "assistant") return entry;
+  const { errorMessage, diagnostics } = entry.message;
+  const errors = JSON.parse(JSON.stringify({ errorMessage, diagnostics }), (_name, value: unknown) =>
+    typeof value === "string" ? redactModelCredential(value, apiKey) : value,
+  ) as Partial<typeof entry.message>;
+  return { ...entry, message: { ...entry.message, ...errors } };
 }
 
 /**

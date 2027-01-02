@@ -18,8 +18,8 @@ importers:
         specifier: ^1.11.0
         version: 1.11.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(ws@8.23.4)
       agent-loop:
-        specifier: github:kassol/agent-loop#c6813ee2d08a2fe85e150be426cfa5996a1a30e8
-        version: https://codeload.github.com/kassol/agent-loop/tar.gz/c6813ee2d08a2fe85e150be426cfa5996a1a30e8(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4)
+        specifier: github:kassol/agent-loop#207371b4d77429eb48ec0f75d3a2236b82cc71d6
+        version: https://codeload.github.com/kassol/agent-loop/tar.gz/207371b4d77429eb48ec0f75d3a2236b82cc71d6(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4)
       drizzle-orm:
         specifier: 0.45.2
         version: 0.45.2(@types/pg@8.23.1)(pg@8.23.0)
@@ -2130,8 +2130,8 @@ packages:
     resolution: {integrity: sha512-TQf59BsZnytt8GdJKLPfUZ54g/iaUL2OWDSFCCvMOhsHduDQxO8xC4PNeyIkVcA5KwL2phPSv0douC0fgWzmnA==}
     engines: {node: '>= 20'}
 
-  agent-loop@https://codeload.github.com/kassol/agent-loop/tar.gz/c6813ee2d08a2fe85e150be426cfa5996a1a30e8:
-    resolution: {gitHosted: true, integrity: sha512-wolR+jTsbZAw1ryesODlMM29jxnubWvOAVNtrDj+llFxlWw9F6vV36soCyk/lGdXR3exJBdUY3XARb0wj4GquQ==, tarball: https://codeload.github.com/kassol/agent-loop/tar.gz/c6813ee2d08a2fe85e150be426cfa5996a1a30e8}
+  agent-loop@https://codeload.github.com/kassol/agent-loop/tar.gz/207371b4d77429eb48ec0f75d3a2236b82cc71d6:
+    resolution: {gitHosted: true, integrity: sha512-T3sAqJDfKO4FPwLxbOO+aEO8iL3PgBgksPX6NmJD/i4WhqU0ioX8AFMHlYBuSwCBsXIVVwR8VQyvpoRTMz58KA==, tarball: https://codeload.github.com/kassol/agent-loop/tar.gz/207371b4d77429eb48ec0f75d3a2236b82cc71d6}
     version: 0.0.0
     engines: {node: '>=24.7.0'}
 
@@ -5610,7 +5610,7 @@ snapshots:
 
   agent-base@9.0.0: {}
 
-  agent-loop@https://codeload.github.com/kassol/agent-loop/tar.gz/c6813ee2d08a2fe85e150be426cfa5996a1a30e8(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4):
+  agent-loop@https://codeload.github.com/kassol/agent-loop/tar.gz/207371b4d77429eb48ec0f75d3a2236b82cc71d6(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4):
     dependencies:
       '@earendil-works/chord': 1.12.0(ws@8.23.4)
       '@earendil-works/pi-ai': 1.12.0(@smithy/signature-v4@5.6.12)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.23.4)

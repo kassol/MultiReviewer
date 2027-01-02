@@ -123,6 +123,29 @@ test("供应商的报错里带着模型密钥:库里一处都没有", async () =
   }
 });
 
+for (const apiKey of ["user", "text", "0"]) {
+  test(`占位密钥「${apiKey}」恰好是记录里的字:记录不改坏,重建后模型看得到先前的话`, async () => {
+    const { h, cookie, sessionId, requests, close } = await startSessionHarness(
+      [{ text: "答一", usage: OK }, refused, { text: "答二", usage: OK }],
+      { apiKey },
+    );
+    try {
+      for (const [at, text] of [MESSAGE, "第二句", "第三句"].entries()) {
+        assert.equal((await send(h, cookie, sessionId, `c${at}`, text)).status, 202);
+        await requestsAtLeast(requests, at + 1);
+        await idle(h, cookie, sessionId);
+        await disposeAgentSessions();
+      }
+      const landed = outline(await records(h, cookie, sessionId)).filter((line) => !line.startsWith("这一步"));
+      assert.deepEqual(landed, ["user", "assistant", "user", "error", "user", "assistant"]);
+      assert.match(bodyOf(requests[2]!), new RegExp(`${MESSAGE}[^]*答一[^]*第二句[^]*第三句`));
+    } finally {
+      await disposeAgentSessions();
+      await close();
+    }
+  });
+}
+
 test("不可重试的错误之后队列里还有一条:失败写在那一条前面,只写一条", async () => {
   let go = (): void => {};
   const release = new Promise<void>((resolve) => {

@@ -144,6 +144,8 @@ export type SessionHarnessOptions = {
    * 仓库都回同一份夹具仓库,两棵工作树因此都备得出来。
    */
   extraRepo?: { repoId: number; owner: string; repo: string };
+  /** 模型服务的密钥。验占位密钥不改坏记录的用例给一个短的。 */
+  apiKey?: string;
 };
 
 /**
@@ -191,6 +193,7 @@ export async function startSessionHarness(
       ...(options.input === undefined ? {} : { input: [...options.input] }),
     },
     stub.baseUrl,
+    options.apiKey,
   );
   assert.equal(
     (await h.api("POST", "/repos", { owner: GITEA_REPO.owner, repo: GITEA_REPO.repo })).status,

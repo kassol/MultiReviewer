@@ -140,6 +140,7 @@ export async function seedAvailableModelService(
   fields: DiscoveredModel["fields"] = {},
   /** 调用地址。省略即一个不存在的假地址;跑真实 SDK 链路的用例传本机假模型服务的那一个。 */
   serviceBaseUrl?: string,
+  apiKey = `secret-${provider}`,
 ): Promise<void> {
   assert.ok(models.length > 0, "测试模型服务至少要有一个模型");
   const baseUrl = serviceBaseUrl ?? `https://${provider}.models.example.test/v1`;
@@ -157,7 +158,7 @@ export async function seedAvailableModelService(
     updatedAt: at,
     credential: {
       state: "verified",
-      apiKeyEncrypted: encryptCredential(PANEL_CREDENTIAL_MASTER_KEY, `secret-${provider}`),
+      apiKeyEncrypted: encryptCredential(PANEL_CREDENTIAL_MASTER_KEY, apiKey),
       updatedAt: at,
       verifiedAt: at,
       validationModel: `${provider}:${models[0]!}`,
