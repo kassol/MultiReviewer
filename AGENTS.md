@@ -8,7 +8,7 @@ MultiReviewer:基于真实 Coding Agent 的多模型并行 PR 智能审查工具
 
 ## 技术栈
 
-TypeScript / Node 24,源码由 Node 原生运行,无构建步骤。测试用内置的 `node:test`。Reviewer 的 agent harness 采用 Pi(`@earendil-works/pi-coding-agent`,MIT),见 ADR 0004。取证子代理用 Pi 官方注册表包 `pi-subagents`(MIT,ADR 0021):它以普通运行时依赖的形态 vendor 进镜像(`pnpm install --prod` 那一层就装好了,运行时不联网装包),由 Reviewer 子进程铺进会话的临时 agentDir;前台取证子会话跑在 Reviewer 子进程内(pi-subagents 0.65 起,ADR 0021 附记),不另起进程。当前使用 Pi 1.11.0 与 pi-subagents 0.91.0(后者的 `typebox` 是 peer,由项目根那一份提供):`@earendil-works/pi-server` 已不在依赖树里——Pi 的根入口不引用它,pi-subagents 0.68 起也不再捆绑它(只有后台子会话用得到,本项目一律前台)。运行时第三方依赖是这两个加上 Pi 工具 schema 用的 `typebox`、库层的 `drizzle-orm` 与 `pg`,以及试点中的会话引擎 `agent-loop`(自己的公有仓库 `kassol/agent-loop`,按 commit 引用),共六个(`drizzle-kit` 是开发依赖)。直接依赖里另有一条 `@earendil-works/pi-ai`,代码不引用它:`agent-loop` 带着自己那一版 pi-ai,不写明的话 `pi-subagents` 的 peer 会解析到那一版上;它因此与 Pi 一起升。升 `agent-loop` 要同时改 `package.json` 与 `pnpm-workspace.yaml` 里的 commit,再跑 `pnpm update agent-loop`。**持久化用 PostgreSQL,经 Drizzle 读写(ADR 0036)**:只接外部实例,schema 用 TS 写在 `src/review/schema/`,迁移文件由 drizzle-kit 生成进 `drizzle/` 并在服务启动时执行。管理面板用 React 19、Radix Themes 与 Tailwind v4 构建。包管理用 pnpm。
+TypeScript / Node 24,源码由 Node 原生运行,无构建步骤。测试用内置的 `node:test`。Reviewer 的 agent harness 采用 Pi(`@earendil-works/pi-coding-agent`,MIT),见 ADR 0004。取证子代理用 Pi 官方注册表包 `pi-subagents`(MIT,ADR 0021):它以普通运行时依赖的形态 vendor 进镜像(`pnpm install --prod` 那一层就装好了,运行时不联网装包),由 Reviewer 子进程铺进会话的临时 agentDir;前台取证子会话跑在 Reviewer 子进程内(pi-subagents 0.65 起,ADR 0021 附记),不另起进程。当前使用 Pi 1.11.0 与 pi-subagents 0.91.0(后者的 `typebox` 是 peer,由项目根那一份提供):`@earendil-works/pi-server` 已不在依赖树里——Pi 的根入口不引用它,pi-subagents 0.68 起也不再捆绑它(只有后台子会话用得到,本项目一律前台)。运行时第三方依赖是这两个加上 Pi 工具 schema 用的 `typebox`、库层的 `drizzle-orm` 与 `pg`,以及 Agent 会话第二个引擎用的 `agent-loop`(公有仓库 `kassol/agent-loop`,按 commit 引用),共六个(`drizzle-kit` 是开发依赖)。直接依赖里另有 `@earendil-works/pi-ai`,代码不引用它,版本与 Pi 一致、随 Pi 一起升:`agent-loop` 带着自己那一版 pi-ai,不写明这一条,`pi-subagents` 的 peer 就会解析到那一版上。升级 `agent-loop` 见「常用命令」。**持久化用 PostgreSQL,经 Drizzle 读写(ADR 0036)**:只接外部实例,schema 用 TS 写在 `src/review/schema/`,迁移文件由 drizzle-kit 生成进 `drizzle/` 并在服务启动时执行。管理面板用 React 19、Radix Themes 与 Tailwind v4 构建。包管理用 pnpm。
 
 ## 目录索引
 
@@ -16,7 +16,7 @@ TypeScript / Node 24,源码由 Node 原生运行,无构建步骤。测试用内�
 - `src/` — 编排服务源码,结构约定见 `src/AGENTS.md`。进程入口是 `src/main.ts`。
 - `web/` — 管理面板前端(Vite + TanStack Router/Query),结构约定见 `web/AGENTS.md`。产物在 Docker 多阶段构建里生成,不进版本库。
 - `vendor/skills/` — 随镜像发的会话 skill(CONTEXT.md 会话 skill)。作者机器上 `~/.claude/skills/{ask-matt,grilling,domain-modeling,to-spec,to-tickets}` 的副本,上游是 mattpocock-skills 插件 1.2.3(MIT;`grilling` 在它的 `skills/productivity/`,其余四个在 `skills/engineering/`),作者在上游基础上改过标点,vendor 的是作者那一份。只拷 `SKILL.md` 与它引用的格式文件(`ask-matt/PHASE-BOUNDARIES.md`、`domain-modeling/{CONTEXT,ADR}-FORMAT.md`);各 skill 目录下的 `agents/` 是别的 harness 的元数据,不拷。升级 skill = 重拷一遍这个目录再出一版镜像,运行时不联网取。
-- `test/` — 测试,打在三条验收边界上(HTTP 端点 / 假 Gitea / 一次性 PostgreSQL 库)。`test/support/` 是内存 Forge、脚本化 Reviewer、git fixture、假 Gitea、假模型服务(本机 SSE,给真实 SDK 链路用)、SSE 响应的逐帧读取、面板 harness,以及 Agent 会话与跨轮次这两组拆开之后的公用 harness。
+- `test/` — 测试,打在三条验收边界上(HTTP 端点 / 假 Gitea / 一次性 PostgreSQL 库)。`test/support/` 是内存 Forge、脚本化 Reviewer、git fixture、假 Gitea、假模型服务(本机 SSE,给真实 SDK 链路用)、SSE 响应的逐帧读取、面板 harness,以及 Agent 会话与跨轮次这两组拆开之后的公用 harness。Agent 会话的用例从 `test/support/agent-session.ts` 引 `test`:一条用例在两个引擎上各跑一遍(第二遍名字带 `[agent-loop]`,沙箱是本机的假 Deskbox),有意不同的地方按 `engine()` 分开断言,只属于一个引擎的用第三个参数指定。
 - `Dockerfile` / `.dockerignore` — 运行镜像。`node:24-slim` 加 git、ripgrep 与 fd(fd 是 release 的静态 musl 二进制,版本钉在 `FD_VERSION`,单独一层按目标架构取包再拷进运行镜像——Debian 的 fd-find 是 8.6,不认 Pi 传的 `--no-require-git`),依赖在镜像内重装(宿主机的 `node_modules` 含平台专属产物,不进镜像)。装 ripgrep 与 fd 是给 Reviewer 的 `grep` / `find` 工具用:缺二进制时 Pi 会去 GitHub 下载,容器里下不动就各卡满 120 秒超时,一轮 Review Run 白等约 4 分钟。
 - `docker-compose.yml` — 服务器上的编排定义。与 `.env` 两个文件即可运行,不需要源码。库不在这里:PostgreSQL 实例由部署方提供(ADR 0036)。
 - `docker-compose.test.yml` — 跑测试用的本机 PostgreSQL(端口 54329),只服务开发机。
@@ -39,6 +39,7 @@ TypeScript / Node 24,源码由 Node 原生运行,无构建步骤。测试用内�
 - `pnpm check` — 类型检查加全部测试(含前端纯函数单测 `pnpm --filter @multireviewer/web test`),提交前跑它。**它包含 `pnpm test`,因此同样要一个真的 PostgreSQL**,见下面那一条(并行 worktree 批次里的实现子代理除外,见「并行 worktree 批次」)(不含前端类型检查,改 `web/` 后另跑 `pnpm --filter @multireviewer/web typecheck`)
 - `pnpm typecheck` — 仅类型检查
 - `pnpm test` — 仅测试。**要一个真的 PostgreSQL**(ADR 0036):Orb 里照「两端开发与发布」起库;别的开发机上 `docker compose -f docker-compose.test.yml up -d` 起一个本机实例,再 `export MULTIREVIEWER_TEST_DATABASE_URL=postgres://multireviewer:multireviewer@127.0.0.1:54329/multireviewer`。没设即整套拒跑并打印这两行。夹具按测试文件建库、跑迁移、跑完删库
+- 升级 `agent-loop`:`package.json` 与 `pnpm-workspace.yaml` 的 `allowBuilds` 里的 commit 一起改,跑 `pnpm update agent-loop`,再删掉 pnpm 往 `allowBuilds` 里补的占位行。然后查四件事:`pnpm-lock.yaml` 里 `pi-subagents` 的 pi-ai 仍与 Pi 同版;生产依赖里没有 esbuild(`pnpm-workspace.yaml` 的 `overrides`);`node --test 'test/agent-session-*.test.ts'` 两个引擎都过;`agent-loop` 换了 pi-durable 版本的,还要在它的仓库里跑 `pnpm check`(存储一致性与逐个提交强杀),因为没做完的会话要照旧日志接着跑
 - `MULTIREVIEWER_LIVE_PR=owner/repo#123 GITHUB_TOKEN=$(gh auth token) pnpm test` — 追加运行对真实 GitHub pull request 的验证,它会真实发布评论并改动 resolve 状态
 - `MULTIREVIEWER_GITEA_URL=https://gitea.example.com MULTIREVIEWER_GITEA_TOKEN=<bot 的 PAT> MULTIREVIEWER_GITEA_LIVE_PR=owner/repo#123 pnpm test` — 追加运行对真实 Gitea pull request 的验证,同样会真实发布评论并改动 resolve 状态。它覆盖本实现用到的全部端点,因此跑通即证明这枚 PAT 的 scope 够用
 - `MULTIREVIEWER_SMOKE_PROVIDER=deepseek MULTIREVIEWER_SMOKE_MODEL=deepseek-flash MULTIREVIEWER_SMOKE_ENV=DEEPSEEK_API_KEY pnpm test` — 追加运行 `report_finding`、复核工具与真实模型之间的契约验证,它会真实调用模型并产生费用
@@ -143,11 +144,11 @@ Forge 凭据至少要配齐一组,一组都没有时启动失败——服务起�
 - `PI_OFFLINE` — Pi 的离线开关,设成任意值(例如 `1`)即关闭模型服务发现中的外部目录增量。显式预览或刷新 Pi 内置 provider 时仍可读 Pi 随包目录,但不请求 pi.dev 或 OpenRouter;未设置时这两层只作为发现输入,成功结果整份写入当前模型服务版本的数据库快照,Review Run 不在运行途中刷新目录
 - `MULTIREVIEWER_CREDENTIAL_MASTER_KEY` — 模型凭据的加密主密钥(ADR 0008),模型服务页用它加解密。**向导会自动生成一枚并写进 `.env`**(已有值时沿用,`FORCE=1` 也不重新生成),手工部署时取一串随机材料即可,例如 `openssl rand -hex 32`。没设时服务照常启动,模型服务页仍可读模型状态,但不能执行凭据动作并会说明差什么——起不来就进不了面板。换掉它等于把已存的凭据作废,模型服务显示未配置,重新粘一次 key 即可
 - `TZ` — 实例时区,决定每日增量的定时检查按哪个时区的钟点到时刻(issue #314、#315)。定时检查按容器的 `TZ` 算「今天」与配置的时刻(默认 00:00):`docker-compose.yml` 示例默认 `Asia/Shanghai`,宿主机设 `TZ` 可覆盖;把那一行从 compose 去掉即 Node 默认的 UTC,那时配置的时刻(默认 00:00)按 UTC 算,在东八区晚 8 小时(00:00 即早上 08:00)。服务按 Node 进程的本地时区算日期,不逐个范围审查选时区;改它要重启容器才生效。`docker-compose.yml` 的示例里已经有这一行
-- `MULTIREVIEWER_L3_USERS` — 走 agent-loop 会话引擎的账号,逗号分隔(试点,切换完即删)。没设即全部 Agent 会话走 Pi 引擎,下面三格也不读;设了而三格缺一即启动失败。引擎按会话的创建者判,改它要重启容器:从名单里去掉一个人,他的会话下次发消息时从会话记录重建、走 Pi 引擎,没做完的那一段丢掉
-- `MULTIREVIEWER_DESKBOX_URL` / `MULTIREVIEWER_DESKBOX_TOKEN` / `MULTIREVIEWER_DESKBOX_TARGET` — agent-loop 引擎读代码用的 Deskbox:服务地址、服务密钥、Gitea 那个只读共享目标的名字。服务密钥要允许 4 台并发(与常驻会话上限同数);试点的每个仓库都要登记在共享目标里,没登记的克隆不下来,会话照样能聊、读不了代码
-- `MULTIREVIEWER_DRAIN_TIMEOUT_SECONDS` — 优雅退出时等在跑的轮次的上限秒数(issue #249),默认 900(issue #411)。收到 SIGTERM / SIGINT 后服务停止接受新投递与重跑,在跑的轮次跑完当前批次并落库后退出;到这个上限仍没停下的轮次不再等,日志记下放弃了谁,它们停在哪一批已经落库,下一次启动续跑(issue #248)。在跑的 Agent 会话不等这个上限:排空一开始就中止它们并记明原因,子进程按时退出(issue #335),排着还没投出去的消息落库、下次发消息时一并投递。**它与 `docker-compose.yml` 的 `stop_grace_period` 必须是同一个数**,compose 那边短了的话进程会在等批次的途中被 SIGKILL,那一批白跑
+- `MULTIREVIEWER_L3_USERS` — 走 agent-loop 引擎的账号(登录名,逗号分隔),按会话的创建者判。没设即全部 Agent 会话走 Pi 引擎,下面三格也不读;设了而三格缺一即启动失败。改它要重启容器。从名单里去掉一个人:他的会话从会话记录重建、改走 Pi 引擎,没做完的那一步与只在提交日志里的排队消息丢掉
+- `MULTIREVIEWER_DESKBOX_URL` / `MULTIREVIEWER_DESKBOX_TOKEN` / `MULTIREVIEWER_DESKBOX_TARGET` — agent-loop 引擎读代码用的 Deskbox:实例根地址、服务密钥(scope 为 `sandbox`,允许 4 台并发,与常驻会话上限同数)、Gitea 那个只读共享目标的名字。会话要读的每个仓库都要登记在这个目标里,没登记的克隆不下来,会话能聊、读不了代码
+- `MULTIREVIEWER_DRAIN_TIMEOUT_SECONDS` — 优雅退出时等在跑的轮次的上限秒数(issue #249),默认 900(issue #411)。收到 SIGTERM / SIGINT 后服务停止接受新投递与重跑,在跑的轮次跑完当前批次并落库后退出;到这个上限仍没停下的轮次不再等,日志记下放弃了谁,它们停在哪一批已经落库,下一次启动续跑(issue #248)。在跑的 Agent 会话不等这个上限:排空一开始就中止它们并记明原因,子进程按时退出(issue #335),排着还没投出去的消息落库、下次发消息时一并投递;走 agent-loop 引擎的不中止,停在此刻,下一次启动自动接着跑。**它与 `docker-compose.yml` 的 `stop_grace_period` 必须是同一个数**,compose 那边短了的话进程会在等批次的途中被 SIGKILL,那一批白跑
 
-不由环境变量管、但部署要知道的一个量:**同时常驻的 Agent 会话子进程最多 4 个**(issue #335,常量在 `src/webhook/agent-session.ts`)。一个子进程是一套 Pi 运行时加产品里每个仓库一棵一次性工作树,内存与磁盘按它线性涨;空闲满 10 分钟自动回收,名额满了先回收最久空闲的那一个,全都在跑时第五个人发消息收到「名额已满,稍后再发」。会话的记录全在库里,回收与重启都不丢对话——人下次发消息时从记录重建。
+不由环境变量管、但部署要知道的一个量:**同时常驻的 Agent 会话子进程最多 4 个**(issue #335,常量在 `src/webhook/agent-session.ts`)。一个子进程是一套 Pi 运行时加产品里每个仓库一棵一次性工作树,内存与磁盘按它线性涨(走 agent-loop 引擎的没有工作树,每个会话占一台 Deskbox 沙箱);空闲满 10 分钟自动回收,名额满了先回收最久空闲的那一个,全都在跑时第五个人发消息收到「名额已满,稍后再发」。会话的记录全在库里,回收与重启都不丢对话——人下次发消息时从记录重建。
 
 只有 `docker-compose.yml` 读、应用不读的:
 
@@ -241,8 +242,6 @@ Single-context 布局:根目录 `CONTEXT.md` + `docs/adr/`。见 `docs/agents/do
 - 三份 AGENTS.md(根 / `web/` / `src/`)的变更日志段由主会话独占:子代理把条目文本交回,主会话一次写齐。六路合并零冲突靠的是这一条。
 
 ## 变更日志
-
-- 2027-01-02: **Agent 会话多一个引擎,默认关闭**(agent-loop,试点;有 schema 变更:迁移 `drizzle/0007_wooden_quicksilver.sql` 只加一张 `agent_session_log`;新增四个可选环境变量)。在分支 `agent-loop-sessions` 上,未合并、未部署。只有 `MULTIREVIEWER_L3_USERS` 里的账号走它:进程被杀或发版之后接着跑完,不再中止;读代码改在 Deskbox 沙箱里。没设这一格时行为不变。两个引擎跑同一批会话用例。独立评审的九条缺陷已修;其中写库前换掉半个 emoji、失败原文里抹掉模型密钥,Pi 引擎同样生效。生产依赖比主干多约 36 MB。真实模型与真实 Deskbox 上的接入没有验过。细节见 `src/AGENTS.md`、ADR 0004 与 0031 的附记。
 
 - 2026-12-30: **仓库能在 Amp Orb 里开发与发版**(只改开发工具与规程,服务代码、schema 与配置不变)。新增 `.agents/setup`、`.agents/run` 与 `.amp/services.yaml`,装好项目工具链并托管测试库;`scripts/build-push.sh` 的版本日期固定按东八区取。Mac 上的 OpenChamber 照旧开发与发版,两端怎么配合见「两端开发与发布」。
 
