@@ -76,10 +76,12 @@ test("OpenAI-compatible 发现保留非空 model id 与服务目标,并规范化
           fields: {
             api: "openai-completions",
             baseUrl: "https://gateway.example.test/v1",
+            contextWindow: 999_999,
           },
           fieldSources: {
             api: "service-target",
             baseUrl: "service-target",
+            contextWindow: "service-interface",
           },
         },
       ],
@@ -842,6 +844,179 @@ test("自定义服务发现 claude-fable-5-2:目录带着服务端回退模型,�
   } finally {
     stub.restore();
   }
+});
+
+/** Magpie `/v1/models` 的一行,字段照它的 `modelObject` 与 `toolsTold`。 */
+function magpieRow(id: string, row: Record<string, unknown>, levels: readonly string[] = []) {
+  return {
+    id,
+    object: "model",
+    type: "model",
+    created: 0,
+    created_at: "2025-01-01T00:00:00Z",
+    owned_by: id.slice(0, id.indexOf("/")),
+    reasoning: levels.length > 0,
+    reasoning_levels: levels,
+    supported_reasoning_levels: levels.map((effort) => ({ effort })),
+    tool_call: true,
+    supported_parameters: ["tools", "tool_choice"],
+    ...row,
+  };
+}
+
+const windowOf = (tokens: number) => ({
+  context_window: tokens,
+  context_length: tokens,
+  max_input_tokens: tokens,
+});
+
+async function discoverRows(
+  rows: readonly unknown[],
+  api: "openai-completions" | "anthropic-messages" = "openai-completions",
+): Promise<Map<string, DiscoveredModel>> {
+  const path = api === "anthropic-messages" ? "GET /v1/models?limit=1000" : "GET /v1/models";
+  const stub = stubFetch({ [path]: { body: { data: rows } } });
+  try {
+    const discovered = await discoverModels(
+      { kind: "custom", provider: "magpie", baseUrl: "https://gateway.example.test/v1", api, credential: "secret-value" },
+      { allowNetwork: false, ...privateCatalog() },
+    );
+    assert.equal(discovered.ok, true);
+    return new Map((discovered.ok ? discovered.models : []).map((model) => [model.id, model]));
+  } finally {
+    stub.restore();
+  }
+}
+
+test("服务接口给出的规格优先于 Pi 目录,缺的字段才补,来源逐字段标明", async () => {
+  const FIVE = ["low", "medium", "high", "xhigh", "max"];
+  const models = await discoverRows([
+    magpieRow("sub2api-anthropic/claude-opus-5-6", {
+      display_name: "Claude Opus 5.6",
+      ...windowOf(900_000),
+      max_output_tokens: 100_000,
+      modalities: { input: ["text", "image", "pdf"], output: ["text"] },
+    }, FIVE),
+    magpieRow("sub2api-openai/gpt-6-sol", { ...windowOf(922_000) }, ["none", "low", "high", "ultra"]),
+  ]);
+
+  const opus = models.get("sub2api-anthropic/claude-opus-5-6")!;
+  assert.deepEqual(opus.fields, {
+    name: "Claude Opus 5.6",
+    api: "openai-completions",
+    baseUrl: "https://gateway.example.test/v1",
+    input: ["text", "image"],
+    reasoning: true,
+    contextWindow: 900_000,
+    maxTokens: 100_000,
+    thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
+  });
+  assert.deepEqual(opus.fieldSources, {
+    name: "service-interface",
+    api: "service-target",
+    baseUrl: "service-target",
+    input: "service-interface",
+    reasoning: "service-interface",
+    contextWindow: "service-interface",
+    maxTokens: "service-interface",
+    thinkingLevelMap: "service-interface",
+  });
+
+  // 最大输出与输入类型没给,从 Pi 补;不认识的档位名不进映射。
+  const sol = models.get("sub2api-openai/gpt-6-sol")!;
+  assert.deepEqual(
+    [sol.fields.contextWindow, sol.fieldSources?.contextWindow],
+    [922_000, "service-interface"],
+  );
+  assert.deepEqual([sol.fields.maxTokens, sol.fieldSources?.maxTokens], [128_000, "pi-catalog"]);
+  assert.deepEqual([sol.fields.input, sol.fieldSources?.input], [["text", "image"], "pi-catalog"]);
+  assert.deepEqual(sol.fields.thinkingLevelMap, {
+    off: "none", minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: null,
+  });
+});
+
+test("服务接口里不合理的规格按未知处理,再走补缺", async () => {
+  const models = await discoverRows([
+    // 输出等于整个上下文:Magpie 把超出的上限压到窗口大小,这个数不是模型的输出上限。
+    magpieRow("x/claude-opus-5-6", { ...windowOf(1_000_000), max_output_tokens: 1_000_000 }),
+    magpieRow("x/kimi-k3.2-flash", { ...windowOf(1_048_576), max_output_tokens: 1_048_576 }, ["low", "high"]),
+    // 网关给的窗口比目录补来的输出还小。
+    magpieRow("x/claude-sonnet-5-6", windowOf(64_000)),
+    magpieRow("x/private-a", {
+      context_window: -1,
+      context_length: "200000",
+      max_output_tokens: 1.5,
+      modalities: { input: ["audio", "pdf"] },
+      reasoning: false,
+    }),
+    magpieRow("x/private-b", { context_window: 0, context_length: 200_000, modalities: "text", reasoning: true }),
+  ]);
+  const of = (id: string) => models.get(id)!.fields;
+  assert.equal(of("x/claude-opus-5-6").maxTokens, 128_000);
+  assert.equal(models.get("x/claude-opus-5-6")!.fieldSources?.maxTokens, "pi-catalog");
+  assert.equal(of("x/kimi-k3.2-flash").maxTokens, undefined);
+  assert.equal(of("x/kimi-k3.2-flash").contextWindow, 1_048_576);
+  assert.equal(of("x/claude-sonnet-5-6").maxTokens, undefined);
+  assert.equal(models.get("x/claude-sonnet-5-6")!.fieldSources?.maxTokens, undefined);
+
+  // `reasoning: false` 在 Magpie 里也表示「不知道」,因此不当作否定。
+  assert.equal(of("x/claude-opus-5-6").reasoning, true);
+  assert.equal(models.get("x/claude-opus-5-6")!.fieldSources?.reasoning, "pi-catalog");
+  const target = { api: "openai-completions", baseUrl: "https://gateway.example.test/v1" };
+  assert.deepEqual(of("x/private-a"), target);
+  // 只说会思考、没给档位:档位保持未知。
+  assert.deepEqual(of("x/private-b"), { ...target, reasoning: true, contextWindow: 200_000 });
+});
+
+test("服务接口列出档位时,Chat Completions 请求只用标准的 reasoning_effort,不带目录里别家的参数", async () => {
+  const requestOf = async (row: unknown, level: "high" | undefined) => {
+    const [model] = [...(await discoverRows([row])).values()];
+    const candidate = {
+      kind: "custom" as const,
+      provider: "magpie",
+      baseUrl: "https://gateway.example.test/v1",
+      api: "openai-completions" as const,
+      credential: "secret-value",
+    };
+    const synthesized = synthesizeRuntimeModel(candidate, model!);
+    assert.ok(synthesized.ok);
+    const runtime = synthesized.value.runtime;
+    const modelRuntime = await isolatedPinnedModelRuntime(tempDir("magpie-request-"), runtime);
+    await modelRuntime.setRuntimeApiKey("magpie", candidate.credential);
+    let body: Record<string, unknown> = {};
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response("{}", { status: 400 });
+    }) as typeof fetch;
+    try {
+      await modelRuntime.completeSimple(
+        modelRuntime.getModel("magpie", runtime.id)!,
+        { messages: [{ role: "user", content: "hi", timestamp: 1 }] },
+        { maxRetries: 0, ...(level === undefined ? {} : { reasoning: level }) },
+      );
+    } finally {
+      globalThis.fetch = original;
+    }
+    return body;
+  };
+  // Pi 目录给 deepseek-v4-pro 的是 DeepSeek 自家接口的写法:`thinking` 开关加 `max_tokens`。
+  const row = magpieRow("sub2api-deepseek/deepseek-v4-pro", {
+    ...windowOf(1_048_576),
+    max_output_tokens: 393_216,
+  }, ["low", "high", "max"]);
+  const asked = await requestOf(row, "high");
+  assert.equal(asked["model"], "sub2api-deepseek/deepseek-v4-pro");
+  assert.equal(asked["reasoning_effort"], "high");
+  assert.equal(Object.hasOwn(asked, "thinking"), false);
+  assert.equal(Object.hasOwn(asked, "max_tokens"), false);
+
+  // 别的接口协议照旧整份取 Pi:Claude 走 Messages 时要靠 compat 才用自适应思考。
+  const messages = await discoverRows([magpieRow("x/claude-opus-5-6", {}, ["low"])], "anthropic-messages");
+  const claude = messages.get("x/claude-opus-5-6")!;
+  assert.equal((claude.fields.compat as { forceAdaptiveThinking?: boolean }).forceAdaptiveThinking, true);
+  assert.equal(claude.fields.thinkingLevelMap?.max, "max");
+  assert.equal(claude.fieldSources?.thinkingLevelMap, "pi-catalog");
 });
 
 test("未知型号保留服务接口名称与目标，运行信息回退基线", async () => {
