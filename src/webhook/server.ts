@@ -154,6 +154,7 @@ import {
   type InterruptedRun,
   type InterruptedRunDetail,
   type ModelReference,
+  type ModelReferenceLocation,
   type ModelServiceBoundTarget,
   type ModelServiceRecord,
   type ModelServiceVersionCommit,
@@ -5659,6 +5660,22 @@ async function handleUpdateModelServiceModelStates(
   });
 }
 
+/** 一处引用写进错误里的说法。跟随全局的仓库不单列:改全局那一处就够了。 */
+function referenceLocationText(location: ModelReferenceLocation): string[] {
+  switch (location.kind) {
+    case "global":
+      return ["全局模型组合"];
+    case "following-global":
+      return [];
+    case "global-auxiliary":
+      return ["全局辅助模型"];
+    case "repository-override":
+      return [`${location.owner}/${location.repo} 的模型覆盖`];
+    case "repository-auxiliary":
+      return [`${location.owner}/${location.repo} 的辅助模型`];
+  }
+}
+
 async function handleRefreshModelService(
   req: IncomingMessage,
   res: ServerResponse,
@@ -5726,6 +5743,32 @@ async function handleRefreshModelService(
   };
   const version = await deps.store.commitModelServiceVersion(expectedVersion, record);
   if (version === undefined) {
+    // 提交被拒有两个原因:版本变了,或者新目录会让正在用的模型失去来源。
+    if ((await deps.store.getModelService(provider))?.version === expectedVersion) {
+      const hasSource = (model: string, automaticModels: readonly DiscoveredModel[]): boolean =>
+        resolveServiceModelSource(
+          runtime.binding,
+          automaticModels.find(({ id }) => id === model),
+          current.supplements.find((supplement) => supplement.model === model),
+        ).ok;
+      const references = (await deps.store.listModelReferences()).filter(
+        (reference) =>
+          reference.provider === provider &&
+          hasSource(reference.model, current.automaticModels) &&
+          !hasSource(reference.model, record.automaticModels),
+      );
+      if (references.length > 0) {
+        const missing = references.map(
+          ({ identity, locations }) => `${identity}（${locations.flatMap(referenceLocationText).join("、")}）`,
+        );
+        return sendJson(res, 409, {
+          error:
+            `目录没有更新：新目录里缺少正在使用的模型。${missing.join("；")}。` +
+            "请恢复这些模型，或先改掉引用再刷新。",
+          references,
+        });
+      }
+    }
     return staleVersionConflict(res, deps, provider, expectedVersion, "模型服务版本已变化，请重新载入后再刷新");
   }
   return sendJson(res, 200, {

@@ -16,6 +16,8 @@ import {
 import {
   PANEL_CREDENTIAL_MASTER_KEY,
   hashTestPassword,
+  seedAvailableModelService,
+  seedRepo,
   startPanelHarness,
   type PanelHarness,
 } from "./support/panel-harness.ts";
@@ -3540,6 +3542,67 @@ test("手动刷新成功整批替换自动快照，失败推进版本并保留�
     assert.equal(afterFailure.directory.failure!.includes(material), false, `失败状态泄露了 ${material}`);
   }
   assert.deepEqual(discoveryCredentials, [credential, credential]);
+});
+
+test("刷新会丢掉正在用的模型时被拒:写明缺哪个、被哪里引用;版本真的变了仍提示重新载入", async () => {
+  const provider = "corp-in-use";
+  const entry = (id: string): DiscoveredModel => ({ identity: `${provider}:${id}`, provider, id, fields: {} });
+  let whileDiscovering = async (): Promise<void> => {};
+  const h = await startPanelHarness({
+    reviewers: [],
+    discoverModelServiceModels: async () => {
+      await whileDiscovering();
+      return { ok: true, ignoredCount: 0, models: [entry("kept"), entry("new")] };
+    },
+  });
+  await seedAvailableModelService(h, provider, ["kept", "gone", "also-gone", "unused"]);
+  await seedRepo(h, 7001, "acme", "widgets");
+  const store = openStore(h.db.url);
+  const ref = (model: string): string => JSON.stringify({ provider, model });
+  assert.equal(
+    await putGlobalSettings(store, {
+      reviewersJson: `[${ref("gone")},${ref("kept")}]`,
+      auxiliaryModelJson: ref("also-gone"),
+    }),
+    true,
+  );
+  await withTestDb(h.db.url, async (sql) => {
+    await sql("UPDATE repo SET reviewers = $1, auxiliary_model = $2 WHERE id = 7001",
+      `[${ref("gone")},${ref("already-missing")}]`,
+      ref("gone"),
+    );
+  });
+  const references = await store.listModelReferences();
+  const refresh = async (expectedVersion: number) => {
+    const response = await h.api("POST", `/model-services/${provider}/refresh`, { expectedVersion });
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  };
+
+  const refused = await refresh(1);
+  assert.equal(refused.status, 409);
+  assert.equal(
+    refused.body["error"],
+    `目录没有更新：新目录里缺少正在使用的模型。${provider}:also-gone（全局辅助模型）；` +
+      `${provider}:gone（全局模型组合、acme/widgets 的辅助模型、acme/widgets 的模型覆盖）。` +
+      "请恢复这些模型，或先改掉引用再刷新。",
+  );
+  assert.deepEqual(
+    (refused.body["references"] as { identity: string }[]).map(({ identity }) => identity),
+    [`${provider}:also-gone`, `${provider}:gone`],
+  );
+  const kept = (await store.getModelService(provider))!;
+  assert.equal(kept.version, 1);
+  assert.deepEqual(kept.automaticModels.map(({ id }) => id).sort(), ["also-gone", "gone", "kept", "unused"]);
+  assert.deepEqual(await store.listModelReferences(), references);
+
+  // 发现途中别人推进了版本:同样缺着模型,原因却是版本。
+  whileDiscovering = async () => {
+    assert.equal(await store.commitModelServiceVersion(1, kept), 2);
+  };
+  assert.deepEqual(await refresh(1), {
+    status: 409,
+    body: { error: "模型服务版本已变化，请重新载入后再刷新", expectedVersion: 1, actualVersion: 2 },
+  });
 });
 
 test("模型补录只做一次真实推理并绑定当前目标，失败与旧版本都不写入", async () => {
