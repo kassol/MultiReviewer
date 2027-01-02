@@ -1061,7 +1061,8 @@ function silenceDeath(sessionId: number, entry: RuntimeEntry): void {
  */
 export async function agentSessionSlot(sessionId: number): Promise<boolean> {
   if (registry.has(sessionId)) return true;
-  if (registry.size < MAX_RESIDENT_SESSIONS) return true;
+  // 正要自动接着跑的那几个占着名额。
+  if (registry.size + reviving.size < MAX_RESIDENT_SESSIONS) return true;
   let idlest: { sessionId: number; entry: RuntimeEntry } | undefined;
   for (const [id, entry] of registry) {
     if (entry.status !== "idle" || entry.queue.length > 0) continue;
