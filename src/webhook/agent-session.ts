@@ -731,8 +731,13 @@ function unsentMessages(entry: RuntimeEntry): readonly AgentSessionQueuedMessage
   for (const command of entry.pending) {
     if (command.kind === "clear-queue") unsent.splice(1);
     else if (command.kind === "prompt") {
-      const { mode, text, images } = command;
-      unsent.push({ mode, text, ...(images === undefined ? {} : { images }) });
+      const { mode, text, images, files } = command;
+      unsent.push({
+        mode,
+        text,
+        ...(images === undefined ? {} : { images }),
+        ...(files === undefined ? {} : { files }),
+      });
     }
   }
   return unsent;

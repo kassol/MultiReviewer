@@ -179,6 +179,7 @@ function pendingMessage(row: typeof agentSessionPendingMessage.$inferSelect): Ag
     mode: row.mode,
     text: row.text,
     ...(row.images === null ? {} : { images: row.images }),
+    ...(row.files === null ? {} : { files: row.files }),
   };
 }
 

@@ -16,8 +16,10 @@ import {
   bodyOf,
   idle,
   messagesAtLeast,
+  queueOf,
   requestsAtLeast,
   startSessionHarness,
+  systemMessageMatching,
   test,
 } from "./support/agent-session.ts";
 import type { StubTurn } from "./support/model-stub.ts";
@@ -228,3 +230,42 @@ test("子进程已经常驻时新传的大附件,也铺进它此刻的会话根"
     await close();
   }
 });
+
+for (const how of ["启动失败", "发版排空"]) {
+  test(`子进程还没起好就遇上${how}:留下的消息带着它的附件,下次一并投递`, async () => {
+    let failing = false;
+    const { h, cookie, sessionId, requests, close } = await startSessionHarness(
+      [1, 2].map((turn) => ({ text: `第 ${turn} 次回答`, usage: { input: 40, output: 8 } })),
+      {
+        wrapForge: (forge) => ({
+          ...forge,
+          getRepository: async (ref) => {
+            if (failing) throw new Error("仓库取不回来");
+            return forge.getRepository(ref);
+          },
+        }),
+      },
+    );
+    try {
+      const file = await upload(h, cookie, sessionId, "notes.md", "INLINE-NEEDLE\n");
+      failing = how === "启动失败";
+      assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE, [file.fileId])).status, 202);
+      if (failing) await systemMessageMatching(h, cookie, sessionId, /仓库取不回来/);
+      else await disposeAgentSessions();
+      failing = false;
+      // 收尾与那条系统消息先后不定,等消息真的留下来。
+      for (let wait = 0; wait < 200 && (await queueOf(h, cookie, sessionId)).length === 0; wait += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.deepEqual(await queueOf(h, cookie, sessionId), [{ mode: "followUp", text: MESSAGE }]);
+
+      assert.equal((await send(h, cookie, sessionId, "c2", "接着说", [])).status, 202);
+      await requestsAtLeast(requests, 2);
+      await idle(h, cookie, sessionId);
+      assert.match(bodyOf(requests[0]!), new RegExp(`${MESSAGE}[^]*INLINE-NEEDLE`));
+    } finally {
+      await disposeAgentSessions();
+      await close();
+    }
+  });
+}
