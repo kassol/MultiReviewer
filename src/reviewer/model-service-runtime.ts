@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { modelIdentity } from "../config.ts";
+import { modelIdentity, THINKING_LEVELS, type ThinkingLevel } from "../config.ts";
 import type { ModelSpecCandidate } from "../contracts/model-specs.ts";
 import {
   loadPiCatalog,
@@ -751,6 +751,62 @@ function discoveryRequest(
   };
 }
 
+/**
+ * 服务接口的一行里这个模型自己的规格。字段名取 OpenRouter 与 Magpie 共用的那几个,不认识它们的
+ * 服务一项都取不到。不合理的值按未知处理,由 Pi 目录与 models.dev 补:
+ *
+ * - 数字要是正整数;输出上限不小于上下文窗口的不算,那是网关把不知道的上限压到了窗口大小。
+ * - `reasoning` 只认 `true`:Magpie 对不知道的模型也写 `false`。
+ * - 输入类型只留 text 与 image,没有 text 就不算。
+ * - 档位只留认识的名字。只有 Chat Completions 读它们:别的协议怎么发思考要看 Pi 的 compat。
+ */
+function serviceFields(
+  row: Record<string, unknown>,
+  api: (typeof CUSTOM_PROVIDER_APIS)[number],
+): { fields: TrustedModelFields; ownLevels: boolean } {
+  const name = nonEmptyString(row.display_name) ?? nonEmptyString(row.name);
+  const contextWindow = [row.context_length, row.context_window].find(positiveInteger);
+  const maxTokens = row.max_output_tokens;
+  const modalities = recordValue(row.modalities)?.input;
+  const input = Array.isArray(modalities) && modalities.includes("text")
+    ? (["text", "image"] as const).filter((kind) => modalities.includes(kind)) : undefined;
+  const listed = api === "openai-completions"
+    ? [row.reasoning_levels, row.supported_reasoning_levels].find(Array.isArray) : undefined;
+  const efforts = new Set((listed ?? []).map((level: unknown) => recordValue(level)?.effort ?? level));
+  const effortOf = (level: ThinkingLevel): string => (level === "off" ? "none" : level);
+  const known = THINKING_LEVELS.some((level) => efforts.has(effortOf(level)));
+  return {
+    fields: {
+      ...(name === undefined ? {} : { name }),
+      ...(input === undefined ? {} : { input }),
+      ...(row.reasoning === true || known ? { reasoning: true } : {}),
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(positiveInteger(maxTokens) && !(contextWindow !== undefined && maxTokens >= contextWindow)
+        ? { maxTokens } : {}),
+      // 没列出的档位写 null:缺席的话 Pi 会照样提供 minimal 到 high。
+      ...(known
+        ? {
+            thinkingLevelMap: Object.fromEntries(
+              THINKING_LEVELS.map((level) => [level, efforts.has(effortOf(level)) ? effortOf(level) : null]),
+            ) as RuntimeThinkingLevelMap,
+          }
+        : {}),
+    },
+    // 自己列档位的服务收标准的 `reasoning_effort`。目录里的 compat 是别家接口的写法(DeepSeek 的
+    // `thinking` 开关、只收 `max_tokens`),因此不抄。
+    ownLevels: listed !== undefined,
+  };
+}
+
+/** 窗口与输出上限来自两处时可能对不上:输出不小于窗口的去掉。两个都不是服务接口给的不管。 */
+function dropImpossibleOutput({ fields, fieldSources }: DiscoveredModel): void {
+  const { contextWindow, maxTokens } = fields;
+  if (contextWindow === undefined || maxTokens === undefined || maxTokens < contextWindow) return;
+  if (fieldSources?.contextWindow !== "service-interface" && fieldSources?.maxTokens !== "service-interface") return;
+  delete fields.maxTokens;
+  delete fieldSources.maxTokens;
+}
+
 export async function discoverModels(
   candidate: ModelServiceCandidate,
   options: DiscoverModelsOptions = {},
@@ -796,46 +852,28 @@ export async function discoverModels(
         ? (row as { id: string }).id
         : "",
     );
-    const rows: { id: string; name?: string }[] = collected.map(({ row, id }) => {
-      const record = row as { display_name?: unknown; name?: unknown };
-      const name = nonEmptyString(record.display_name) ?? nonEmptyString(record.name);
-      return name === undefined ? { id } : { id, name };
-    });
-    if (rows.length === 0) {
+    if (collected.length === 0) {
       return failure("empty-catalog", `模型服务 ${candidate.provider} 没有返回可用的 model id`);
     }
-    const piMatches = await piCatalogFieldsForModels(rows.map((row) => row.id), options);
-    const models = rows.map(({ id, name }): DiscoveredModel => {
+    const piMatches = await piCatalogFieldsForModels(collected.map(({ id }) => id), options);
+    const models = collected.map(({ row, id, identity }): DiscoveredModel => {
       const match = piMatches.get(id);
-      const matched = match?.fields ?? {};
+      const served = serviceFields(row as Record<string, unknown>, candidate.api);
+      const fields: TrustedModelFields = { ...match?.fields };
       // 自定义地址后面是兼容网关:目录的 compat 剥掉只对官方地址成立的那一位(issue #262)。
-      const piCompat = gatewayCompat(matched.compat);
-      const fields: TrustedModelFields = {
-        ...(name === undefined
-          ? matched.name === undefined || matched.name.trim() === "" ? {} : { name: matched.name }
-          : { name }),
-        api: candidate.api,
-        baseUrl,
-        ...(matched.input === undefined ? {} : { input: matched.input }),
-        ...(matched.reasoning === undefined ? {} : { reasoning: matched.reasoning }),
-        ...(matched.contextWindow === undefined ? {} : { contextWindow: matched.contextWindow }),
-        ...(matched.maxTokens === undefined ? {} : { maxTokens: matched.maxTokens }),
-        ...(matched.thinkingLevelMap === undefined ? {} : { thinkingLevelMap: matched.thinkingLevelMap }),
-        ...(piCompat === undefined ? {} : { compat: piCompat }),
+      const compat = served.ownLevels ? undefined : gatewayCompat(fields.compat);
+      if (compat === undefined) delete fields.compat;
+      else fields.compat = compat;
+      const fieldSources: TrustedModelFieldSources = {};
+      const fill = (from: TrustedModelFields, source: TrustedModelFieldSource): void => {
+        Object.assign(fields, from);
+        for (const field of Object.keys(from)) fieldSources[field as keyof TrustedModelFields] = source;
       };
-      const fieldSources: TrustedModelFieldSources = {
-        ...(fields.name === undefined ? {} : { name: name === undefined ? "pi-catalog" : "service-interface" }),
-        api: "service-target",
-        baseUrl: "service-target",
-        ...(fields.input === undefined ? {} : { input: "pi-catalog" }),
-        ...(fields.reasoning === undefined ? {} : { reasoning: "pi-catalog" }),
-        ...(fields.contextWindow === undefined ? {} : { contextWindow: "pi-catalog" }),
-        ...(fields.maxTokens === undefined ? {} : { maxTokens: "pi-catalog" }),
-        ...(fields.thinkingLevelMap === undefined ? {} : { thinkingLevelMap: "pi-catalog" }),
-        ...(fields.compat === undefined ? {} : { compat: "pi-catalog" }),
-      };
+      fill({ ...fields }, "pi-catalog");
+      fill(served.fields, "service-interface");
+      fill({ api: candidate.api, baseUrl }, "service-target");
       return {
-        identity: modelIdentity({ provider: candidate.provider, model: id }),
+        identity,
         provider: candidate.provider,
         id,
         fields,
@@ -844,6 +882,7 @@ export async function discoverModels(
       };
     });
     await supplementModelsDev(models, options);
+    for (const model of models) dropImpossibleOutput(model);
     return { ok: true, models, ignoredCount };
   } catch (error) {
     const timedOut = timeout.aborted;
