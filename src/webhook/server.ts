@@ -3611,7 +3611,8 @@ async function handleAgentSessionMessage(
     const queued = await accept();
     // 并发两次同 id 的提交:主键只让一次插得进去,另一次回那一次的受理结果。
     if (queued.fresh) {
-      queueAgentSessionMessage(sessionId, text, mode, (deps.now ?? Date.now)(), images, files);
+      const now = (deps.now ?? Date.now)();
+      await queueAgentSessionMessage(deps.store, sessionId, text, mode, now, images, files);
     }
     return accepted(queued.acceptedAt);
   }

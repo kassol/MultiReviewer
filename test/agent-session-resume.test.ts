@@ -55,7 +55,7 @@ function sessionWorkers(parent: number): number[] {
   return execFileSync("ps", ["-eo", "pid=,ppid=,args="], { encoding: "utf8" })
     .split("\n")
     .map((line) => line.trim().split(/\s+/))
-    .filter((words) => Number(words[1]) === parent && words.join(" ").includes("session-worker-l3"))
+    .filter((words) => Number(words[1]) === parent && words.join(" ").includes("session-worker"))
     .map((words) => Number(words[0]));
 }
 
@@ -193,7 +193,8 @@ async function refuseWrites(url: string, when: "INSERT" | "DELETE", tables: read
 function said(landed: readonly Record[]): string[] {
   return landed
     .filter((record) => record.entry.message?.role === "user")
-    .map((record) => String(record.entry.message!.content));
+    .map(({ entry }) => entry.message!.content)
+    .map((content) => (typeof content === "string" ? content : JSON.stringify(content)));
 }
 
 test("一时写不进库:已经回了 202 的消息留在排队里,记录里说明原因,下次开跑时只投一遍", async () => {
@@ -221,6 +222,42 @@ test("一时写不进库:已经回了 202 的消息留在排队里,记录里说�
     await requestsAtLeast(requests, 4);
     await idle(h, cookie, sessionId);
     assert.deepEqual(said(await records(h, cookie, sessionId)), [MESSAGE, "不能丢的一句", "第三句"]);
+  } finally {
+    await disposeAgentSessions();
+    await close();
+  }
+});
+
+onEngines("受理一条消息的写库途中子进程没了:这条留在排队里,下次开跑时投递", async () => {
+  const { h, cookie, sessionId, requests, close } = await startSessionHarness([
+    { text: "没机会说完", usage: OK, release: NEVER },
+    ...["答一", "答二", "答三"].map((text) => ({ text, usage: OK })),
+  ]);
+  try {
+    assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
+    await requestsAtLeast(requests, 1);
+    // 受理那一笔卡在表锁上,等子进程没了再放行。
+    const sending = await withTestDb(h.db.url, async (sql) => {
+      await sql("BEGIN");
+      await sql("LOCK TABLE agent_session_message IN SHARE ROW EXCLUSIVE MODE");
+      const sent = send(h, cookie, sessionId, "c2", "不能丢的一句");
+      await until("受理那一笔没在等锁", async () => {
+        const waiting = await sql("SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'agent_session_message'::regclass");
+        return waiting.length > 0;
+      });
+      for (const worker of sessionWorkers(process.pid)) process.kill(worker, "SIGKILL");
+      await idle(h, cookie, sessionId);
+      await sql("COMMIT");
+      return { sent };
+    });
+    assert.equal((await sending.sent).status, 202);
+    await until("这条不在排队里", async () =>
+      (await queueOf(h, cookie, sessionId)).some((one) => one.text === "不能丢的一句"),
+    );
+    assert.equal((await send(h, cookie, sessionId, "c3", "第三句")).status, 202);
+    await until("第三句没答", async () => JSON.stringify(said(await records(h, cookie, sessionId))).includes("第三句"));
+    await idle(h, cookie, sessionId);
+    assert.match(JSON.stringify(said(await records(h, cookie, sessionId))), /不能丢的一句.*第三句/);
   } finally {
     await disposeAgentSessions();
     await close();

@@ -1920,9 +1920,10 @@ function coldStart(
  * 排队列表就该看得到它,子进程的 `queue_update` 到了再对齐。
  *
  * 这一条不解析仓库与辅助模型:子进程已经开着,那两样是开跑时取的值。会话不在跑时不会走到
- * 这里——接口按状态分流。
+ * 这里——接口按状态分流。受理那一笔写库的途中子进程可能没了,那时落进排队消息,下次开跑时投递。
  */
-export function queueAgentSessionMessage(
+export async function queueAgentSessionMessage(
+  store: Store,
   sessionId: number,
   text: string,
   mode: AgentSessionMessageMode,
@@ -1931,16 +1932,16 @@ export function queueAgentSessionMessage(
   images: readonly AgentSessionImageRef[] = [],
   /** 这条消息带的那几个文本附件。省略即没带。 */
   files: readonly AgentSessionFileRef[] = [],
-): void {
-  const entry = registry.get(sessionId);
-  if (entry === undefined) return;
-  entry.lastActiveAt = at;
+): Promise<void> {
   const message: AgentSessionQueuedMessage = {
     mode,
     text,
     ...(images.length === 0 ? {} : { images }),
     ...(files.length === 0 ? {} : { files }),
   };
+  const entry = registry.get(sessionId);
+  if (entry === undefined) return store.settleAgentSessionLog(sessionId, true, [pendingMessage(message)]);
+  entry.lastActiveAt = at;
   // 插话排在排队之前,与子进程报来的队列同一个次序(`syncQueue`):Pi 在回合边界先取插话,
   // 排队的要等 agent 本来要停的那一刻,这就是它们实际的投递顺序。
   const firstFollowUp = entry.queue.findIndex((queued) => queued.mode === "followUp");
