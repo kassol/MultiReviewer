@@ -6,10 +6,9 @@
  * 的次序完全相同(错误 → 用户消息 → 回复),只有子进程知道那次失败还会不会重试。
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
 
 import { openStore } from "../src/review/store/index.ts";
-import { stepFailureText } from "../src/reviewer/session-worker.ts";
+import { stepFailureText } from "../src/reviewer/session-protocol.ts";
 import { disposeAgentSessions } from "../src/webhook/agent-session.ts";
 import {
   bodyOf,
@@ -21,6 +20,8 @@ import {
   startSessionHarness,
   stop,
   type Record,
+  test,
+  engine,
 } from "./support/agent-session.ts";
 import type { StubTurn } from "./support/model-stub.ts";
 
@@ -127,12 +128,13 @@ test("重试等待中插话:随后重试成功不写", async () => {
   const { h, cookie, sessionId, requests, close } = await startSessionHarness([
     ...WAITING,
     { text: "重试之后答上了", usage: OK },
+    ...(engine() === "pi" ? [] : [{ text: "插话的回答", usage: OK }]),
   ]);
   try {
     assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
     await requestsAtLeast(requests, 4);
     assert.equal((await send(h, cookie, sessionId, "c2", "插一句", "steer")).status, 202);
-    await requestsAtLeast(requests, 5);
+    await requestsAtLeast(requests, engine() === "pi" ? 5 : 6);
     await idle(h, cookie, sessionId);
     // 次序就是单看记录分不出来的那一种:错误 → 用户消息 → 成功。
     assert.deepEqual(outline(await records(h, cookie, sessionId)), [
@@ -141,6 +143,8 @@ test("重试等待中插话:随后重试成功不写", async () => {
       "error",
       "error",
       "error",
+      // agent-loop 让重试先答完,再单独答插话的那一句。
+      ...(engine() === "pi" ? [] : ["assistant"]),
       "user",
       "assistant",
     ]);
@@ -154,16 +158,22 @@ test("重试等待中插话:最终仍失败只写一条,排在最后", async () 
   const { h, cookie, sessionId, requests, close } = await startSessionHarness([
     ...WAITING,
     refused,
+    ...(engine() === "pi" ? [] : [{ text: "插话的回答", usage: OK }]),
   ]);
   try {
     assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
     await requestsAtLeast(requests, 4);
     assert.equal((await send(h, cookie, sessionId, "c2", "插一句", "steer")).status, 202);
-    await requestsAtLeast(requests, 5);
+    await requestsAtLeast(requests, engine() === "pi" ? 5 : 6);
     await idle(h, cookie, sessionId);
     const landed = await records(h, cookie, sessionId);
     assert.equal(failures(landed).length, 1);
-    assert.deepEqual(outline(landed).slice(-3), ["user", "error", failures(landed)[0]]);
+    const failure = failures(landed)[0];
+    // agent-loop 让重试先有结果,失败写在插话前面,插话随后照样有回答。
+    assert.deepEqual(
+      outline(landed).slice(engine() === "pi" ? -3 : -4),
+      engine() === "pi" ? ["user", "error", failure] : ["error", failure, "user", "assistant"],
+    );
   } finally {
     await disposeAgentSessions();
     await close();
@@ -173,7 +183,9 @@ test("重试等待中插话:最终仍失败只写一条,排在最后", async () 
 test("重试用尽:写一条", async () => {
   // 十二次退避真等要六分钟:只在这个子进程里把半秒以上的定时器压到 5 毫秒。判死的静默闸在
   // 主进程,不受影响。
-  const shorten = `const real=globalThis.setTimeout;globalThis.setTimeout=(run,ms,...rest)=>real(run,ms>=500&&ms<=60000?5:ms,...rest);`;
+  // agent-loop 醒来会再看一眼钟,因此压掉的那一截同时拨到 Date.now 上。
+  const clock = engine() === "pi" ? "" : "skew+=ms;";
+  const shorten = `const real=globalThis.setTimeout,now=Date.now;let skew=0;Date.now=()=>now()+skew;globalThis.setTimeout=(run,ms,...rest)=>ms>=400&&ms<=60000?real((...args)=>{${clock}run(...args)},5,...rest):real(run,ms,...rest);`;
   const before = process.env.NODE_OPTIONS;
   process.env.NODE_OPTIONS = `${before ?? ""} --import=data:text/javascript,${encodeURIComponent(shorten)}`;
   const { h, cookie, sessionId, requests, close } = await startSessionHarness(
@@ -236,8 +248,10 @@ for (const [name, act, pattern] of [
         sessionId,
       )) as unknown as Record[];
       const system = outline(landed.filter((record) => record.type === "custom"));
-      assert.equal(system.length, 1, JSON.stringify(system));
-      assert.match(system[0]!, pattern);
+      // agent-loop 在排空时不中止:停在此刻,重启之后接着重试,因此没有东西要记。
+      const expected = name === "发版排空" && engine() === "agent-loop" ? 0 : 1;
+      assert.equal(system.length, expected, JSON.stringify(system));
+      if (expected === 1) assert.match(system[0]!, pattern);
     } finally {
       await disposeAgentSessions();
       await close();

@@ -28,6 +28,7 @@ import {
   agentSessionEntry,
   agentSessionFile,
   agentSessionImage,
+  agentSessionLog,
   agentSessionMessage,
   agentSessionPendingMessage,
 } from "../schema/sessions.ts";
@@ -204,6 +205,10 @@ type SessionsMethods = Pick<
   | "listAgentSessionPendingMessages"
   | "agentSessionEntryLinks"
   | "agentSessionUsageStats"
+  | "listLoggedAgentSessions"
+  | "loadAgentSessionLog"
+  | "appendAgentSessionLog"
+  | "deleteAgentSessionLog"
 >;
 
 export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMethods {
@@ -221,6 +226,51 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
     await orm.execute(
       sql`SELECT 1 FROM ${agentSession} WHERE ${agentSession.id} = ${sessionId} FOR UPDATE`,
     );
+  };
+
+  /** 会话记录此刻的最后一条:它的序号与 Pi 条目 id。一条都没有时是 0 与 null。 */
+  const lastEntry = async (sessionId: number): Promise<{ seq: number; id: string | null }> => {
+    const [last] = await orm
+      .select({
+        seq: agentSessionEntry.seq,
+        id: sql<string | null>`${agentSessionEntry.entry}->>'id'`,
+      })
+      .from(agentSessionEntry)
+      .where(eq(agentSessionEntry.sessionId, sessionId))
+      .orderBy(desc(agentSessionEntry.seq))
+      .limit(1);
+    return last ?? { seq: 0, id: null };
+  };
+
+  /** 落一条会话记录并把用量累加到会话上。调用方已经开了事务、锁住会话那一行。 */
+  const insertEntry = async (
+    sessionId: number,
+    seq: number,
+    input: Parameters<Store["appendAgentSessionEntry"]>[1],
+  ): Promise<AgentSessionEntryRecord> => {
+    await orm.insert(agentSessionEntry).values({
+      sessionId,
+      seq,
+      type: input.type,
+      at: input.at,
+      entry: JSON.stringify(input.entry),
+      inputTokens: input.usage.inputTokens,
+      outputTokens: input.usage.outputTokens,
+      cacheReadTokens: input.usage.cacheReadTokens,
+      cacheWriteTokens: input.usage.cacheWriteTokens,
+      totalTokens: input.usage.totalTokens,
+    });
+    await orm
+      .update(agentSession)
+      .set({
+        inputTokens: sql`${agentSession.inputTokens} + ${input.usage.inputTokens}`,
+        outputTokens: sql`${agentSession.outputTokens} + ${input.usage.outputTokens}`,
+        cacheReadTokens: sql`${agentSession.cacheReadTokens} + ${input.usage.cacheReadTokens}`,
+        cacheWriteTokens: sql`${agentSession.cacheWriteTokens} + ${input.usage.cacheWriteTokens}`,
+        totalTokens: sql`${agentSession.totalTokens} + ${input.usage.totalTokens}`,
+      })
+      .where(eq(agentSession.id, sessionId));
+    return { sessionId, seq, type: input.type, at: input.at, entry: input.entry, usage: input.usage };
   };
 
   const pendingOf = async (sessionId: number): Promise<AgentSessionPendingMessage[]> =>
@@ -366,34 +416,7 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
       return transaction(async () => {
         // 序号在锁住这一行之后才算:两条并发的落库不锁的话会算出同一个 seq,主键当场撞上。
         await lockSession(sessionId);
-        const [top] = await orm
-          .select({ seq: max(agentSessionEntry.seq) })
-          .from(agentSessionEntry)
-          .where(eq(agentSessionEntry.sessionId, sessionId));
-        const seq = (top?.seq ?? 0) + 1;
-        await orm.insert(agentSessionEntry).values({
-          sessionId,
-          seq,
-          type: input.type,
-          at: input.at,
-          entry: JSON.stringify(input.entry),
-          inputTokens: input.usage.inputTokens,
-          outputTokens: input.usage.outputTokens,
-          cacheReadTokens: input.usage.cacheReadTokens,
-          cacheWriteTokens: input.usage.cacheWriteTokens,
-          totalTokens: input.usage.totalTokens,
-        });
-        await orm
-          .update(agentSession)
-          .set({
-            inputTokens: sql`${agentSession.inputTokens} + ${input.usage.inputTokens}`,
-            outputTokens: sql`${agentSession.outputTokens} + ${input.usage.outputTokens}`,
-            cacheReadTokens: sql`${agentSession.cacheReadTokens} + ${input.usage.cacheReadTokens}`,
-            cacheWriteTokens: sql`${agentSession.cacheWriteTokens} + ${input.usage.cacheWriteTokens}`,
-            totalTokens: sql`${agentSession.totalTokens} + ${input.usage.totalTokens}`,
-          })
-          .where(eq(agentSession.id, sessionId));
-        return { sessionId, seq, type: input.type, at: input.at, entry: input.entry, usage: input.usage };
+        return insertEntry(sessionId, (await lastEntry(sessionId)).seq + 1, input);
       });
     },
 
@@ -503,6 +526,72 @@ export function sessionsMethods({ orm, transaction }: StoreContext): SessionsMet
         .from(agentSessionEntry)
         .where(eq(agentSessionEntry.sessionId, sessionId))
         .orderBy(asc(agentSessionEntry.seq));
+    },
+
+    async listLoggedAgentSessions() {
+      const rows = await orm
+        .selectDistinct({ sessionId: agentSessionLog.sessionId })
+        .from(agentSessionLog)
+        .orderBy(asc(agentSessionLog.sessionId));
+      return rows.map((row) => row.sessionId);
+    },
+
+    async loadAgentSessionLog(sessionId) {
+      return transaction(async () => {
+        await lockSession(sessionId);
+        const rows = await orm
+          .select()
+          .from(agentSessionLog)
+          .where(eq(agentSessionLog.sessionId, sessionId))
+          .orderBy(asc(agentSessionLog.seq));
+        const last = rows.at(-1);
+        if (last === undefined) return [];
+        const [later] = await orm
+          .select({ seq: agentSessionEntry.seq })
+          .from(agentSessionEntry)
+          .where(
+            and(
+              eq(agentSessionEntry.sessionId, sessionId),
+              eq(agentSessionEntry.type, "message"),
+              gt(agentSessionEntry.seq, last.entrySeq),
+            ),
+          )
+          .limit(1);
+        if (later === undefined) return rows.map(({ seq, data }) => ({ seq, data }));
+        await orm.delete(agentSessionLog).where(eq(agentSessionLog.sessionId, sessionId));
+        return [];
+      });
+    },
+
+    async appendAgentSessionLog(sessionId, rows, entries) {
+      return transaction(async () => {
+        await lockSession(sessionId);
+        const [top] = await orm
+          .select({ seq: max(agentSessionLog.seq) })
+          .from(agentSessionLog)
+          .where(eq(agentSessionLog.sessionId, sessionId));
+        const expected = (top?.seq ?? 0) + 1;
+        if (rows[0]?.seq !== expected) {
+          throw new Error(`会话 ${sessionId} 的日志该接第 ${expected} 行,给的是第 ${rows[0]?.seq} 行`);
+        }
+        const last = await lastEntry(sessionId);
+        const records: AgentSessionEntryRecord[] = [];
+        let parentId = last.id;
+        for (const input of entries) {
+          const entry = { ...input.entry, parentId };
+          records.push(await insertEntry(sessionId, last.seq + records.length + 1, { ...input, entry }));
+          parentId = input.entry.id;
+        }
+        const entrySeq = last.seq + records.length;
+        await orm
+          .insert(agentSessionLog)
+          .values(rows.map(({ seq, data }) => ({ sessionId, seq, data, entrySeq })));
+        return records;
+      });
+    },
+
+    async deleteAgentSessionLog(sessionId) {
+      await orm.delete(agentSessionLog).where(eq(agentSessionLog.sessionId, sessionId));
     },
 
     async agentSessionUsageStats(from, to, createdBy) {

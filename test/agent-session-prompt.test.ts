@@ -12,7 +12,7 @@ import type {
   OpenSessionRequest,
   SessionProductKnowledge,
 } from "../src/reviewer/session-protocol.ts";
-import { sessionSystemPrompt } from "../src/reviewer/session-worker.ts";
+import { sessionSystemPrompt } from "../src/reviewer/session-prompt.ts";
 
 /** 一条产品知识的桩。三种条目共用一份默认,各自只覆盖用得上的那几格。 */
 function entry(one: Partial<SessionProductKnowledge> & { id: number }): SessionProductKnowledge {

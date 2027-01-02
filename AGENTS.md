@@ -8,7 +8,7 @@ MultiReviewer:基于真实 Coding Agent 的多模型并行 PR 智能审查工具
 
 ## 技术栈
 
-TypeScript / Node 24,源码由 Node 原生运行,无构建步骤。测试用内置的 `node:test`。Reviewer 的 agent harness 采用 Pi(`@earendil-works/pi-coding-agent`,MIT),见 ADR 0004。取证子代理用 Pi 官方注册表包 `pi-subagents`(MIT,ADR 0021):它以普通运行时依赖的形态 vendor 进镜像(`pnpm install --prod` 那一层就装好了,运行时不联网装包),由 Reviewer 子进程铺进会话的临时 agentDir;前台取证子会话跑在 Reviewer 子进程内(pi-subagents 0.65 起,ADR 0021 附记),不另起进程。当前使用 Pi 1.11.0 与 pi-subagents 0.91.0(后者的 `typebox` 是 peer,由项目根那一份提供):`@earendil-works/pi-server` 已不在依赖树里——Pi 的根入口不引用它,pi-subagents 0.68 起也不再捆绑它(只有后台子会话用得到,本项目一律前台)。运行时第三方依赖是这两个加上 Pi 工具 schema 用的 `typebox`、库层的 `drizzle-orm` 与 `pg`,共五个(`drizzle-kit` 是开发依赖)。**持久化用 PostgreSQL,经 Drizzle 读写(ADR 0036)**:只接外部实例,schema 用 TS 写在 `src/review/schema/`,迁移文件由 drizzle-kit 生成进 `drizzle/` 并在服务启动时执行。管理面板用 React 19、Radix Themes 与 Tailwind v4 构建。包管理用 pnpm。
+TypeScript / Node 24,源码由 Node 原生运行,无构建步骤。测试用内置的 `node:test`。Reviewer 的 agent harness 采用 Pi(`@earendil-works/pi-coding-agent`,MIT),见 ADR 0004。取证子代理用 Pi 官方注册表包 `pi-subagents`(MIT,ADR 0021):它以普通运行时依赖的形态 vendor 进镜像(`pnpm install --prod` 那一层就装好了,运行时不联网装包),由 Reviewer 子进程铺进会话的临时 agentDir;前台取证子会话跑在 Reviewer 子进程内(pi-subagents 0.65 起,ADR 0021 附记),不另起进程。当前使用 Pi 1.11.0 与 pi-subagents 0.91.0(后者的 `typebox` 是 peer,由项目根那一份提供):`@earendil-works/pi-server` 已不在依赖树里——Pi 的根入口不引用它,pi-subagents 0.68 起也不再捆绑它(只有后台子会话用得到,本项目一律前台)。运行时第三方依赖是这两个加上 Pi 工具 schema 用的 `typebox`、库层的 `drizzle-orm` 与 `pg`,以及试点中的会话引擎 `agent-loop`(自己的公有仓库 `kassol/agent-loop`,按 commit 引用),共六个(`drizzle-kit` 是开发依赖)。直接依赖里另有一条 `@earendil-works/pi-ai`,代码不引用它:`agent-loop` 带着自己那一版 pi-ai,不写明的话 `pi-subagents` 的 peer 会解析到那一版上;它因此与 Pi 一起升。升 `agent-loop` 要同时改 `package.json` 与 `pnpm-workspace.yaml` 里的 commit,再跑 `pnpm update agent-loop`。**持久化用 PostgreSQL,经 Drizzle 读写(ADR 0036)**:只接外部实例,schema 用 TS 写在 `src/review/schema/`,迁移文件由 drizzle-kit 生成进 `drizzle/` 并在服务启动时执行。管理面板用 React 19、Radix Themes 与 Tailwind v4 构建。包管理用 pnpm。
 
 ## 目录索引
 
@@ -143,6 +143,8 @@ Forge 凭据至少要配齐一组,一组都没有时启动失败——服务起�
 - `PI_OFFLINE` — Pi 的离线开关,设成任意值(例如 `1`)即关闭模型服务发现中的外部目录增量。显式预览或刷新 Pi 内置 provider 时仍可读 Pi 随包目录,但不请求 pi.dev 或 OpenRouter;未设置时这两层只作为发现输入,成功结果整份写入当前模型服务版本的数据库快照,Review Run 不在运行途中刷新目录
 - `MULTIREVIEWER_CREDENTIAL_MASTER_KEY` — 模型凭据的加密主密钥(ADR 0008),模型服务页用它加解密。**向导会自动生成一枚并写进 `.env`**(已有值时沿用,`FORCE=1` 也不重新生成),手工部署时取一串随机材料即可,例如 `openssl rand -hex 32`。没设时服务照常启动,模型服务页仍可读模型状态,但不能执行凭据动作并会说明差什么——起不来就进不了面板。换掉它等于把已存的凭据作废,模型服务显示未配置,重新粘一次 key 即可
 - `TZ` — 实例时区,决定每日增量的定时检查按哪个时区的钟点到时刻(issue #314、#315)。定时检查按容器的 `TZ` 算「今天」与配置的时刻(默认 00:00):`docker-compose.yml` 示例默认 `Asia/Shanghai`,宿主机设 `TZ` 可覆盖;把那一行从 compose 去掉即 Node 默认的 UTC,那时配置的时刻(默认 00:00)按 UTC 算,在东八区晚 8 小时(00:00 即早上 08:00)。服务按 Node 进程的本地时区算日期,不逐个范围审查选时区;改它要重启容器才生效。`docker-compose.yml` 的示例里已经有这一行
+- `MULTIREVIEWER_L3_USERS` — 走 agent-loop 会话引擎的账号,逗号分隔(试点,切换完即删)。没设即全部 Agent 会话走 Pi 引擎,下面三格也不读;设了而三格缺一即启动失败。引擎按会话的创建者判,改它要重启容器:从名单里去掉一个人,他的会话下次发消息时从会话记录重建、走 Pi 引擎,没做完的那一段丢掉
+- `MULTIREVIEWER_DESKBOX_URL` / `MULTIREVIEWER_DESKBOX_TOKEN` / `MULTIREVIEWER_DESKBOX_TARGET` — agent-loop 引擎读代码用的 Deskbox:服务地址、服务密钥、Gitea 那个只读共享目标的名字。服务密钥要允许 4 台并发(与常驻会话上限同数);试点的每个仓库都要登记在共享目标里,没登记的克隆不下来,会话照样能聊、读不了代码
 - `MULTIREVIEWER_DRAIN_TIMEOUT_SECONDS` — 优雅退出时等在跑的轮次的上限秒数(issue #249),默认 900(issue #411)。收到 SIGTERM / SIGINT 后服务停止接受新投递与重跑,在跑的轮次跑完当前批次并落库后退出;到这个上限仍没停下的轮次不再等,日志记下放弃了谁,它们停在哪一批已经落库,下一次启动续跑(issue #248)。在跑的 Agent 会话不等这个上限:排空一开始就中止它们并记明原因,子进程按时退出(issue #335),排着还没投出去的消息落库、下次发消息时一并投递。**它与 `docker-compose.yml` 的 `stop_grace_period` 必须是同一个数**,compose 那边短了的话进程会在等批次的途中被 SIGKILL,那一批白跑
 
 不由环境变量管、但部署要知道的一个量:**同时常驻的 Agent 会话子进程最多 4 个**(issue #335,常量在 `src/webhook/agent-session.ts`)。一个子进程是一套 Pi 运行时加产品里每个仓库一棵一次性工作树,内存与磁盘按它线性涨;空闲满 10 分钟自动回收,名额满了先回收最久空闲的那一个,全都在跑时第五个人发消息收到「名额已满,稍后再发」。会话的记录全在库里,回收与重启都不丢对话——人下次发消息时从记录重建。
@@ -239,6 +241,8 @@ Single-context 布局:根目录 `CONTEXT.md` + `docs/adr/`。见 `docs/agents/do
 - 三份 AGENTS.md(根 / `web/` / `src/`)的变更日志段由主会话独占:子代理把条目文本交回,主会话一次写齐。六路合并零冲突靠的是这一条。
 
 ## 变更日志
+
+- 2027-01-02: **Agent 会话多一个引擎,默认关闭**(agent-loop,试点;有 schema 变更:迁移 `drizzle/0007_wooden_quicksilver.sql` 只加一张 `agent_session_log`;新增四个可选环境变量)。在分支 `agent-loop-sessions` 上,未合并、未部署。只有 `MULTIREVIEWER_L3_USERS` 里的账号走它:进程被杀或发版之后接着跑完,不再中止;读代码改在 Deskbox 沙箱里。没设这一格时行为不变。两个引擎跑同一批会话用例。真实模型与真实 Deskbox 上的接入没有验过。细节见 `src/AGENTS.md`、ADR 0004 与 0031 的附记。
 
 - 2026-12-30: **仓库能在 Amp Orb 里开发与发版**(只改开发工具与规程,服务代码、schema 与配置不变)。新增 `.agents/setup`、`.agents/run` 与 `.amp/services.yaml`,装好项目工具链并托管测试库;`scripts/build-push.sh` 的版本日期固定按东八区取。Mac 上的 OpenChamber 照旧开发与发版,两端怎么配合见「两端开发与发布」。
 

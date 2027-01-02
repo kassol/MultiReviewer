@@ -5,6 +5,8 @@
  * 这是「开一次会话、之后一问一答到进程被回收」。消息因此分两向各几档,子进程起来之后
  * 一直活着。
  */
+import type { LogRow } from "agent-loop";
+
 import type { ThinkingLevel } from "../config.ts";
 import type {
   SessionKnowledgeEntries,
@@ -13,6 +15,7 @@ import type {
 } from "../review/finding.ts";
 import type { RepoFinding, RepoFindingQuery } from "../review/store/index.ts";
 import type { RuntimeModel } from "./model-service-runtime.ts";
+import type { NewSessionEntry } from "./session-entries.ts";
 import type { AgentSessionImageRef } from "./session-images.ts";
 import type { AgentSessionFileRef } from "./session-files.ts";
 import type { SessionSubagentRun } from "./session-subagent.ts";
@@ -38,6 +41,18 @@ export const AGENT_SESSION_QUESTION_ROUND_CUSTOM_TYPE = "multireviewer-session-q
  * (那几下的子进程正要没了)。面板按这个取值把它渲染成对话流里灰底一行。
  */
 export const SYSTEM_MESSAGE_ENTRY = "multireviewer_system_message";
+
+/** 人点停止留在会话记录里的那一句。 */
+export const STOPPED_BY_PERSON = "人点了停止:已中止当前这一步,排队的消息保留,下次开跑时投递。";
+
+/** 以错误收尾的那一步留在会话记录里的那一句:只取原因第一行有字的。 */
+export function stepFailureText(reason: string): string {
+  const line = reason
+    .split("\n")
+    .map((one) => one.trim())
+    .find((one) => one !== "");
+  return `这一步失败:${line ?? "未记录原因"}`;
+}
 
 /**
  * 一次会话子代理派单的 `custom` 条目类型(CONTEXT.md 会话子代理,issue #358)。只有子进程
@@ -99,6 +114,19 @@ export type SessionKnowledgeWrite = {
   supersedes?: number;
 };
 
+/** agent-loop 引擎读代码的那台 Deskbox 沙箱。密钥不进 IPC,走环境变量(`env.ts`)。 */
+export type SessionSandbox = {
+  url: string;
+  /** 这个会话的沙箱名。同名、同仓库、同 commit 找回的是同一台。 */
+  key: string;
+  /** Deskbox 里 Gitea 那个只读共享目标的名字。 */
+  target: string;
+  /** 这个会话传过的全部大附件。新沙箱备好时放进去。 */
+  files: readonly AgentSessionFileRef[];
+  /** 沙箱里的工作目录。只该测试注入。 */
+  root?: string;
+};
+
 /** 开一个会话要给的那几样。凭据不进 IPC,走环境变量(`env.ts`)。 */
 export type OpenSessionRequest = {
   /** 会话根目录。cwd 是它,只读工具圈在它里面,工作树挂在它下面。 */
@@ -122,6 +150,11 @@ export type OpenSessionRequest = {
    * 缺席即新会话。重建前的链完整性自检在主进程做:缺条目 Pi 只静默截断,不报错。
    */
   entries?: readonly unknown[];
+  /** 只给 agent-loop 引擎:它的提交日志与沙箱。给了日志就照日志接着跑,`entries` 不用。 */
+  agentLoop?: {
+    log: readonly LogRow[];
+    sandbox: SessionSandbox;
+  };
 };
 
 /** 一次 tracker 读写指向的是一条 spec 还是一张票(CONTEXT.md 产品 tracker,issue #361)。 */
@@ -182,7 +215,11 @@ export type SessionCommand =
       seq: number;
     }
   /** 整队清空(Pi 的 `clearQueue()`)。Pi 不支持单条撤回,因此没有单条那一档。 */
-  | { kind: "clear-queue" }
+  | {
+      kind: "clear-queue";
+      /** 与 `prompt` 同一列序号。只有 agent-loop 引擎带它。 */
+      seq?: number;
+    }
   /** 中止当前这一步。排队消息保留在主进程的镜像里,下次开跑时投递。 */
   | { kind: "stop" }
   /**
@@ -223,8 +260,12 @@ export type SessionCommand =
   /**
    * 服务在排空(issue #335):中止当前这一步,跑完收尾就退出。与 `stop` 的差别是它不等
    * 下一条消息——发版时进程要按时退出,「被排空中止」那条系统消息由主进程落库。
+   *
+   * agent-loop 引擎不中止:停在此刻,下一个进程照日志接着跑。`keepSandbox` 为真时沙箱留给它。
    */
-  | { kind: "drain" };
+  | { kind: "drain"; keepSandbox?: boolean }
+  /** 一次 `log` 落库的回应。`failure` 有值即没落成:这个子进程的状态作废。 */
+  | { kind: "log-stored"; id: number; failure?: string };
 
 /**
  * Pi 排上的一次自动重试(`auto_retry_start`)。子进程回传与主进程的瞬时帧是同一个形状,
@@ -309,5 +350,24 @@ export type SessionWorkerMessage =
    * `tracker-result`。
    */
   | { kind: "tracker-request"; requestId: string; request: TrackerRequest }
+  /**
+   * 只有 agent-loop 引擎发:几行提交日志与它们带来的会话记录。主进程在一个事务里落库,恒回一条
+   * `log-stored`;没落库之前子进程不往下走。条目不带 `parentId`,落库时接上。
+   */
+  | { kind: "log"; id: number; rows: readonly LogRow[]; entries: readonly NewSessionEntry[] }
+  /**
+   * 只有 agent-loop 引擎发:会话现状,代替 `queue` 与 `turn-end`。`waiting` 是在等人答一轮提问。
+   * `seq` 与 `queue` 那一格同义。
+   */
+  | {
+      kind: "state";
+      seq: number;
+      status: "running" | "waiting" | "idle";
+      queue: readonly {
+        mode: AgentSessionMessageMode;
+        text: string;
+        images?: readonly AgentSessionImageRef[];
+      }[];
+    }
   /** 会话还活着,别的什么都不说明(`streamHeartbeat`)。 */
   | { kind: "heartbeat" };

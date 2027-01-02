@@ -120,8 +120,17 @@ export function truncateOutput(text: string): string {
   return `${text.slice(0, OUTPUT_CHAR_LIMIT)}\n[output truncated at ${OUTPUT_CHAR_LIMIT} characters — narrow the query to fewer paths (after --), or use -U0]`;
 }
 
+/** 宿主的 git 配置、pager 与口令提示一律不生效。 */
+export const READ_ONLY_GIT_ENV: Readonly<Record<string, string>> = {
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_PAGER: "cat",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_OPTIONAL_LOCKS: "0",
+};
+
 /** 单次调用的墙上时限。共享 object store 上的只读命令超过它就是查询本身写错了。 */
-const GIT_TIMEOUT_MS = 30_000;
+export const GIT_TIMEOUT_MS = 30_000;
 
 /**
  * 执行一次校验过的调用。环境从零构造:PATH 之外什么都不继承,模型凭据因此不在
@@ -132,11 +141,7 @@ export async function runGit(worktreePath: string, args: readonly string[]): Pro
     cwd: worktreePath,
     env: {
       ...(process.env.PATH === undefined ? {} : { PATH: process.env.PATH }),
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_PAGER: "cat",
-      GIT_TERMINAL_PROMPT: "0",
-      GIT_OPTIONAL_LOCKS: "0",
+      ...READ_ONLY_GIT_ENV,
     },
     encoding: "utf8",
     maxBuffer: 10 * 1024 * 1024,
@@ -287,6 +292,15 @@ export function repoPrefixedGitArgs(
  * 份,唯一的差别是工作树按路径前缀选(`repoPrefixedGitArgs`)——会话根下不止一个仓库。
  */
 export function sessionGitTool(sessionRoot: string, repos: readonly string[]) {
+  // 工作树在会话根下,前缀已经认过一遍,拼出来的路径圈在会话根内。
+  return repoGitTool(repos, (repo, args) => runGitTool(join(sessionRoot, ...repo.split("/")), args));
+}
+
+/** 上面那件工具的规则部分。`run` 在哪里执行由调用方给:本机工作树,或者 Deskbox 沙箱。 */
+export function repoGitTool(
+  repos: readonly string[],
+  run: (repo: string, args: readonly string[]) => Promise<string>,
+) {
   return defineTool({
     name: GIT_TOOL,
     label: "Git",
@@ -306,9 +320,10 @@ export function sessionGitTool(sessionRoot: string, repos: readonly string[]) {
       if (rejection !== undefined) {
         return { content: [{ type: "text", text: rejection }], details: {} };
       }
-      // 工作树在会话根下,前缀已经认过一遍,拼出来的路径圈在会话根内。
-      const cwd = join(sessionRoot, ...picked.repo.split("/"));
-      return { content: [{ type: "text", text: await runGitTool(cwd, picked.args) }], details: {} };
+      return {
+        content: [{ type: "text", text: await run(picked.repo, picked.args) }],
+        details: {},
+      };
     },
   });
 }

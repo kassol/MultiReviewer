@@ -19,7 +19,9 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "@earendil-works/pi-ai": "1.11.0",
     "@earendil-works/pi-coding-agent": "^1.11.0",
+    "agent-loop": "github:kassol/agent-loop#7d613f34f47a407bd01d018000cf620a02326db5",
     "drizzle-orm": "0.45.2",
     "pg": "8.23.0",
     "pi-subagents": "0.91.0",

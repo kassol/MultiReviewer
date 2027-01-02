@@ -10,7 +10,6 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 
 import { disposeAgentSessions } from "../src/webhook/agent-session.ts";
 import {
@@ -19,6 +18,7 @@ import {
   messagesAtLeast,
   requestsAtLeast,
   startSessionHarness,
+  test,
 } from "./support/agent-session.ts";
 import type { StubTurn } from "./support/model-stub.ts";
 import type { PanelHarness } from "./support/panel-harness.ts";
@@ -62,18 +62,27 @@ function send(
   });
 }
 
-/** 会话根是每次起子进程时新备的临时目录:按附件 id 在临时目录里找它铺到了哪儿。 */
-function attachmentInSessionRoot(fileId: string): boolean {
-  return readdirSync(tmpdir()).some(
-    (name) =>
-      name.startsWith("multireviewer-session-root-") &&
-      existsSync(join(tmpdir(), name, "attachments", `${fileId}.md`)),
-  );
+/**
+ * 这个附件在不在 agent 的工作目录里。Pi 引擎的会话根是每次起子进程时新备的临时目录,按附件 id
+ * 在临时目录里找;agent-loop 引擎在沙箱里。
+ */
+function attachmentInSessionRoot(
+  { deskbox, sessionId }: Awaited<ReturnType<typeof startSessionHarness>>,
+  fileId: string,
+): boolean {
+  const roots =
+    deskbox === undefined
+      ? readdirSync(tmpdir())
+          .filter((name) => name.startsWith("multireviewer-session-root-"))
+          .map((name) => join(tmpdir(), name))
+      : [join(deskbox.root(sessionId), "work")];
+  return roots.some((root) => existsSync(join(root, "attachments", `${fileId}.md`)));
 }
 
 test("小文件全文接在用户消息后面进模型请求", async () => {
   const turns: StubTurn[] = [{ text: "收到", usage: { input: 40, output: 8 } }];
-  const { h, cookie, sessionId, requests, close } = await startSessionHarness(turns);
+  const started = await startSessionHarness(turns);
+  const { h, cookie, sessionId, requests, close } = started;
   try {
     const text = "# 抬头\n\nINLINE-NEEDLE:这一行只该出现在模型请求里。\n";
     const file = await upload(h, cookie, sessionId, "notes.md", text);
@@ -92,7 +101,7 @@ test("小文件全文接在用户消息后面进模型请求", async () => {
     // 围栏的语言名取扩展名,模型读得懂这是 Markdown。
     assert.ok(body.includes("```md"));
     // 内联那一路不往会话根里铺文件。
-    assert.equal(attachmentInSessionRoot(file.fileId), false);
+    assert.equal(attachmentInSessionRoot(started, file.fileId), false);
 
     await messagesAtLeast(h.db.url, sessionId, 2);
     await idle(h, cookie, sessionId);
@@ -131,7 +140,8 @@ test("大文件进会话根、消息里只给相对路径,模型用 read 读得�
     },
     { text: "还在", usage: { input: 90, output: 10 } },
   ];
-  const { h, cookie, sessionId, requests, close } = await startSessionHarness(turns);
+  const started = await startSessionHarness(turns);
+  const { h, cookie, sessionId, requests, close } = started;
   try {
     const file = await upload(h, cookie, sessionId, "spec.md", text);
     const relative = `attachments/${file.fileId}.md`;
@@ -152,7 +162,7 @@ test("大文件进会话根、消息里只给相对路径,模型用 read 读得�
     assert.doesNotMatch(body, /BIG-FILE-LATE/);
 
     // 会话根下真的有一份副本,模型那次 read 读到了它。
-    assert.equal(attachmentInSessionRoot(file.fileId), true);
+    assert.equal(attachmentInSessionRoot(started, file.fileId), true);
     assert.ok(bodyOf(requests[1]!).includes("BIG-FILE-EARLY"));
 
     // 回收子进程(会话根随之消失)后再发一条:重建的会话根里要重新铺一份。
@@ -167,7 +177,7 @@ test("大文件进会话根、消息里只给相对路径,模型用 read 读得�
     assert.ok(bodyOf(requests[2]!).includes("BIG-FILE-EARLY"));
     assert.doesNotMatch(bodyOf(requests[2]!), /BIG-FILE-LATE/);
     assert.ok(bodyOf(requests[3]!).includes("BIG-FILE-LATE"));
-    assert.equal(attachmentInSessionRoot(file.fileId), true);
+    assert.equal(attachmentInSessionRoot(started, file.fileId), true);
   } finally {
     await disposeAgentSessions();
     await close();
@@ -191,7 +201,8 @@ test("子进程已经常驻时新传的大附件,也铺进它此刻的会话根"
     },
     { text: "读到了", usage: { input: 70, output: 10 } },
   ];
-  const { h, cookie, sessionId, requests, close } = await startSessionHarness(turns);
+  const started = await startSessionHarness(turns);
+  const { h, cookie, sessionId, requests, close } = started;
   try {
     // 先发一条不带附件的普通消息:子进程就此起来,会话根此刻已备好,而里面没有任何附件。
     assert.equal((await send(h, cookie, sessionId, "c1", "先看看代码", [])).status, 202);
@@ -207,7 +218,7 @@ test("子进程已经常驻时新传的大附件,也铺进它此刻的会话根"
     await requestsAtLeast(requests, 3);
     await idle(h, cookie, sessionId);
 
-    assert.equal(attachmentInSessionRoot(file.fileId), true);
+    assert.equal(attachmentInSessionRoot(started, file.fileId), true);
     // 消息里只有路径;那一行字只可能是模型真读到了当前会话根里的那份副本。
     assert.ok(bodyOf(requests[1]!).includes(relative));
     assert.doesNotMatch(bodyOf(requests[1]!), /LATE-ON-DEMAND/);

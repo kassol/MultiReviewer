@@ -191,6 +191,11 @@ export function provisionAgentSessionAttachments(
   }
 }
 
+/** 这个文件大到不进消息正文、要放到 agent 读得到的地方。 */
+export function isLargeAttachment(file: AgentSessionFileRef): boolean {
+  return file.bytes > AGENT_SESSION_FILE_INLINE_BYTES;
+}
+
 /** 标记那一段 JSON。字段少、名字固定,面板按同一份形状解回来。 */
 function markerPayload(file: AgentSessionFileRef): string {
   return JSON.stringify({

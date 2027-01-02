@@ -216,6 +216,7 @@ export type PanelHarnessOptions = {
    * 自己说了算的,免得等满那个门槛。
    */
   agentSessionSilenceTimer?: WebhookServerDeps["agentSessionSilenceTimer"];
+  agentLoop?: WebhookServerDeps["agentLoop"];
   /**
    * 仅 `startReadyPanelHarness` 认:起完就用 `GITEA_REPO` 的坐标注册这个仓库
    * (`POST /repos`),断言 201。省略即不注册。
@@ -395,6 +396,7 @@ export async function startPanelHarness(
     ...(options.agentSessionSilenceTimer === undefined
       ? {}
       : { agentSessionSilenceTimer: options.agentSessionSilenceTimer }),
+    ...(options.agentLoop === undefined ? {} : { agentLoop: options.agentLoop }),
     ...(options.now === undefined ? {} : { now: options.now }),
     onScheduledCheck: (rangeReviewId, result) => {
       scheduledChecks.push({ rangeReviewId, result });

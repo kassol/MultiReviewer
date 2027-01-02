@@ -14,7 +14,8 @@ import {
 } from "./forge/gitea.ts";
 import { createGitHubForge, type GitHubAuth } from "./forge/github.ts";
 import { CREDENTIAL_MASTER_KEY_ENV } from "./panel/credential-crypto.ts";
-import { disposeAgentSessions } from "./webhook/agent-session.ts";
+import { DESKBOX_TOKEN_ENV } from "./reviewer/env.ts";
+import { type AgentLoopConfig, disposeAgentSessions } from "./webhook/agent-session.ts";
 import { createWebhookServer } from "./webhook/server.ts";
 
 const DEFAULT_PORT = 3000;
@@ -61,6 +62,24 @@ function giteaOptions(): GiteaForgeOptions | undefined {
 }
 
 /**
+ * agent-loop 会话引擎(试点)。`MULTIREVIEWER_L3_USERS` 列出走它的账号,逗号分隔;没设即全部会话走
+ * Pi 引擎,另外三项也不读。试点结束、全员切换之后这四格里只剩 Deskbox 那三格。
+ */
+function agentLoopConfig(): AgentLoopConfig | undefined {
+  const users = (process.env["MULTIREVIEWER_L3_USERS"] ?? "")
+    .split(",")
+    .map((user) => user.trim())
+    .filter((user) => user !== "");
+  if (users.length === 0) return undefined;
+  return {
+    users: new Set(users),
+    deskboxUrl: required("MULTIREVIEWER_DESKBOX_URL"),
+    deskboxToken: required(DESKBOX_TOKEN_ENV),
+    deskboxTarget: required("MULTIREVIEWER_DESKBOX_TARGET"),
+  };
+}
+
+/**
  * 基地址是明文 http 且非 localhost 时拒绝启动:Secure cookie 在明文 HTTP 下发不出去,
  * 服务起得来、面板打得开、就是登不进——这比起不来更难排查。localhost 放行,浏览器把
  * 它当安全上下文,本机调试不受影响。
@@ -103,6 +122,7 @@ const cacheDir = process.env["MULTIREVIEWER_CACHE_DIR"] ?? ".cache/worktrees";
 const baseUrl = required("MULTIREVIEWER_BASE_URL");
 assertUsableBaseUrl(baseUrl);
 
+const agentLoop = agentLoopConfig();
 const gitea = giteaOptions();
 const github = githubAuth();
 // 一个 Forge 都没有时服务照样能起、照样收投递,却一次审查都跑不了,只在日志里留下
@@ -154,6 +174,7 @@ const server = await createWebhookServer({
     console.log("(注册成功后它立即失效,重启会换一枚新的)");
   },
   ...(gitea === undefined ? {} : { gitea }),
+  ...(agentLoop === undefined ? {} : { agentLoop }),
   // 全局组合与每仓库的模型覆盖走同一套组装逻辑,凭据取 Run 开始时的库内快照。
   buildReviewers,
 });

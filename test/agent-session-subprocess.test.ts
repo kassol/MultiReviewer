@@ -15,7 +15,6 @@
  */
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
-import { test } from "node:test";
 
 import type { ReviewerUsage } from "../src/review/finding.ts";
 import { openStore } from "../src/review/store/index.ts";
@@ -39,6 +38,9 @@ import {
   RULE,
   send,
   startSessionHarness,
+  test,
+  engine,
+  openingRoles,
 } from "./support/agent-session.ts";
 
 test("发一条消息:知识目录与消息文本进了模型请求,回复与工具调用落库并经 SSE 送达", async () => {
@@ -124,8 +126,7 @@ test("发一条消息:知识目录与消息文本进了模型请求,回复与工
     assert.deepEqual(
       landed.map((record) => record.type),
       [
-        "model_change",
-        "thinking_level_change",
+        ...(engine() === "pi" ? ["model_change", "thinking_level_change"] : []),
         "message",
         "message",
         "message",
@@ -134,21 +135,20 @@ test("发一条消息:知识目录与消息文本进了模型请求,回复与工
       ],
     );
     assert.deepEqual(messageRoles(landed), [
-      "system",
-      "user",
+      ...openingRoles(),
       "assistant",
       "toolResult",
       "assistant",
     ]);
     assert.deepEqual(
       landed.map((record) => record.seq),
-      [1, 2, 3, 4, 5, 6, 7],
+      landed.map((_record, index) => index + 1),
     );
     // 工具调用在助手条目里,读到的是会话根下那个仓库的文件。
-    const toolCall = JSON.stringify(landed[4]!.entry);
+    const toolCall = JSON.stringify(landed.at(-3)!.entry);
     assert.match(toolCall, /"toolCall"/);
     assert.match(toolCall, /acme\/widgets\/src\/answer\.ts/);
-    assert.match(JSON.stringify(landed[5]!.entry), /export const answer/);
+    assert.match(JSON.stringify(landed.at(-2)!.entry), /export const answer/);
 
     // 用量按条目累加,与 Pi 的会话统计同口径(两次响应的四项之和)。
     const session = await fetch(`${h.serverUrl}/api/agent-sessions/${sessionId}`, {
@@ -163,14 +163,14 @@ test("发一条消息:知识目录与消息文本进了模型请求,回复与工
       totalTokens: 254,
     });
 
-    // SSE:这一轮的七条记录都到了,帧 id 就是 seq。不带 id 的是流式帧(issue #334),
+    // SSE:这一轮的每条记录都到了,帧 id 就是 seq。不带 id 的是流式帧(issue #334),
     // 它与落库条目共用这个频道,数记录时跳过。
     const ids: string[] = [];
-    while (ids.length < 7) {
+    while (ids.length < landed.length) {
       const frame = await reader.next();
       if (frame.id !== undefined) ids.push(frame.id);
     }
-    assert.deepEqual(ids, ["1", "2", "3", "4", "5", "6", "7"]);
+    assert.deepEqual(ids, landed.map((record) => String(record.seq)));
     await reader.cancel();
   } finally {
     // 登记表是进程内的一张表,下一个用例会拿同一个会话 id 开新会话。
@@ -203,8 +203,7 @@ test("子进程跑完一个回合留着:第二条消息在同一个会话里接�
 
     // 系统提示那一条只在头一回合记下(Pi 0.86 起),第二回合的提示没变,不再记第二条。
     assert.deepEqual(messageRoles(await records(h, cookie, sessionId)), [
-      "system",
-      "user",
+      ...openingRoles(),
       "assistant",
       "user",
       "assistant",
@@ -573,9 +572,14 @@ test("执行中连发排队与插话,紧接着读队列两条都在:晚到的队
     ]);
     releaseFirst();
 
-    await requestsAtLeast(requests, 3);
+    // agent-loop 在这一轮答完的那一刻把插话与排队的第一条一起投出去,一次请求答两条。
+    const count = engine() === "pi" ? 3 : 2;
+    await requestsAtLeast(requests, count);
     await idle(h, cookie, sessionId);
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, count);
+    const last = bodyOf(requests.at(-1)!);
+    // 一起投时按发出的先后排,分开投时插话先投。
+    assert.match(last, engine() === "pi" ? /插话的一句[^]*排队的一句/ : /排队的一句[^]*插话的一句/);
     assert.deepEqual(await queueOf(h, cookie, sessionId), []);
   } finally {
     await disposeAgentSessions();
@@ -621,7 +625,8 @@ test("停止:中止当前这一步、两条记录落库,排队消息留到下次
         record.type === "message" &&
         (record.entry.message as { stopReason?: string } | undefined)?.stopReason === "aborted",
     );
-    assert.equal(aborted.length, 1, "被中止的回复没落库");
+    // agent-loop 在一个字都还没生成时中止,不落一条空回复。
+    assert.equal(aborted.length, engine() === "pi" ? 1 : 0);
     const system = landed.filter((record) => record.type === "custom");
     assert.equal(system.length, 1);
     assert.match(JSON.stringify(system[0]!.entry), /人点了停止/);
@@ -645,7 +650,10 @@ test("停止:中止当前这一步、两条记录落库,排队消息留到下次
 });
 
 test("流式 delta 走无 id 的瞬时帧:不落库,重连不回放", async () => {
-  const turns: StubTurn[] = [{ text: "流着回一句", usage: { input: 10, output: 2 } }];
+  const { promise: seen, resolve: finish } = Promise.withResolvers<void>();
+  const turns: StubTurn[] = [
+    { text: "流着回一句", usage: { input: 10, output: 2 }, finish: seen },
+  ];
   const { h, cookie, sessionId, close } = await startSessionHarness(turns);
   try {
     const stream = await fetch(`${h.serverUrl}/api/agent-sessions/${sessionId}/stream`, {
@@ -665,6 +673,7 @@ test("流式 delta 走无 id 的瞬时帧:不落库,重连不回放", async () =
     assert.ok(delta !== undefined, "没收到流式帧");
     assert.equal(delta.kind, "agent_session_stream");
     assert.match(delta.payload.text, /流着回一句/);
+    finish();
     await reader.cancel();
     await idle(h, cookie, sessionId);
 

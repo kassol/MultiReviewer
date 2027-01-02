@@ -7,3 +7,5 @@ allowBuilds:
   "@google/genai": false
   esbuild: true
   protobufjs: false
+  # 装的时候把 TypeScript 编译成 JS(Node 不运行 node_modules 里的 TypeScript)。键里带 commit,升级时与 package.json 一起改。
+  "agent-loop@https://codeload.github.com/kassol/agent-loop/tar.gz/7d613f34f47a407bd01d018000cf620a02326db5": true

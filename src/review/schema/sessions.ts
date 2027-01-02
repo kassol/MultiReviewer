@@ -109,6 +109,25 @@ export const agentSessionFile = pgTable(
 );
 
 /**
+ * agent-loop 的提交日志(只有新会话引擎写)。一行是循环的一次状态提交,进程没了照它重放、接着跑。
+ * 只在会话有事没做完时才有行:会话一回收就整段删掉,长期的那一份始终是 `agent_session_entry`。
+ */
+export const agentSessionLog = pgTable(
+  "agent_session_log",
+  {
+    sessionId: integer("session_id")
+      .notNull()
+      // 级联:回退到不认识这张表的旧版本时,删会话不该被它拦下。
+      .references(() => agentSession.id, { onDelete: "cascade" }),
+    seq: integer().notNull(),
+    data: text().notNull(),
+    /** 写这一行时会话记录的最大 seq。它之后又有了消息,说明旧版本服务跑过,这段日志作废。 */
+    entrySeq: integer("entry_seq").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.sessionId, t.seq] })],
+);
+
+/**
  * 还没投递出去的排队消息(issue #335)。投递出去就整段删掉——「排着」的定义就是「还没投出
  * 去」,留着就会重复投。
  */

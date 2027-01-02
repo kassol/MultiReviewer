@@ -136,7 +136,7 @@ function isImageBlock(part: unknown): boolean {
 }
 
 /** 一个内容块是不是落库过的图片引用。 */
-function isImageRef(part: unknown): part is AgentSessionImageRef {
+export function isImageRef(part: unknown): part is AgentSessionImageRef {
   const ref = part as { type?: unknown; path?: unknown; mimeType?: unknown } | null;
   return (
     ref?.type === "image-ref" && typeof ref.path === "string" && typeof ref.mimeType === "string"
@@ -190,8 +190,10 @@ export function inflateImageRefs(entries: readonly unknown[]): unknown[] {
   });
 }
 
-/** 一张图喂给 Pi 的形状(`ImageContent`)。文件读不到即占位文本块。 */
-function imageBlock(ref: AgentSessionImageRef): unknown {
+/** 一张图喂给模型的形状(`ImageContent`)。文件读不到即占位文本块。 */
+export function imageBlock(
+  ref: AgentSessionImageRef,
+): { type: "image"; data: string; mimeType: string } | { type: "text"; text: string } {
   try {
     return { type: "image", data: readFileSync(ref.path).toString("base64"), mimeType: ref.mimeType };
   } catch {
@@ -210,9 +212,7 @@ export function readAgentSessionImages(
   const images: { type: "image"; data: string; mimeType: string }[] = [];
   for (const ref of refs) {
     const block = imageBlock(ref);
-    if ((block as { type: string }).type === "image") {
-      images.push(block as { type: "image"; data: string; mimeType: string });
-    }
+    if (block.type === "image") images.push(block);
   }
   return images;
 }

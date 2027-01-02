@@ -49,7 +49,7 @@ import {
   publishAgentSessionRecord,
   publishTransientTrace,
 } from "../review/trace.ts";
-import { MODEL_API_KEY_ENV, PI_AGENT_DIR_ENV, reviewerEnv } from "../reviewer/env.ts";
+import { DESKBOX_TOKEN_ENV, MODEL_API_KEY_ENV, PI_AGENT_DIR_ENV, reviewerEnv } from "../reviewer/env.ts";
 import type { RuntimeModel } from "../reviewer/model-service-runtime.ts";
 import { FINDING_QUERY_LIMIT } from "../reviewer/session-finding-tool.ts";
 import { deflateImageBlocks, type AgentSessionImageRef } from "../reviewer/session-images.ts";
@@ -77,6 +77,21 @@ import { realSilenceTimer, type SilenceTimer } from "../reviewer/subprocess.ts";
 import { runTrackerRequest } from "./product-tracker.ts";
 
 const WORKER_PATH = fileURLToPath(new URL("../reviewer/session-worker.ts", import.meta.url));
+const AGENT_LOOP_WORKER_PATH = fileURLToPath(
+  new URL("../reviewer/session-worker-l3.ts", import.meta.url),
+);
+
+/** agent-loop 引擎的配置。没有它,或者会话的创建者不在名单里,就走 Pi 引擎。 */
+export type AgentLoopConfig = {
+  /** 走这个引擎的账号。 */
+  users: ReadonlySet<string>;
+  deskboxUrl: string;
+  deskboxToken: string;
+  /** Deskbox 里 Gitea 那个只读共享目标的名字。 */
+  deskboxTarget: string;
+  /** 沙箱里的工作目录。只该测试注入。 */
+  root?: (sessionId: number) => string;
+};
 
 /** 运行时要的那几样。`forge` 取 Gitea 那一个(ADR 0014)。 */
 export type AgentSessionRuntimeDeps = {
@@ -92,7 +107,16 @@ export type AgentSessionRuntimeDeps = {
    * 本来只是「闸响了会怎样」。与 Reviewer 那套子进程的 `silenceTimer` 同一档(issue #397)。
    */
   silenceTimer?: SilenceTimer;
+  agentLoop?: AgentLoopConfig;
 };
+
+/** 这个会话走不走 agent-loop 引擎。 */
+export function usesAgentLoop(
+  config: AgentLoopConfig | undefined,
+  session: Pick<AgentSessionRecord, "createdBy">,
+): boolean {
+  return config?.users.has(session.createdBy) === true;
+}
 
 /**
  * 往记录表里落一条要的那两样(issue #337)。主进程自己落的那几条(基点更新、tracker 的
@@ -174,6 +198,8 @@ type RuntimeEntry = {
    * 进程信号触发,手上没有请求——依赖因此记在登记表上,不从调用方再传一遍。
    */
   deps: AgentSessionRuntimeDeps;
+  /** 这个子进程跑的是 agent-loop 引擎:状态在提交日志里,代码在沙箱里。 */
+  agentLoop: boolean;
   status: AgentSessionStatus;
   /** 最后一次活动的时刻。空闲回收与「满了回收最久空闲的那个」都按它判(issue #335)。 */
   lastActiveAt: number;
@@ -271,6 +297,12 @@ type RuntimeEntry = {
  * 进程重启后它是空的,所以没有任何会话是「在跑」——状态因此不落库。
  */
 const registry = new Map<number, RuntimeEntry>();
+
+/**
+ * 正在收掉的 agent-loop 会话。它的日志要等子进程停稳才删,下一个子进程排在后面起——不等的话新的
+ * 那个会照着马上要删的日志接着写。
+ */
+const closing = new Map<number, Promise<void>>();
 
 /** 这个会话此刻的状态。没有子进程即空闲:读接口拿它覆盖库里那一列。 */
 export function agentSessionStatus(sessionId: number): AgentSessionStatus {
@@ -536,7 +568,12 @@ function sendCommand(entry: RuntimeEntry, command: SessionCommand): void {
   // 那一次启动时的全部附件;子进程已经常驻时新传、新发的大附件不经过 boot,这一处补一份。
   // 投递、排队、插话与停止后重投都从这里出去,所以只放这一处。会话根还没备好(冷启动)时不铺,
   // boot 那一份会带上它。
-  if (command.kind === "prompt" && command.files !== undefined && entry.sessionRoot !== undefined) {
+  if (
+    command.kind === "prompt" &&
+    command.files !== undefined &&
+    entry.sessionRoot !== undefined &&
+    !entry.agentLoop
+  ) {
     provisionAgentSessionAttachments(entry.sessionRoot, command.files);
   }
   if (!entry.opened || entry.child === undefined) entry.pending.push(command);
@@ -773,7 +810,12 @@ async function reclaim(sessionId: number, entry: RuntimeEntry, persist = true): 
   clearTimers(entry);
   // 等它落完再往下走(spec #445):库换成真异步之后,不等就会在收掉子进程之后才写这几条。
   // 失败由 `persistQueue` 自己记日志,不往外抛。
-  if (persist) await persistQueue(sessionId, entry);
+  if (entry.agentLoop) {
+    const closed = closeAgentLoop(sessionId, entry, persist);
+    closing.set(sessionId, closed);
+    await closed;
+    if (closing.get(sessionId) === closed) closing.delete(sessionId);
+  } else if (persist) await persistQueue(sessionId, entry);
   killChild(entry.child);
   if (!persist) {
     // 删会话那一条路(issue #462):已经排上链的条目落完再让调用方删行,管道里还没读出来的那几批
@@ -788,6 +830,37 @@ async function reclaim(sessionId: number, entry: RuntimeEntry, persist = true): 
       error instanceof Error ? error.message : String(error),
     );
   });
+}
+
+/**
+ * 收掉一个 agent-loop 会话:排队消息落库,子进程删掉沙箱退出,再删提交日志。下次发消息从会话记录
+ * 重建。不往外抛:日志没删掉的话,下一个子进程会照它接着跑,同样续得上。
+ */
+async function closeAgentLoop(
+  sessionId: number,
+  entry: RuntimeEntry,
+  persist: boolean,
+): Promise<void> {
+  try {
+    if (persist) await persistQueue(sessionId, entry);
+    await drainChild(entry, false);
+    await entry.recording;
+    await entry.deps.store.deleteAgentSessionLog(sessionId);
+  } catch (error) {
+    console.error(`[agent-session] 会话 ${sessionId} 的提交日志没删掉:`, error);
+  }
+}
+
+/** 让子进程自己收尾退出,到时限还在就强杀。建好之前它手上没有东西可收。 */
+async function drainChild(entry: RuntimeEntry, keepSandbox: boolean): Promise<boolean> {
+  const { child } = entry;
+  let graceful = true;
+  if (child !== undefined && entry.opened && child.connected) {
+    child.send({ kind: "drain", keepSandbox } satisfies SessionCommand, () => {});
+    graceful = await exited(child, DRAIN_EXIT_GRACE_MS);
+  }
+  killChild(child);
+  return graceful;
 }
 
 /**
@@ -816,10 +889,10 @@ async function reclaimIdle(sessionId: number, entry: RuntimeEntry): Promise<void
 function silenceDeath(sessionId: number, entry: RuntimeEntry): void {
   const minutes = SILENCE_TIMEOUT_MS / 60_000;
   console.error(`[agent-session] 会话 ${sessionId} 执行中连续 ${minutes} 分钟静默,判死`);
-  void reclaim(sessionId, entry);
+  const reclaimed = reclaim(sessionId, entry);
   // 接在这个会话还没落完的条目后面:这一条的 `parentId` 指的是最后一条记录,插到它们前面
-  // 会让重建时算出一段旁支。
-  void entry.recording
+  // 会让重建时算出一段旁支。agent-loop 的子进程退出之前还会落条目,等它收完。
+  void (entry.agentLoop ? reclaimed : entry.recording)
     .then(() => recordSystemMessage(entry.deps, sessionId, SILENCE_ABORTED))
     .catch(logSystemMessageFailure);
 }
@@ -889,6 +962,8 @@ export async function recordAgentSessionBaselineUpdate(
   if (entry !== undefined) await reclaim(sessionId, entry);
   // 刚收拢的那个子进程还没落完的条目先落完:这一条要接在最后一条记录后面。
   await entry?.recording.catch(() => {});
+  // 子进程早就没了而日志还在(进程崩过)时,照日志接着跑会漏掉这一条。
+  await deps.store.deleteAgentSessionLog(sessionId);
   const repo = `${update.owner}/${update.repo}`;
   await recordEntry(deps.store, sessionId, {
     ...(await ownEntryBase(deps, sessionId)),
@@ -1172,13 +1247,16 @@ async function prepareSessionRepos(
       headSha = head.sha;
       kind = "branch";
     }
-    const worktree = await prepareWorktree({
-      ...clone,
-      headSha,
-      baseSha: headSha,
-      path: join(sessionRoot, repo.owner, repo.repo),
-    });
-    entry.worktrees.push(worktree);
+    // agent-loop 的代码在沙箱里,由子进程按这份 commit 去取。
+    if (!entry.agentLoop) {
+      const worktree = await prepareWorktree({
+        ...clone,
+        headSha,
+        baseSha: headSha,
+        path: join(sessionRoot, repo.owner, repo.repo),
+      });
+      entry.worktrees.push(worktree);
+    }
     return {
       input: {
         ...ref,
@@ -1238,10 +1316,15 @@ async function boot(
   // 放在工作树之外,父进程在 close 后收掉;强杀同样不留子代理的任务与报告。
   const agentDir = mkdtempSync(join(tmpdir(), "multireviewer-session-agent-"));
   entry.agentDir = agentDir;
-  const child = fork(WORKER_PATH, {
+  const agentLoop = entry.agentLoop ? deps.agentLoop : undefined;
+  const child = fork(agentLoop === undefined ? WORKER_PATH : AGENT_LOOP_WORKER_PATH, {
     // cwd 是会话根。只设 Pi 的 cwd 不够:模型会拼出相对于编排进程目录的路径。
     cwd: sessionRoot,
-    env: reviewerEnv(process.env, { [MODEL_API_KEY_ENV]: model.credential, [PI_AGENT_DIR_ENV]: agentDir }),
+    env: reviewerEnv(process.env, {
+      [MODEL_API_KEY_ENV]: model.credential,
+      [PI_AGENT_DIR_ENV]: agentDir,
+      ...(agentLoop === undefined ? {} : { [DESKBOX_TOKEN_ENV]: agentLoop.deskboxToken }),
+    }),
     // 不继承父进程的 execArgv:worker 是普通脚本,在 `node --test` 下会被当成测试文件启动。
     execArgv: [],
     stdio: ["ignore", "inherit", "inherit", "ipc"],
@@ -1307,6 +1390,54 @@ async function boot(
           return;
         }
         syncQueue(entry, message);
+        return;
+      case "log":
+        // 与 `entries` 同一条链:落完才回,子进程在那之前不往下走。
+        entry.recording = entry.recording.then(async () => {
+          let failure: string | undefined;
+          try {
+            const records = await deps.store.appendAgentSessionLog(
+              session.id,
+              message.rows,
+              message.entries.map((one) => ({
+                type: one.type,
+                at: one.timestamp,
+                entry: one,
+                usage: agentSessionEntryUsage(one),
+              })),
+            );
+            for (const record of records) {
+              publishAgentSessionRecord(agentSessionChannel(session.id), record);
+            }
+          } catch (error) {
+            failure = error instanceof Error ? error.message : String(error);
+            console.error(`[agent-session] 会话 ${session.id} 的提交日志落库失败:`, failure);
+          }
+          if (!child.connected) return;
+          child.send(
+            {
+              kind: "log-stored",
+              id: message.id,
+              ...(failure === undefined ? {} : { failure }),
+            } satisfies SessionCommand,
+            () => {},
+          );
+        });
+        return;
+      case "state":
+        // 过期判据与 `queue` 同一个。
+        if (message.seq < entry.queueSeq) return;
+        entry.queue = [...message.queue].sort(
+          (a, b) => Number(a.mode === "followUp") - Number(b.mode === "followUp"),
+        );
+        if (message.status === "running") return;
+        // 在等人答题也是空闲:人发的下一条就是答案。
+        entry.recording = entry.recording.then(() => {
+          if (message.seq < entry.queueSeq) return;
+          entry.status = "idle";
+          rearm(session.id, entry);
+          flushStream(session.id, entry);
+        });
         return;
       case "delta":
         collectStream(session.id, entry, { text: message.text });
@@ -1384,6 +1515,10 @@ async function boot(
         });
         return;
       case "failed":
+        // 照日志开不起来(比如升级之后读不懂旧日志)就丢掉它:下一条消息从会话记录重建。
+        if (entry.agentLoop) {
+          void deps.store.deleteAgentSessionLog(session.id).catch(logSystemMessageFailure);
+        }
         failed?.(new Error(message.failure));
         return;
       case "heartbeat":
@@ -1415,10 +1550,8 @@ async function boot(
    * 下的相对路径:不铺,重建之后那条消息指向的文件就不存在了。整份铺一遍——出过的附件都可能
    * 被历史消息指着,铺一份副本也不算贵。
    */
-  provisionAgentSessionAttachments(
-    sessionRoot,
-    (await deps.store.listAgentSessionFiles(session.id)).map(agentSessionFileRef),
-  );
+  const files = (await deps.store.listAgentSessionFiles(session.id)).map(agentSessionFileRef);
+  if (agentLoop === undefined) provisionAgentSessionAttachments(sessionRoot, files);
 
   // 重建:整段记录原样喂回去(issue #335)。新会话那一次是空数组,与不给等价。
   const stored = await storedSession(deps.store, session.id);
@@ -1439,6 +1572,21 @@ async function boot(
       runtimeModel: model.runtimeModel,
       ...(model.thinkingLevel === undefined ? {} : { thinkingLevel: model.thinkingLevel }),
       ...(stored.entries.length === 0 ? {} : { entries: stored.entries }),
+      ...(agentLoop === undefined
+        ? {}
+        : {
+            agentLoop: {
+              log: await deps.store.loadAgentSessionLog(session.id),
+              sandbox: {
+                url: agentLoop.deskboxUrl,
+                // 带上建立时刻:几套部署共用一个 Deskbox 时,会话 id 会重。
+                key: `multireviewer-session-${session.id}-${session.createdAt}`,
+                target: agentLoop.deskboxTarget,
+                files,
+                ...(agentLoop.root === undefined ? {} : { root: agentLoop.root(session.id) }),
+              },
+            },
+          }),
     },
   };
   child.send(command, (error) => {
@@ -1466,7 +1614,8 @@ async function boot(
 function startRun(
   sessionId: number,
   entry: RuntimeEntry,
-  last: AgentSessionQueuedMessage,
+  /** 不给即没有新消息:服务启动时接着跑上一个进程没跑完的会话。 */
+  last: AgentSessionQueuedMessage | undefined,
   first = false,
   retained = entry.queue.length,
 ): void {
@@ -1474,10 +1623,13 @@ function startRun(
   entry.started = true;
   // 闸换档:这一刻起计的是执行中的连续静默(issue #335)。
   touch(sessionId, entry);
-  const queued = entry.queue.splice(0, entry.queue.length);
+  // agent-loop 的子进程自己留着排队消息,再发一遍就成了两条。
+  const queued =
+    entry.agentLoop && entry.opened ? [] : entry.queue.splice(0, entry.queue.length);
   const held = queued.slice(0, retained);
   const arrived = queued.slice(retained);
-  for (const message of first ? [last, ...held, ...arrived] : [...held, last, ...arrived]) {
+  const added = last === undefined ? [] : [last];
+  for (const message of first ? [...added, ...held, ...arrived] : [...held, ...added, ...arrived]) {
     sendCommand(entry, {
       kind: "prompt",
       text: message.text,
@@ -1549,8 +1701,37 @@ export function deliverAgentSessionMessage(
         ),
       );
   }
+  coldStart(deps, session, model, repos, message, first, switched);
+}
+
+/**
+ * 接着跑上一个进程没跑完的 agent-loop 会话:服务启动时对每个留着提交日志的会话调一次。已经有人
+ * 发了消息把它起起来的那个不动——那个子进程照的是同一份日志。
+ */
+export function resumeAgentSession(
+  deps: AgentSessionRuntimeDeps,
+  session: AgentSessionRecord,
+  model: AgentSessionModel,
+  repos: readonly ProductRepoRecord[],
+): void {
+  if (!registry.has(session.id)) coldStart(deps, session, model, repos, undefined, false, undefined);
+}
+
+/** 登记一个会话并把它的子进程起出来。`switched` 是还没收完的上一个子进程。 */
+function coldStart(
+  deps: AgentSessionRuntimeDeps,
+  session: AgentSessionRecord,
+  model: AgentSessionModel,
+  repos: readonly ProductRepoRecord[],
+  message: AgentSessionQueuedMessage | undefined,
+  first: boolean,
+  switched: Promise<void> | undefined,
+): void {
+  const key = modelKey(model);
+  const name = modelName(model);
   const entry: RuntimeEntry = {
     deps,
+    agentLoop: usesAgentLoop(deps.agentLoop, session),
     status: "running",
     lastActiveAt: deps.now(),
     modelKey: key,
@@ -1579,6 +1760,7 @@ export function deliverAgentSessionMessage(
   registry.set(session.id, entry);
   const booting = (async () => {
     await switched;
+    if (entry.agentLoop) await closing.get(session.id);
     // 上一次回收或排空时落库的那几条:它们排在这一条之前,顺序就是人当初写下的顺序。
     // `unshift` 而不是整列赋值——上面两次 `await` 里到的消息已经在镜像里,不把它们抹掉。
     let pendingQueue: AgentSessionQueuedMessage[] = [];
@@ -1699,7 +1881,10 @@ export async function clearAgentSessionQueue(store: Store, sessionId: number): P
   if (!entry.started) entry.retainedCleared = true;
   // 队列空了:空闲着的这个会话从此刻起计回收(issue #335)。
   rearm(sessionId, entry);
-  sendCommand(entry, { kind: "clear-queue" });
+  sendCommand(entry, {
+    kind: "clear-queue",
+    ...(entry.agentLoop ? { seq: ++entry.queueSeq } : {}),
+  });
 }
 
 /**
@@ -1743,6 +1928,19 @@ export async function disposeAgentSessions(): Promise<void> {
   for (const [sessionId, entry] of entries) {
     entry.disposed = "keep";
     clearTimers(entry);
+    if (entry.agentLoop) {
+      // 在跑的不中止:停在此刻,日志与沙箱留给下一个进程接着跑。别的与空闲回收同一条路。
+      if (entry.status !== "running") await closeAgentLoop(sessionId, entry, true);
+      else {
+        if (!entry.opened) await persistQueue(sessionId, entry);
+        if (!(await drainChild(entry, true))) {
+          console.warn(`[agent-session] 会话 ${sessionId} 的子进程没按时退出,强杀`);
+        }
+        await entry.recording;
+      }
+      await letGo(entry);
+      continue;
+    }
     await persistQueue(sessionId, entry);
     const child = entry.child;
     // 还没 `open` 的子进程手上没有回合可中止,直接强杀(与它还没 fork 时的收拢同一结局)。

@@ -43,6 +43,24 @@ export type SessionSubagentRun = {
   conclusion: string;
 };
 
+/** 会话子代理的提示。两个会话引擎共用。`repos` 是会话根下的仓库目录名(`<owner>/<repo>`)。 */
+export function sessionSubagentPrompt(repos: readonly string[]): string {
+  return `You answer one question about this product's code by reading it, and you report what you found. The engineer who sent you is in a conversation with a person; your report is what they answer from.
+
+The working directory is the session root. Each repository of this product is checked out in a directory named <owner>/<repo> directly under it:
+
+${repos.map((repo) => `- ${repo}`).join("\n")}
+
+Read as widely as the question requires: callers, callees, sibling branches, configuration, and the other repositories above. Your reading radius is the whole session root. Every path you pass to read, grep, find and ls stays inside it — an absolute path outside it, or a path that climbs out with .., is refused.
+
+Answer with evidence, not with impressions. Every statement you make about the code must name the file and the line you read it on, written as \`<owner>/<repo>/path/to/file.ts:42\`. When you could not settle the question, say exactly what you looked at and what is still missing — an honest "not established" is worth more than a guess.
+
+Keep the report short. What is needed is the answer and the lines it rests on, not a tour of the repositories.
+
+Write the report and everything you say in Chinese. Keep identifiers, file paths and code fragments in their original form.
+`;
+}
+
 /**
  * 会话子代理的定义文件。frontmatter 的每一格与取证那一份同义,见 `evidence.ts` 的说明:
  * `tools` 是严格允许清单(子代理工具本身不在其中,单层因此是构造出来的),`extensions`
@@ -70,20 +88,7 @@ allowNestedSubagents: false
 acceptance: { level: "none", reason: "investigation report, not a deliverable" }
 ---
 
-You answer one question about this product's code by reading it, and you report what you found. The engineer who sent you is in a conversation with a person; your report is what they answer from.
-
-The working directory is the session root. Each repository of this product is checked out in a directory named <owner>/<repo> directly under it:
-
-${options.repos.map((repo) => `- ${repo}`).join("\n")}
-
-Read as widely as the question requires: callers, callees, sibling branches, configuration, and the other repositories above. Your reading radius is the whole session root. Every path you pass to read, grep, find and ls stays inside it — an absolute path outside it, or a path that climbs out with .., is refused.
-
-Answer with evidence, not with impressions. Every statement you make about the code must name the file and the line you read it on, written as \`<owner>/<repo>/path/to/file.ts:42\`. When you could not settle the question, say exactly what you looked at and what is still missing — an honest "not established" is worth more than a guess.
-
-Keep the report short. What is needed is the answer and the lines it rests on, not a tour of the repositories.
-
-Write the report and everything you say in Chinese. Keep identifiers, file paths and code fragments in their original form.
-`;
+${sessionSubagentPrompt(options.repos)}`;
 }
 
 /**

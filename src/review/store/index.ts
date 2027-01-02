@@ -1807,6 +1807,24 @@ type SyncStore = {
    * 条目整段解一遍是几 MB 的 JSON。
    */
   agentSessionEntryLinks(sessionId: number): AgentSessionEntryLink[];
+  /** 留着提交日志的会话:上一个进程没跑完就没了。服务启动时据它接着跑。 */
+  listLoggedAgentSessions(): number[];
+  /**
+   * 这个会话的提交日志,按 seq 升序。日志之后会话记录里又有了消息,说明旧版本服务接着跑过它:
+   * 那段日志已经过时,删掉并回空数组,由会话记录重建。
+   */
+  loadAgentSessionLog(sessionId: number): { seq: number; data: string }[];
+  /**
+   * 追加几行提交日志,连同它们带来的会话记录,在一个事务里。第一行必须紧接库里最后一行,否则抛错:
+   * 另一个进程已经接手了这个会话。条目的 `parentId` 由这一步给,接在此刻最后一条记录后面。
+   */
+  appendAgentSessionLog(
+    sessionId: number,
+    rows: readonly { seq: number; data: string }[],
+    entries: readonly { type: string; at: string; entry: { id: string }; usage: ReviewerUsage }[],
+  ): AgentSessionEntryRecord[];
+  /** 删掉这个会话的提交日志。之后再打开它,从会话记录重建。 */
+  deleteAgentSessionLog(sessionId: number): void;
   /**
    * 时间窗内建的 Agent 会话数与它们的 token 之和(spec #329 的统计页单列一行)。
    * `createdBy` 给了即只算这个人的,给 null 即全部(系统管理员那一档)。一条都没有时缺失。

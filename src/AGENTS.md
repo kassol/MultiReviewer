@@ -355,6 +355,9 @@ store 没有 `close`,池由 `closeStorePools()` 关(服务退出一次、测试�
 - **用量只记 token,不折算金额(issue #188)。**`ReviewerUsage` 是 input / output / cache read / cache write / total 五个数,子进程从 `session.getSessionStats()` 取,`stats.cost` 不读。注册进 Pi 的模型仍要带一份零费率(`model-runtime.ts` 的 `ZERO_MODEL_COST`):pi-ai 每次调用都拿它折算自己的会话统计,缺这一项当场抛,而那个数字没有读取方。
 - Pi 的 `authPath` 与 agent 目录一律指向子进程私有的临时目录。默认值在 `~/.pi/agent` 下,那里可能存着宿主机配过的凭据,所以不能依赖默认路径。
 - 类型只用可擦除语法(`erasableSyntaxOnly`),源码由 Node 直接运行,无构建步骤。模块内互相引用时 import 路径带 `.ts` 后缀。
+- **会话引擎有两个,按创建者选**(试点,ADR 0004 附记)。`session-worker.ts` 是 Pi 引擎,`session-worker-l3.ts` 是 agent-loop 引擎;`usesAgentLoop` 是唯一的判据,`RuntimeEntry.agentLoop` 记下这个子进程是哪一种。两个入口说同一套 IPC,共用系统提示(`session-prompt.ts`)、领域工具、受控 git 的规则(`repoGitTool`,执行由调用方给)与附件。切换完成后删 `session-worker.ts`、`session-subagent.ts` 的铺装与 `agentLoop` 这一格的全部分支。
+- **agent-loop 引擎的状态在 `agent_session_log`**(CONTEXT.md 会话提交日志)。子进程每次提交发一条 `log`,主进程在一个事务里落日志与会话记录再回 `log-stored`,子进程在那之前不往下走。`appendAgentSessionLog` 要求行号紧接库里最后一行,两个进程写同一会话时后写的那个失败。日志之后会话记录里又多了消息,说明旧版本服务跑过,`loadAgentSessionLog` 丢掉它。回收、切模型、更新基点都删日志;排空时在跑的会话不中止,日志与沙箱留着,下次启动由 `resumeAgentSessions` 接着跑。
+- **agent-loop 的条目与 Pi 条目在 `session-entries.ts` 互转**。会话记录只有 Pi 那一种形状,因此一个会话能在两个引擎之间来回换。循环里的图片始终是文件引用,发请求那一刻才读成 base64。
 
 ## 依赖关系
 
@@ -363,6 +366,8 @@ store 没有 `close`,池由 `closeStorePools()` 关(服务退出一次、测试�
 第三方依赖只有 Pi(`@earendil-works/pi-coding-agent`)、它的 `typebox` 与取证子代理的执行体 `pi-subagents`,且只在 `reviewer/` 内使用。`pi-subagents` 只进一处 import:`evidence.ts` 从 `pi-subagents/capability-ceiling` 取能力天花板的登记接口,其余仍是解析出它的扩展入口文件交给资源加载器、按它读的那几个文件与环境变量铺装。0.68 及之前这一处也不能 import——那时包里发的是未编译的 `.ts`,而 Node 的原生类型剥离不处理 `node_modules` 下的文件,子路径入口一 import 就抛 `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`,天花板因此照它的形状直接写全局登记表;0.70 起包里是编译产物,改调官方接口。
 
 ## 变更日志
+
+- 2027-01-02: **agent-loop 会话引擎**(试点,默认关闭)。新文件 `reviewer/session-worker-l3.ts`(子进程入口)、`reviewer/session-entries.ts`(条目互转)、`reviewer/session-prompt.ts`(系统提示从 `session-worker.ts` 原样搬出);`session-protocol.ts` 多 `log` / `state` / `log-stored` 三种消息;`git-tool.ts` 把规则与执行拆开(`repoGitTool`);`review/schema/sessions.ts` 加 `agent_session_log`,会话域加四个方法,落一条会话记录的那一段抽成 `insertEntry`;`webhook/agent-session.ts` 把起子进程那一段抽成 `coldStart`,加 `resumeAgentSession`。测试:`support/agent-session.ts` 导出的 `test` 把一条用例在两个引擎上各跑一遍,六个 `agent-session-*` 文件改用它,有意不同的地方按 `engine()` 分开断言;新增 `agent-session-entries`、`agent-session-resume`(强杀续跑、回收清日志与沙箱、旧版本写过之后作废、并发写、真进程重启);排空那一条真进程用例的对应版本在 `agent-session-resume` 里。与 Pi 引擎有意不同的:搜索结果含已提交而被 `.gitignore` 列出的文件;排空不中止;插话遇上重试时等重试有结果再答;压缩发生在下一次请求之前;会话起头不落模型与思考档位两条;会话记录里人说的话排在那一次的系统提示前面。
 
 - 2026-12-30: **严重度按触发条件与直接后果定,修复代码膨胀时只报一条简化建议**。只改 `reviewer/worker.ts` 的完整审查提示:P1 是正常操作就遇得到的缺陷,碰巧才出现的归 P2,直接后果收不回的(给设备下发错误指令、泄露权限、毁掉补不回的数据)仍是 P1,且缺少检查本身就要报,看不到另一侧代码时在问题里写明;有历史时,改动远超 PR 原意且多出来的主要是修复代码,报一条 P1 简化建议,防止收不回后果的检查不算膨胀。只复核那一轮不变。回放线上 AI-UI PR #8、#9 的 9 轮:PR #9 五轮从 16 条降到 9–10 条;第一版提示没有「看不到另一侧也要报」那一句,模型把「高度没经地形校验」只写进总结。
 

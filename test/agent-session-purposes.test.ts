@@ -8,7 +8,6 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 
 import { openStore } from "../src/review/store/index.ts";
 import {
@@ -39,6 +38,8 @@ import {
   stop,
   startSessionHarness,
   type Record,
+  test,
+  engine,
 } from "./support/agent-session.ts";
 
 /** 任意 JSON 对象。改坏一份好参数时按键改,不为此造一套类型。 */
@@ -679,14 +680,24 @@ test("tracker 工具:写 spec 与票、加阻塞边、改正文、关票与评�
  * `<available_skills>`,桩测验不到这一步。同时钉住「恰好是这几个」——Pi 默认还扫
  * `~/.agents/skills`,开发机上那一堆宿主机 skill 不能渗进会话。
  */
+async function sandboxReady(root: string): Promise<void> {
+  for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt += 1) {
+    if (existsSync(join(root, "ready"))) return;
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  }
+  assert.fail("等了 30 秒,沙箱还没备好");
+}
+
 test("会话 skill:铺进 agentDir 的那几个被 Pi 列进系统提示,替代说明跟在用途那一段后面", async () => {
   const turns: StubTurn[] = [{ text: "在", usage: { input: 10, output: 2 } }];
-  const { h, cookie, sessionId, requests, close } = await startSessionHarness(turns, {
+  const { h, cookie, sessionId, deskbox, requests, close } = await startSessionHarness(turns, {
     purpose: "open-conversation",
   });
   try {
     assert.equal((await send(h, cookie, sessionId, "c1", "这个产品是做什么的")).status, 202);
     await idle(h, cookie, sessionId);
+    // 沙箱与这条消息并行备着,正文晚一点才到位。
+    if (deskbox !== undefined) await sandboxReady(deskbox.root(sessionId));
 
     const system = requests[0]!.messages.find((message) => message.role === "system")!.content;
     const listed = [...system.matchAll(/<name>([^<]+)<\/name>/g)].map((match) => match[1]);
@@ -706,8 +717,13 @@ test("会话 skill:铺进 agentDir 的那几个被 Pi 列进系统提示,替代�
     // 名字对得上还不够:每一份正文都得在本会话私有的 agentDir 里,宿主机上的同名 skill 不算。
     const locations = [...system.matchAll(/<location>([^<]+)<\/location>/g)].map((match) => match[1]!);
     assert.equal(locations.length, listed.length);
+    const own =
+      deskbox === undefined
+        ? undefined
+        : new RegExp(`^${deskbox.root(sessionId)}/skills/[^/]+/SKILL\\.md$`);
     for (const location of locations) {
-      assert.match(location, /\/multireviewer-session-agent-[^/]+\/skills\/[^/]+\/SKILL\.md$/);
+      if (own !== undefined) assert.ok(existsSync(location), location);
+      assert.match(location, own ?? /\/multireviewer-session-agent-[^/]+\/skills\/[^/]+\/SKILL\.md$/);
     }
     // 正文的位置也在提示里:模型据它用 read 打开,而 read 放行了这一段路径。
     for (const name of ["ask-matt", "domain-modeling", "grilling", "to-spec", "to-tickets"]) {
@@ -870,7 +886,10 @@ test("会话里派一个子代理:工具面是只读四件套、出根被拒,过
     assert.equal(run.status, "done");
     assert.equal(run.steps, 2);
     assert.deepEqual(run.calls.map((call) => call.name), ["grep", "read"]);
-    assert.match(run.calls[0]!.error ?? "", /outside|超出|not in|会话根|repository/i);
+    // 沙箱本身就是边界,里面没有别的东西,agent-loop 引擎不另外圈根。
+    if (engine() === "pi") {
+      assert.match(run.calls[0]!.error ?? "", /outside|超出|not in|会话根|repository/i);
+    }
     assert.match(run.conclusion, /answer\.ts:1/);
 
     const historyRoots = readdirSync(tmpdir())
@@ -886,11 +905,14 @@ test("会话里派一个子代理:工具面是只读四件套、出根被拒,过
             readFileSync(output, "utf8").includes(run.conclusion);
         });
       });
-    assert.equal(historyRoots.length, 1, "任务与报告应只在本会话的私有前台历史中");
+    const privateHistory = engine() === "pi" ? 1 : 0;
+    assert.equal(historyRoots.length, privateHistory, "任务与报告应只在本会话的私有前台历史中");
 
     // 回收之后从记录重建,这一条照样在:transcript 文件随子进程的临时目录没了,卡片靠它。
     await disposeAgentSessions();
-    assert.equal(existsSync(historyRoots[0]!), false, "回收后私有前台历史应删除");
+    for (const root of historyRoots) {
+      assert.equal(existsSync(root), false, "回收后私有前台历史应删除");
+    }
     const rebuilt = await records(h, cookie, sessionId);
     assert.deepEqual(
       rebuilt.map((one) => (one.entry as { customType?: string }).customType ?? one.type),
@@ -961,7 +983,9 @@ test("会话子代理:仓库自带定义与模型给的覆盖都不生效,其余
     assert.deepEqual(requests[0]!.tools.filter((name) => name.startsWith("subagent")), ["subagent"]);
     const refused = requests[1]!.messages.filter((message) => message.role === "tool");
     assert.equal(refused.length, 5);
-    for (const message of refused) assert.match(message.content, /^Tool \S+ not found$/);
+    for (const message of refused) {
+      assert.match(message.content, /Tool \S+ (not found|is not available)/);
+    }
 
     // 派出去的是我们那份:四件套、我们的提示、没有父会话的历史,仓库的扩展没被加载。
     const child = requests[2]!;
@@ -979,7 +1003,8 @@ test("会话子代理:仓库自带定义与模型给的覆盖都不生效,其余
     const landed = await records(h, cookie, sessionId);
     const total = landed.reduce((sum, one) => sum + one.usage.totalTokens, 0);
     assert.equal(total, 37 + 50 + 26 + 26);
-    assert.equal(landed.filter((one) => one.type === "usage").length, 1);
+    // agent-loop 把它挂在那次工具结果上。
+    assert.equal(landed.filter((one) => one.type === "usage").length, engine() === "pi" ? 1 : 0);
     assert.equal((await openStore(h.db.url).getAgentSession(sessionId))?.usage.totalTokens, total);
   } finally {
     await disposeAgentSessions();
@@ -998,7 +1023,7 @@ test("会话根下仓库的项目设置不执行;跑完、停止与回收之后�
     toolCall: { name: "subagent", args: { agent: "explore", task: "answer.ts 写的是什么" } },
     usage: { input: 40, output: 10 },
   };
-  const { h, cookie, productId, requests, close } = await startSessionHarness([
+  const { h, cookie, productId, deskbox, requests, close } = await startSessionHarness([
     dispatch,
     { text: "answer.ts:1 是 answer", usage: { input: 18, output: 8 } },
     { text: "看完了", usage: { input: 20, output: 6 } },
@@ -1018,7 +1043,10 @@ test("会话根下仓库的项目设置不执行;跑完、停止与回收之后�
     // 那几份文件真的在会话根下的工作树里:它们没执行是因为不被加载,不是因为没检出来。
     const roots = readdirSync(privateTmp).filter((name) => name.startsWith("multireviewer-session-root-"));
     assert.equal(roots.length, 1);
-    assert.ok(existsSync(join(privateTmp, roots[0]!, GITEA_REPO.owner, GITEA_REPO.repo, ".pi", "settings.json")));
+    const workspace =
+      deskbox === undefined ? join(privateTmp, roots[0]!) : join(deskbox.root(sessionId), "work");
+    if (deskbox !== undefined) await sandboxReady(deskbox.root(sessionId));
+    assert.ok(existsSync(join(workspace, GITEA_REPO.owner, GITEA_REPO.repo, ".pi", "settings.json")));
 
     assert.equal((await send(h, cookie, sessionId, "c2", "再看一遍")).status, 202);
     await requestsAtLeast(requests, 5);
@@ -1325,8 +1353,12 @@ test("答的不是待答的那一轮:按普通消息处理,留存的排队消息
     await requestsAtLeast(requests, 3);
     await idle(h, cookie, sessionId);
     assert.equal(requests.length, 3);
-    assert.ok(bodyOf(requests[1]!).includes("再补一句"), "留存的排队消息没先投");
-    assert.ok(bodyOf(requests[2]!).includes("提问轮次的回答"));
+    // agent-loop 的工具在等人回话:人发的下一条就是回话,不看面板的标记。
+    const [early, late] =
+      engine() === "pi" ? ["再补一句", "提问轮次的回答"] : ["提问轮次的回答", "再补一句"];
+    assert.ok(bodyOf(requests[1]!).includes(early), `${early}没先投`);
+    assert.ok(!bodyOf(requests[1]!).includes(late));
+    assert.ok(bodyOf(requests[2]!).includes(late));
   } finally {
     await disposeAgentSessions();
     await close();

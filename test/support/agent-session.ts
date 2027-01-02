@@ -8,6 +8,12 @@
  * 重建)四个文件之后它们并行跑,壁钟由最长的那一个说(issue #399)。断言一格未动。
  */
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test as nodeTest } from "node:test";
+
+import { startFakeDeskbox } from "agent-loop/testing";
 
 import type { ReviewerUsage } from "../../src/review/finding.ts";
 import { openStore } from "../../src/review/store/index.ts";
@@ -21,10 +27,70 @@ import {
   type PanelHarness,
   type PanelHarnessOptions,
 } from "./panel-harness.ts";
+import { testCleanups } from "./git-fixture.ts";
 import { seedReviewRule } from "./store-seed.ts";
 import { startModelStub, type StubRequest, type StubTurn } from "./model-stub.ts";
 
 const PASSWORD = "agent-session-harness-password";
+
+/** 会话的两个引擎。Pi 是现在线上那一个,agent-loop 是要替换它的那一个。 */
+export type Engine = "pi" | "agent-loop";
+
+let current: Engine = "pi";
+
+/** 正在跑的用例走哪个引擎。两边行为有意不同的地方据它分开断言。 */
+export function engine(): Engine {
+  return current;
+}
+
+/** 一条用例在两个引擎上各跑一遍。同一个文件里的用例顺序执行,因此记一格就够。 */
+export function test(name: string, run: () => void | Promise<void>): void {
+  for (const which of ["pi", "agent-loop"] as const) {
+    nodeTest(which === "pi" ? name : `${name}[agent-loop]`, async () => {
+      current = which;
+      try {
+        await run();
+      } finally {
+        current = "pi";
+      }
+    });
+  }
+}
+
+const DESKBOX_TOKEN = "deskbox-test-token";
+const DESKBOX_TARGET = "gitea-test";
+
+/** 起一个假 Deskbox。`repos` 是 `<owner>/<repo>` 到本机仓库目录,起来之后还能往里加。 */
+export async function startTestDeskbox(): Promise<{
+  config: NonNullable<PanelHarnessOptions["agentLoop"]>;
+  addRepo: (name: string, dir: string) => void;
+  /** 这个会话的沙箱工作目录。 */
+  root: (sessionId: number) => string;
+  boxes: () => string[];
+}> {
+  const secretRepos: { [name: string]: string } = {};
+  const fake = await startFakeDeskbox(DESKBOX_TOKEN, secretRepos);
+  const dir = mkdtempSync(join(tmpdir(), "multireviewer-deskbox-"));
+  testCleanups().push(() => {
+    fake.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const root = (sessionId: number) => join(dir, String(sessionId));
+  return {
+    config: {
+      users: new Set(["member"]),
+      deskboxUrl: fake.url,
+      deskboxToken: DESKBOX_TOKEN,
+      deskboxTarget: DESKBOX_TARGET,
+      root,
+    },
+    addRepo: (name, repoDir) => {
+      secretRepos[`${DESKBOX_TARGET}/${name}`] = `file://${repoDir}`;
+    },
+    root,
+    boxes: fake.boxes,
+  };
+}
 
 /**
  * 等外部事实出现的那几个轮询:间隔与总预算(issue #399)。间隔短一点,每一次等都少压一截
@@ -92,10 +158,14 @@ export async function startSessionHarness(
   extraSessionIds: number[];
   productId: number;
   requests: Awaited<Awaited<ReturnType<typeof startModelStub>>>["requests"];
+  /** agent-loop 引擎那一遍才有。 */
+  deskbox: Awaited<ReturnType<typeof startTestDeskbox>> | undefined;
   close: () => Promise<void>;
 }> {
   const stub = await startModelStub(turns);
+  const deskbox = engine() === "pi" ? undefined : await startTestDeskbox();
   const h = await startPanelHarness({
+    ...(deskbox === undefined ? {} : { agentLoop: deskbox.config }),
     ...(options.idleReclaimMs === undefined
       ? {}
       : { agentSessionIdleReclaimMs: options.idleReclaimMs }),
@@ -104,6 +174,10 @@ export async function startSessionHarness(
       : { agentSessionSilenceTimer: options.silenceTimer }),
     ...(options.wrapForge === undefined ? {} : { wrapForge: options.wrapForge }),
   });
+  deskbox?.addRepo(`${GITEA_REPO.owner}/${GITEA_REPO.repo}`, h.repo.dir);
+  if (options.extraRepo !== undefined) {
+    deskbox?.addRepo(`${options.extraRepo.owner}/${options.extraRepo.repo}`, h.repo.dir);
+  }
   await seedAvailableModelService(
     h,
     HARNESS_SPEC.provider,
@@ -158,6 +232,7 @@ export async function startSessionHarness(
     extraSessionIds,
     productId: product.id,
     requests: stub.requests,
+    deskbox,
     close: stub.close,
   };
 }
@@ -231,6 +306,11 @@ export function messageRoles(landed: readonly Record[]): (string | undefined)[] 
   return landed
     .filter((record) => record.type === "message")
     .map((record) => record.entry.message?.role);
+}
+
+/** 会话第一轮开头那两条:agent-loop 先落人说的话,再落这一次请求用的提示。 */
+export function openingRoles(): string[] {
+  return engine() === "pi" ? ["system", "user"] : ["user", "system"];
 }
 
 /** 等到这个会话至少落了这么多条消息记录。等的是库里的行,不猜子进程的时序。 */

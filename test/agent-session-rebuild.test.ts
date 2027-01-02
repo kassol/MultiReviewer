@@ -8,7 +8,6 @@ import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 
 import pg from "pg";
 
@@ -39,6 +38,8 @@ import {
   send,
   startSessionHarness,
   systemMessageMatching,
+  test,
+  engine,
 } from "./support/agent-session.ts";
 
 test("执行中连续静默即判死:记一条系统消息,下次发消息重建续上", async () => {
@@ -267,19 +268,22 @@ test("记录缺了中间一条:重建按截断续得下去,会话上报得出前
     // 回收:登记表摘掉,下一条消息从记录重建。
     await disposeAgentSessions();
 
-    // 人为删掉中间那一条(人说的那句),模拟记录缺损。
+    // 人为删掉中间那一条,模拟记录缺损:人说的那句,agent-loop 引擎是它后面的系统提示——人说的
+    // 那句在那边是第一条。
     const landed = await records(h, cookie, sessionId);
-    const userRow = landed.find((record) => record.entry.message?.role === "user")!;
+    const role = engine() === "pi" ? "user" : "system";
+    const removed = landed.find((record) => record.entry.message?.role === role)!;
     await withTestDb(h.db.url, async (sql) => {
       await sql(
         "DELETE FROM agent_session_entry WHERE session_id = $1 AND seq = $2",
         sessionId,
-        userRow.seq,
+        removed.seq,
       );
     });
 
-    // 剩下四条:末条顺 parentId 上行一步就指空,它之前的三条因此不在上下文里。
-    assert.equal(await droppedFromContext(h, cookie, sessionId), 3);
+    // 末条顺 parentId 上行一步就指空,它之前的那几条因此不在上下文里。
+    const dropped = removed.seq - 1;
+    assert.equal(await droppedFromContext(h, cookie, sessionId), dropped);
 
     // 不拒绝续谈:照 Pi 的截断重建,新的一轮照样跑得完。
     assert.equal((await send(h, cookie, sessionId, "c2", "接着说")).status, 202);
@@ -289,7 +293,7 @@ test("记录缺了中间一条:重建按截断续得下去,会话上报得出前
     assert.match(second, /接着说/);
     assert.ok(!second.includes(MESSAGE), "被截掉的那条还是进了上下文");
     // 缺损不会自己补回来:重建之后读接口仍报同一个数。
-    assert.equal(await droppedFromContext(h, cookie, sessionId), 3);
+    assert.equal(await droppedFromContext(h, cookie, sessionId), dropped);
   } finally {
     await disposeAgentSessions();
     await close();
@@ -304,6 +308,7 @@ test("自动 compaction 开着:压缩条目落库,重建后用量连续", async 
   const turns: StubTurn[] = [
     { text: long, usage: { input: 6000, output: 20 } },
     { text: summary, usage: { input: 100, output: 30 } },
+    { text: "压缩之后的回答", usage: { input: 12, output: 3 } },
     { text: "重建之后的回答", usage: { input: 12, output: 3 } },
   ];
   const { h, cookie, sessionId, requests, close } = await startSessionHarness(turns, {
@@ -311,7 +316,12 @@ test("自动 compaction 开着:压缩条目落库,重建后用量连续", async 
   });
   try {
     assert.equal((await send(h, cookie, sessionId, "c1", MESSAGE)).status, 202);
-    // 第二次请求就是压缩那一次:它由 Pi 自己发起,不是人发的消息。
+    // 第二次请求就是压缩那一次:由引擎自己发起。Pi 在答完时压,agent-loop 在下一次请求之前压。
+    if (engine() === "agent-loop") {
+      await idle(h, cookie, sessionId);
+      assert.equal((await send(h, cookie, sessionId, "c0", "往下说")).status, 202);
+      await requestsAtLeast(requests, 3);
+    }
     await requestsAtLeast(requests, 2);
     await idle(h, cookie, sessionId);
 
@@ -325,21 +335,22 @@ test("自动 compaction 开着:压缩条目落库,重建后用量连续", async 
     // 回收之后重建:压缩条目也喂回去,摘要因此在新一轮的上下文里。
     await disposeAgentSessions();
     assert.equal((await send(h, cookie, sessionId, "c2", "接着说")).status, 202);
-    await requestsAtLeast(requests, 3);
+    const before = engine() === "pi" ? 2 : 3;
+    await requestsAtLeast(requests, before + 1);
     await idle(h, cookie, sessionId);
-    assert.match(bodyOf(requests[2]!), new RegExp(summary));
+    assert.match(bodyOf(requests[before]!), new RegExp(summary));
 
-    // 用量连续:三次响应的用量一项不少,重建没让它从压缩点重新起算。
+    // 用量连续:每一次响应的用量一项不少,重建没让它从压缩点重新起算。
     const read = await fetch(`${h.serverUrl}/api/agent-sessions/${sessionId}`, {
       headers: { cookie },
     });
     const { session } = (await read.json()) as { session: { usage: ReviewerUsage } };
     assert.deepEqual(session.usage, {
-      inputTokens: 6112,
-      outputTokens: 53,
+      inputTokens: 6000 + 100 + 12 * (before - 1),
+      outputTokens: 20 + 30 + 3 * (before - 1),
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
-      totalTokens: 6165,
+      totalTokens: 6150 + 15 * (before - 1),
     });
   } finally {
     await disposeAgentSessions();

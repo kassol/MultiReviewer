@@ -5,7 +5,6 @@
  * `agent-session-rebuild.test.ts`,公用 harness 在 `support/agent-session.ts`(issue #399)。
  */
 import assert from "node:assert/strict";
-import { test } from "node:test";
 
 import { disposeAgentSessions } from "../src/webhook/agent-session.ts";
 import { GITEA_REPO } from "./support/panel-harness.ts";
@@ -26,6 +25,9 @@ import {
   send,
   startSessionHarness,
   stop,
+  test,
+  engine,
+  openingRoles,
 } from "./support/agent-session.ts";
 
 test("空闲满门槛即回收:再发消息从记录重建,此前全部消息都在模型请求里", async () => {
@@ -71,8 +73,7 @@ test("空闲满门槛即回收:再发消息从记录重建,此前全部消息都
     assert.deepEqual(
       landed.map((record) => record.type),
       [
-        "model_change",
-        "thinking_level_change",
+        ...(engine() === "pi" ? ["model_change", "thinking_level_change"] : []),
         "message",
         "message",
         "message",
@@ -82,11 +83,9 @@ test("空闲满门槛即回收:再发消息从记录重建,此前全部消息都
       ],
     );
     assert.deepEqual(messageRoles(landed), [
-      "system",
-      "user",
+      ...openingRoles(),
       "assistant",
-      "system",
-      "user",
+      ...openingRoles(),
       "assistant",
     ]);
     // 记录完整,会话上那个数是 0。

@@ -47,6 +47,8 @@ export type StubTurn = {
    * 同给时先等它、再计延迟。
    */
   release?: Promise<unknown>;
+  /** 先把 `text` 流出去,等它兑现再收尾:让一次响应停在「正在生成」那一刻。 */
+  finish?: Promise<unknown>;
   /**
    * 不回正文,回这个 HTTP 状态与一段 JSON 错误(issue #262),错误文案取 `text`:扮演一次
    * 服务端失败。状态与文案决定 Pi 会不会重试——408/409/429/5xx 走 SDK 的重试,文案里带
@@ -129,7 +131,7 @@ function parseRequest(body: Record<string, unknown>): StubRequest {
 }
 
 /** 一次响应的 SSE 正文。用量放在最后那个没有 choices 的块里,与 OpenAI 的流式约定一致。 */
-function sseBody(turn: StubTurn, serial: number, model: string): string {
+function sseBody(turn: StubTurn, serial: number, model: string): string[] {
   const id = `chatcmpl-stub-${serial}`;
   const chunk = (payload: Record<string, unknown>): string =>
     `data: ${JSON.stringify({ id, object: "chat.completion.chunk", model, ...payload })}\n\n`;
@@ -185,7 +187,7 @@ function sseBody(turn: StubTurn, serial: number, model: string): string {
     }),
   );
   parts.push("data: [DONE]\n\n");
-  return parts.join("");
+  return parts;
 }
 
 /** 起一个假模型服务,脚本按到达顺序消费。返回的 `baseUrl` 直接当运行模型的 `baseUrl` 用。 */
@@ -229,7 +231,10 @@ export async function startModelStub(turns: readonly StubTurn[]): Promise<ModelS
           return;
         }
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-        res.end(sseBody(turn, next, parsed.model));
+        const [first, ...rest] = sseBody(turn, next, parsed.model);
+        res.write(first);
+        if (turn.finish === undefined) res.end(rest.join(""));
+        else void turn.finish.then(() => res.end(rest.join("")));
       };
       const afterDelay = (): void => {
         if (turn.delayMs === undefined) {

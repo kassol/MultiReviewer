@@ -33,6 +33,9 @@ const ANTHROPIC_PREFIX = "ANTHROPIC_";
  */
 export const MODEL_API_KEY_ENV = "MULTIREVIEWER_MODEL_API_KEY";
 
+/** Deskbox 服务密钥,只进 agent-loop 引擎的会话子进程。那个进程没有本机文件与命令工具,模型碰不到它。 */
+export const DESKBOX_TOKEN_ENV = "MULTIREVIEWER_DESKBOX_TOKEN";
+
 /**
  * Pi 默认从 `~/.pi/agent` 读 `auth.json`,那里有宿主机上配置过的每一家厂商的凭据。
  * 剥掉环境变量挡不住它,必须把 Pi 的 agent 目录也指到子进程私有的临时目录。

@@ -1,5 +1,7 @@
 # Reviewer 的底层 harness 采用 Pi
 
+> 2027-01-02 附记(agent-loop 会话引擎,试点,默认关闭):Agent 会话多一个引擎,循环用 [agent-loop](https://github.com/kassol/agent-loop) 库。它的子进程多拿一把 Deskbox 服务密钥,而它自己没有任何读本机文件或执行本机命令的工具,模型碰不到那把密钥;读代码的工具与受控 git 在 Deskbox 沙箱里执行,沙箱里没有模型凭据,也没有 Gitea 令牌。子进程照旧拿不到数据库地址:循环的每次状态提交经 IPC 交主进程落进 `agent_session_log`。Reviewer 与另外两个 agent 不受影响。
+
 Reviewer 需要一个能非交互驱动、可绑定任意厂商模型、且能被限制为只读的 agent harness。候选中 Claude Code 的结构化输出最强,但许可是专有的且只能跑 Claude 模型,不适合一个要被其他公司自托管的开源产品;Codex CLI 的 read-only 是默认值,但接非 OpenAI 模型需要兼容层。选定 [Pi](https://github.com/earendil-works/pi)(`@earendil-works/pi-coding-agent`,MIT):内置工具为 `read, bash, edit, write, grep, find, ls`,`--tools` 与 SDK 的 `tools` 参数是允许清单,未列出的工具不会注册。
 
 ## Consequences

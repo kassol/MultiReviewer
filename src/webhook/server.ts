@@ -205,7 +205,10 @@ import {
   queueAgentSessionMessage,
   reclaimAgentSession,
   recordAgentSessionBaselineUpdate,
+  resumeAgentSession,
   stopAgentSession,
+  usesAgentLoop,
+  type AgentLoopConfig,
   type AgentSessionModel,
   type AgentSessionRuntimeDeps,
 } from "./agent-session.ts";
@@ -343,6 +346,8 @@ export type WebhookServerDeps = {
    * 五分钟,拨得动的只有钟。只该测试注入,写法与 Reviewer 子进程那一格同(issue #397)。
    */
   agentSessionSilenceTimer?: SilenceTimer;
+  /** agent-loop 会话引擎与走它的账号。不给即全部会话走 Pi 引擎。 */
+  agentLoop?: AgentLoopConfig;
   /**
    * 一个范围审查跑完一次定时检查(issue #314)。不传则写 stdout——凌晨发生了什么,
    * 第二天只有这行日志说得出。与工作副本准备同一条口径。
@@ -3819,6 +3824,7 @@ function agentSessionRuntimeDeps(
     ...(deps.agentSessionSilenceTimer === undefined
       ? {}
       : { silenceTimer: deps.agentSessionSilenceTimer }),
+    ...(deps.agentLoop === undefined ? {} : { agentLoop: deps.agentLoop }),
   };
 }
 
@@ -11736,6 +11742,31 @@ function resumeInterruptedRuns(
   })();
 }
 
+/**
+ * 启动时处理上一个进程留下的会话提交日志:还走 agent-loop 引擎的接着跑,已经切回 Pi 的删掉日志——
+ * 它从会话记录重建,日志留着只会在以后切回来时把一段旧的回合接着跑下去。
+ *
+ * 不 await:启动不等会话。开不起来的只记日志,人下次发消息时照样接得上。
+ */
+function resumeAgentSessions(deps: WebhookServerDeps): void {
+  void (async () => {
+    for (const sessionId of await deps.store.listLoggedAgentSessions()) {
+      const session = await deps.store.getAgentSession(sessionId);
+      if (session === undefined) continue;
+      if (!usesAgentLoop(deps.agentLoop, session)) {
+        await deps.store.deleteAgentSessionLog(sessionId);
+        continue;
+      }
+      const plan = await agentSessionRunPlan(deps, session);
+      if ("refusal" in plan) {
+        console.error(`[agent-session] 会话 ${sessionId} 没接着跑:${plan.refusal.error}`);
+        continue;
+      }
+      resumeAgentSession(agentSessionRuntimeDeps(deps, plan.forge), session, plan.model, plan.repos);
+    }
+  })().catch((error: unknown) => console.error("[agent-session] 接着跑上次的会话失败:", error));
+}
+
 export async function createWebhookServer(deps: WebhookServerDeps): Promise<Server> {
   // 已经记过首次的无关事件类型与 action,整个服务共用一份。
   const loggedOnce = new Set<string>();
@@ -11788,6 +11819,7 @@ export async function createWebhookServer(deps: WebhookServerDeps): Promise<Serv
   const interrupted = await deps.store.interruptedRuns();
   // 没有中断轮次时启动路径零改动:不查 Forge,也不多发一个写。
   resumeInterruptedRuns(deps, interrupted);
+  resumeAgentSessions(deps);
   void backfillMissedCloses(deps);
   const hookManager =
     deps.gitea === undefined ? undefined : createGiteaHookManager(deps.gitea);
